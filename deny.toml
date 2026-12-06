@@ -43,6 +43,9 @@ allow = [
 # Two versions of one crate means two copies of its code in the binary.
 multiple-versions = "deny"
 wildcards = "deny"
+deny = [
+    { crate = "h2", reason = "a web download gives each stream a connection of its own, with its own congestion control and window: HTTP/2 would put them all on one" },
+]
 # Duplicates this project cannot remove, because two upstream crates pin
 # different major versions. Anything not listed here fails the check.
 skip = [

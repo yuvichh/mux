@@ -74,6 +74,9 @@ pedantic = { level = "warn", priority = -1 }
 dbg_macro = "warn"
 todo = "warn"
 unimplemented = "warn"
+# A lint is switched off here, with its reason beside it. Where it has to be
+# switched off for one item, the `allow` says why.
+allow_attributes_without_reason = "warn"
 # Switched off, each for a stated reason:
 # Asks for `#[must_use]` on nearly every getter without finding bugs.
 must_use_candidate = "allow"

@@ -3,8 +3,8 @@
 #![cfg(feature = "web")]
 
 // The web server that the tests of `web` are run against: one file, and
-// ways of going wrong. Not every test here uses all of it.
-#[allow(dead_code)]
+// ways of going wrong.
+#[allow(dead_code, reason = "not every test here uses all of it")]
 #[path = "../../web/tests/origin/server.rs"]
 mod server;
 

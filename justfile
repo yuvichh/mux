@@ -24,7 +24,7 @@ fmt:
 # ---- What CI runs. Keep these in step with .github/workflows/ci.yml ----
 
 # Everything CI runs
-ci: lint test msrv audit features miri fuzz loom
+ci: lint test msrv audit features miri fuzz loom pure
 
 # `just bench` is a CI job too, but it needs Valgrind, which runs on Linux
 # only, so it is not part of `just ci`.
@@ -80,7 +80,7 @@ bench base="":
 # ---- Our own analysis. Not part of CI: run it before opening a pull request ----
 
 # Every local analysis check
-analysis: workflows unused dupes pure deps size kani
+analysis: workflows unused dupes size kani
 
 # Needs Kani: `cargo install --locked kani-verifier && cargo kani setup`.
 
@@ -107,16 +107,15 @@ dupes:
     similarity-rs crates xtask --threshold 0.92 --min-lines 8 --skip-test --fail-on-duplicates
 
 # The core crate holds the logic that gets proven. It must build with no
-# standard library at all, and may depend only on the crates listed in xtask.
-# Needs the thumbv7em-none-eabihf target.
+# standard library at all. Needs the thumbv7em-none-eabihf target. What it
+# and every other crate may depend on is a test in xtask/src/rules.rs.
 
-# Check that the core crate has no I/O and no unexpected dependency
+# Check that the core crate builds where there is no disk, network or clock
 pure:
     cargo check --locked -p model --no-default-features --target thumbv7em-none-eabihf
-    cargo xtask layers
 
 # After adding or dropping a dependency, run `cargo xtask deps --write`, so
-# that the change shows the crate's name in its diff.
+# that the change shows the crate's name in its diff. A test fails until then.
 
 # Check the committed list of crates that ship in the released binaries
 deps:

@@ -6,6 +6,11 @@
 
 // Every public item is documented.
 #![warn(missing_docs)]
+// A library must not panic on bad input. Tests may.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod origins;
 pub mod sync;

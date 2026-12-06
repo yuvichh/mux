@@ -1,5 +1,8 @@
 //! Helpers shared by the integration tests.
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file takes this in whole and uses a part of it"
+)]
 
 use ::fs as store;
 use model::artifact::{Artifact, MIN_CHUNK_SIZE};
