@@ -169,7 +169,360 @@ pub(super) fn say(line: &Line<'_>) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::page::{self, Page};
     use super::*;
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// The fields of a JSON object, in the order they are written.
+    struct Fields(Vec<(String, Value)>);
+
+    impl<'de> serde::Deserialize<'de> for Fields {
+        fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+            struct InOrder;
+            impl<'de> serde::de::Visitor<'de> for InOrder {
+                type Value = Fields;
+
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+
+                fn visit_map<A: serde::de::MapAccess<'de>>(
+                    self,
+                    mut map: A,
+                ) -> Result<Fields, A::Error> {
+                    let mut fields = Vec::new();
+                    while let Some(field) = map.next_entry()? {
+                        fields.push(field);
+                    }
+                    Ok(Fields(fields))
+                }
+            }
+            from.deserialize_map(InOrder)
+        }
+    }
+
+    /// What is at a place, as a line: at a ticket, with what is only said
+    /// of one, or at any other place, without it.
+    fn probe(ticket: bool) -> Line<'static> {
+        Line::Probe {
+            place: "./a",
+            name: "a",
+            kind: "file",
+            bytes: 5,
+            files: 1,
+            checked: "verified",
+            parts: true,
+            digests: vec![Digest {
+                path: String::new(),
+                digest: "sha256:00".into(),
+            }],
+            swarm: ticket.then_some(false),
+            holders: ticket.then(|| {
+                vec![Holder {
+                    node: "bb".into(),
+                    bytes: Some(5),
+                }]
+            }),
+            origins: ticket.then(|| {
+                vec![Origin {
+                    address: "https://example.org/a".into(),
+                    unused: None,
+                }]
+            }),
+        }
+    }
+
+    /// Every line there is. A line that leaves fields out when there is
+    /// nothing to say in them is here twice: without them, and then with
+    /// them.
+    fn every() -> Vec<Line<'static>> {
+        let offer = |code| Line::Offer {
+            ticket: "mux://aa?peer=bb",
+            code,
+            name: "a",
+            bytes: 5,
+            files: 1,
+        };
+        let (source, destination, path) = ("./a", "./b", "./b/a");
+        let (add, replace, touch, remove, keep, blocked) = (1, 2, 3, 4, 5, 6);
+        vec![
+            Line::Start {
+                source,
+                destination,
+                bytes: 5,
+                files: 1,
+            },
+            Line::Progress { bytes: 3, of: 5 },
+            Line::File { path },
+            Line::Done {
+                path,
+                bytes: 5,
+                checked: "verified",
+                fetched: 2,
+                kept: 3,
+            },
+            Line::Plan {
+                source,
+                destination,
+                path,
+                bytes: 5,
+                files: 1,
+                checked: "consistent",
+            },
+            probe(false),
+            probe(true),
+            offer(None),
+            offer(Some("harbor-velvet-piano-sunset")),
+            Line::Sent {
+                bytes: 5,
+                machines: 1,
+            },
+            Line::Step {
+                step: "replace",
+                path,
+            },
+            Line::Synced {
+                source,
+                destination,
+                add,
+                replace,
+                touch,
+                remove,
+                keep,
+                blocked,
+                bytes: 7,
+                fetched: 4,
+                kept: 3,
+                trash: Some("./b/.mux-trash/1"),
+            },
+            Line::SyncPlan {
+                source,
+                destination,
+                add,
+                replace,
+                touch,
+                remove,
+                keep,
+                blocked,
+                bytes: 7,
+            },
+            Line::Error {
+                code: 4,
+                kind: "unreachable",
+                message: "it said no",
+                hint: Some("run it again"),
+            },
+        ]
+    }
+
+    /// Where a line is among the kinds of line. A kind that is added
+    /// does not build here until it is given a place, and the test below
+    /// then asks for it in [`every`].
+    fn place(line: &Line<'_>) -> usize {
+        match line {
+            Line::Start { .. } => 0,
+            Line::Progress { .. } => 1,
+            Line::File { .. } => 2,
+            Line::Done { .. } => 3,
+            Line::Plan { .. } => 4,
+            Line::Probe { .. } => 5,
+            Line::Offer { .. } => 6,
+            Line::Sent { .. } => 7,
+            Line::Step { .. } => 8,
+            Line::Synced { .. } => 9,
+            Line::SyncPlan { .. } => 10,
+            Line::Error { .. } => 11,
+        }
+    }
+
+    /// What a kind of line is written with.
+    #[derive(Default)]
+    struct Shape {
+        /// Every field it can have, in the order they are written.
+        fields: Vec<(String, Value)>,
+        /// The fields it always has.
+        always: BTreeSet<String>,
+        /// The fields of what its lists hold.
+        inside: BTreeSet<String>,
+    }
+
+    /// The fields of every object inside `value`.
+    fn inside(value: &Value, found: &mut BTreeSet<String>) {
+        match value {
+            Value::Array(values) => values.iter().for_each(|value| inside(value, found)),
+            Value::Object(fields) => {
+                for (name, value) in fields {
+                    found.insert(name.clone());
+                    inside(value, found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The shape of each kind of line, by the word in its `event`, as the
+    /// code writes the lines of [`every`].
+    fn shapes() -> BTreeMap<String, Shape> {
+        let mut shapes: BTreeMap<String, Shape> = BTreeMap::new();
+        let mut places = Vec::new();
+        for line in every() {
+            places.push(place(&line));
+            let Fields(fields) = serde_json::from_str(&json(&line)).unwrap();
+            let event = fields[1].1.as_str().unwrap().to_owned();
+            let names: BTreeSet<String> = fields.iter().map(|(name, _)| name.clone()).collect();
+            let shape = shapes.entry(event).or_default();
+            shape.always = if shape.fields.is_empty() {
+                names
+            } else {
+                &shape.always & &names
+            };
+            for (_, value) in &fields {
+                inside(value, &mut shape.inside);
+            }
+            // The fuller of the two is the one that comes later.
+            shape.fields = fields;
+        }
+        places.dedup();
+        assert_eq!(
+            places,
+            (0..=11).collect::<Vec<_>>(),
+            "a line is not in `every`"
+        );
+        shapes
+    }
+
+    /// What kind of value a field has, as a person would say it.
+    fn kind(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "nothing",
+            Value::Bool(_) => "true or false",
+            Value::Number(_) => "a number",
+            Value::String(_) => "a string",
+            Value::Array(_) => "a list",
+            Value::Object(_) => "an object",
+        }
+    }
+
+    /// The table of lines in the command reference has a row for every
+    /// kind of line that is written, and for no other.
+    #[test]
+    fn the_reference_has_a_row_for_every_line_and_no_other() {
+        let page = Page::read(page::COMMANDS);
+        let rows = page.table("`event`");
+        let shapes = shapes();
+        let listed: BTreeSet<&str> = rows
+            .iter()
+            .flat_map(|row| page::ticked(&row.cells[0]))
+            .collect();
+        let written: BTreeSet<&str> = shapes.keys().map(String::as_str).collect();
+        assert_eq!(
+            listed,
+            written,
+            "{}: the table of lines has rows for the first of these, and the code writes the \
+             second",
+            page.at(rows[0].line)
+        );
+    }
+
+    /// Each row of that table names every field its line has, and none
+    /// that it has not.
+    #[test]
+    fn a_row_of_the_reference_names_the_fields_of_its_line_and_no_other() {
+        let page = Page::read(page::COMMANDS);
+        let shapes = shapes();
+        let mut wrong = Vec::new();
+        for row in page.table("`event`") {
+            let event = page::ticked(&row.cells[0])[0];
+            let Some(shape) = shapes.get(event) else {
+                continue;
+            };
+            let named = page::ticked(&row.cells[2]);
+            let has: Vec<&str> = shape.fields.iter().map(|(name, _)| name.as_str()).collect();
+            // Every line has the first two, and the page says so above
+            // the table.
+            for field in &has[2..] {
+                if !named.contains(field) {
+                    wrong.push(format!(
+                        "{}: the row for `{event}` does not name `{field}`, and the line is \
+                         written with {has:?}",
+                        page.at(row.line)
+                    ));
+                }
+            }
+            for name in named {
+                // A flag, or the word for nothing, is not a field.
+                let field = !name.starts_with("--") && name != "null";
+                if field && !has.contains(&name) && !shape.inside.contains(name) {
+                    wrong.push(format!(
+                        "{}: the row for `{event}` names `{name}`, and the line is written with \
+                         {has:?}, and in its lists {:?}",
+                        page.at(row.line),
+                        shape.inside
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    /// The lines the reference shows as an example are lines as the code
+    /// writes them: the same fields, in the same order, holding the same
+    /// kinds of value.
+    #[test]
+    fn the_lines_the_reference_shows_are_written_so() {
+        let page = Page::read(page::COMMANDS);
+        let version = format!("which is {VERSION}, and `event`");
+        assert!(
+            page.says(&version),
+            "{} does not say of `v`: {version}",
+            page.path
+        );
+        let shapes = shapes();
+        let blocks = page.block_lines();
+        let shown: Vec<_> = blocks
+            .iter()
+            .filter(|code| code.text.starts_with('{'))
+            .collect();
+        assert!(shown.len() >= 4, "{} shows no lines", page.path);
+        for code in shown {
+            let at = page.at(code.line);
+            let Fields(fields) = serde_json::from_str(&code.text)
+                .unwrap_or_else(|error| panic!("{at}: the line is not JSON: {error}"));
+            let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names[..2], ["v", "event"], "{at}: a line begins with these");
+            assert_eq!(
+                fields[0].1, VERSION,
+                "{at}: `v` is the version of the lines"
+            );
+            let event = fields[1].1.as_str().unwrap_or_default();
+            let shape = shapes
+                .get(event)
+                .unwrap_or_else(|| panic!("{at}: the code writes no line with event `{event}`"));
+            // As the code writes it, with the fields that may be left
+            // out where the page leaves them out.
+            let written: Vec<&str> = shape
+                .fields
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .filter(|name| shape.always.contains(*name) || names.contains(name))
+                .collect();
+            assert_eq!(
+                names, written,
+                "{at}: the `{event}` line is shown with the first of these fields, and the code \
+                 writes the second"
+            );
+            for (name, shown) in &fields {
+                let written = shape.fields.iter().find(|(field, _)| field == name);
+                let (shown, written) = (kind(shown), written.map_or("nothing", |w| kind(&w.1)));
+                assert!(
+                    shown == written || shown == "nothing" || written == "nothing",
+                    "{at}: `{name}` of the `{event}` line is shown as {shown}, and the code \
+                     writes {written}"
+                );
+            }
+        }
+    }
 
     /// The shape of every line, as a program that reads them relies on it.
     #[test]

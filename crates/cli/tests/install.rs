@@ -235,3 +235,67 @@ fn the_install_line_is_the_same_wherever_it_is_written() {
         "the README does not say `{line}`"
     );
 }
+
+/// The README links to one release and to its builds. The release is the
+/// one of this version, and the builds are the ones the release workflow
+/// makes: those the script installs, and the one for Windows.
+#[test]
+fn the_readme_links_to_the_builds_of_this_release() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+
+    // What the workflow calls each build it puts in a release.
+    let workflow = ".github/workflows/release.yml";
+    let made = read(workflow);
+    let mut made: Vec<&str> = made
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("executable: "))
+        .collect();
+    made.sort_unstable();
+    let mut taken: Vec<&str> = BUILDS.into_iter().chain(["mux.exe"]).collect();
+    taken.sort_unstable();
+    assert_eq!(
+        made, taken,
+        "{workflow} makes the first, and the builds that are installed are the second"
+    );
+
+    // A link is to the release, `tag/v1.2.3`, or to a build of it,
+    // `download/v1.2.3/name`.
+    let releases = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/");
+    let readme = read("README.md");
+    let mut linked = Vec::new();
+    let mut release = false;
+    for (at, line) in readme.lines().enumerate() {
+        for link in line.split(releases).skip(1) {
+            let at = format!("README.md:{}", at + 1);
+            let link = link.split([' ', ')', '>']).next().unwrap_or(link);
+            let parts: Vec<&str> = link.split('/').collect();
+            let (tag, build) = match parts[..] {
+                ["tag", tag] => (tag, None),
+                ["download", tag, build] => (tag, Some(build)),
+                _ => panic!(
+                    "{at}: links to `{link}` of the releases, which is no release and no build of one"
+                ),
+            };
+            assert_eq!(
+                tag, version,
+                "{at}: links to the release {tag}, and this is {version}"
+            );
+            assert!(
+                build.is_none_or(|build| made.contains(&build)),
+                "{at}: links to the build `{}`, and a release has {made:?}",
+                build.unwrap_or_default()
+            );
+            linked.extend(build);
+            release |= build.is_none();
+        }
+    }
+    assert!(release, "README.md does not link to the release {version}");
+    linked.sort_unstable();
+    linked.dedup();
+    assert_eq!(
+        linked, made,
+        "README.md links to the first, and a release has the builds that are the second"
+    );
+}

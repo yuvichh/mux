@@ -287,3 +287,38 @@ impl Share {
         recent.into_iter().map(|(_, peer)| peer).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_ADVERTISED_PEERS, PARTICIPANT_TTL};
+    use crate::page;
+
+    /// The protocol page says how many of a swarm a node tells of in one
+    /// answer, and how long ago one of them may last have asked.
+    #[test]
+    fn the_page_says_how_many_are_listed_and_for_how_long() {
+        let text = page::read();
+        page::says(
+            &text,
+            &format!("it lists up to {MAX_ADVERTISED_PEERS} other participants"),
+            &format!("MAX_ADVERTISED_PEERS = {MAX_ADVERTISED_PEERS}"),
+        );
+        // The page counts in minutes, and writes a small number as a word.
+        let seconds = PARTICIPANT_TTL.as_secs();
+        let words = ["no", "one", "two", "three", "four", "five", "six"];
+        let minutes = usize::try_from(seconds / 60).ok();
+        let minutes = minutes
+            .and_then(|minutes| words.get(minutes))
+            .map_or_else(|| (seconds / 60).to_string(), |word| (*word).to_owned());
+        assert!(
+            seconds.is_multiple_of(60),
+            "{} gives this in whole minutes",
+            page::PATH
+        );
+        page::says(
+            &text,
+            &format!("with `listed` set in the last {minutes} minutes"),
+            &format!("PARTICIPANT_TTL = {seconds} seconds"),
+        );
+    }
+}
