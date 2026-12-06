@@ -1009,7 +1009,39 @@ impl Lines {
 
 #[cfg(test)]
 mod tests {
+    use super::super::page::{self, Page};
     use super::*;
+
+    /// The command reference gives the words for how far a copy was
+    /// checked: in a table of them, and where it says what `checked` is
+    /// in a line for a program.
+    #[test]
+    fn the_reference_has_the_words_for_how_far_a_copy_was_checked() {
+        let page = Page::read(page::COMMANDS);
+        let said = [
+            checked(Some(Verification::Verified)),
+            checked(Some(Verification::Consistent)),
+            checked(None),
+        ];
+        let rows = page.table("Checked");
+        let listed: Vec<&str> = rows
+            .iter()
+            .flat_map(|row| page::ticked(&row.cells[0]))
+            .collect();
+        assert_eq!(
+            listed,
+            said,
+            "{}: the table has rows for the first, and a copy says one of the second",
+            page.at(rows[0].line)
+        );
+        let [verified, consistent, there] = said;
+        let sentence = format!("`checked` is `{verified}`, `{consistent}` or `{there}`,");
+        assert!(
+            page.says(&sentence),
+            "{} does not say what the code has: {sentence}",
+            page.path
+        );
+    }
 
     #[test]
     fn a_summary_names_who_gave_something_and_nobody_else() {

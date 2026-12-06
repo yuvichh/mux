@@ -3,7 +3,8 @@
 //! [`plan`] goes through two trees side by side. For each path it finds
 //! what each tree has there, and asks [`step::decide`] what to do about
 //! it. The decision is proven in Lean. This pairing is not: it is checked
-//! by tests against a plain model.
+//! by tests against a plain model. The decision is the part where a
+//! mistake loses data, so it is kept free of paths, sizes and times.
 //!
 //! Nothing here touches a disk. A plan is carried out elsewhere.
 

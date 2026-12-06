@@ -22,7 +22,7 @@ pub(super) struct Args {
     folder: Option<PathBuf>,
 
     /// The folder to put it in, as a flag
-    #[arg(short, long, value_name = "DIR", hide = true)]
+    #[arg(short, long, value_name = "FOLDER", hide = true)]
     out: Option<PathBuf>,
 
     /// Go on offering what was fetched to other machines: in its swarm if

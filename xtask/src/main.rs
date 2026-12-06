@@ -6,6 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+#[cfg(test)]
+mod rules;
+
 /// Largest release binary allowed. Raise it only in a pull request that says
 /// what the extra bytes buy.
 const MAX_BINARY_BYTES: u64 = 12 * 1024 * 1024;

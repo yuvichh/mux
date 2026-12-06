@@ -208,8 +208,8 @@ a copy into a folder. Nothing is installed there either.
 - `MUX_SSH` names another program to run in place of `ssh`, as `GIT_SSH`
   does for git.
 
-Copying *to* such a machine is not there yet. [Performance](performance.md#next-to-scp-rsync-and-sftp)
-has it timed next to `scp`, `rsync` and `sftp`.
+[Performance](performance.md#next-to-scp-rsync-and-sftp) has both ways
+timed next to `scp`, `rsync` and `sftp`.
 
 ### To and from another machine
 
@@ -245,7 +245,7 @@ the ticket names.
   match against the ticket's manifest and fetches the rest.
 - `--streams` is not used. A machine is asked for as many chunks at once as
   its connection has room for. `--max-peers <N>` is the most machines to
-  copy from at once, and is 8 unless it is given.
+  copy from at once, 8 by default.
 - While it copies, this machine serves nothing and is told of to nobody,
   unless the ticket is a [swarm's](#who-may-fetch).
 - With `--seed` the command does not end when the copy is whole. It goes on
@@ -358,7 +358,7 @@ here, or an address. The ids are shortened in this page: each is 64
 characters, and the secret is 32.
 
 These flags say how the two machines reach each other. They are the
-same for `cp`, `probe`, `seed` and `get`:
+same for `send`, `get`, `cp`, `sync`, `probe` and `seed`:
 
 | Flag | |
 | --- | --- |
@@ -383,7 +383,7 @@ theirs alone:
 | `seed --chunk-size <SIZE>` | 4K to 16M. The default is 1M. |
 | `get --peer <NODE[@HOST:PORT]>` | Another machine to try, as well as those in a ticket. Repeatable. A ticket can name it too: `…&peer=NODE@HOST:PORT`. |
 | `get --at <HOST:PORT>` | Where the machine that gave four words is, when no relay is used to find it. Repeatable. |
-| `get --out <FOLDER>` | The folder, as a flag: `get` took it so before. |
+| `get --out <FOLDER>` | The folder, as a flag: `get` took it so before. `-o` is short for it. |
 
 ## `mux probe`
 
@@ -518,6 +518,33 @@ root-level name `.mux-trash` in every letter case and requires a real
 directory when it stores trash. The per-path rules are covered by the
 [mirror proofs](../proofs/README.md).
 
+## `mux id` and `mux protocols`
+
+`mux id` prints this machine's node id, which is what `--to` takes on
+another machine. The key is made if there is none yet.
+
+`mux protocols` lists the kinds of place this build can read and write. A
+build made without the web or without SSH lists fewer.
+
+```console
+$ mux protocols
+SCHEME  READ  WRITE  PLACE
+file    yes   yes    a file or folder on this machine; a path with no scheme means the same
+http    yes   no     a file at a web address, sent in the clear
+https   yes   no     a file at a web address
+mux     yes   no     content held by other machines, named by a ticket
+peer    no    yes    this machine, serving what it is given to other machines
+ssh     yes   yes    a file or a folder on a machine reached by SSH, written `host:path`
+```
+
+Every command takes `--json` and `--key`, and these:
+
+| Flag | |
+| --- | --- |
+| `-v`, `--verbose` | Say more on standard error of what is done. `-vv` says more still. |
+| `-h`, `--help` | Say what the command takes, and do nothing else. `mux help <COMMAND>` says the same. |
+| `-V`, `--version` | Print the version of mux, and do nothing else. |
+
 ## For a program
 
 With `--json`, a command writes one JSON object on each line of standard
@@ -538,7 +565,7 @@ field away or changes what one means.
 | `sent` | What was offered to one machine has arrived there whole, and the command ends. | `bytes` uploaded, `machines` |
 | `step` | One thing a sync does, or would do with `--dry-run`. | `step` and `path`, as on standard output without `--json` |
 | `synced` | A sync is finished. | `source`, `destination`, how many paths got each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files added or replaced, `fetched` bytes read from suppliers, `kept` bytes reused in those files, and `trash` holding replacements and deletions (or `null`) |
-| `sync_plan` | In place of `synced`, with `--dry-run`. | The planned counts and `bytes` |
+| `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), and `bytes` in files to add or replace |
 | `error` | The command failed. It is the last line. | `code`, the exit code; `kind`, the same in a word; `message`; `hint`, or `null` |
 
 `checked` is `verified`, `consistent` or `already there`, as on standard

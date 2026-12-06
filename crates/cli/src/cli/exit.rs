@@ -143,6 +143,7 @@ impl From<Exit> for ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use super::super::page::{self, Page};
     use super::*;
     use anyhow::Context;
     use std::time::Duration;
@@ -207,6 +208,106 @@ mod tests {
         let failed: anyhow::Result<()> = Err(Failure::Absent(String::new()).into());
         let error = failed.context("cannot copy the file").unwrap_err();
         assert_eq!(Exit::of(&error), Exit::Absent);
+    }
+
+    /// Every way a command fails, in the order of the numbers. A way
+    /// that is added does not build here until it is given its place.
+    fn every() -> [Exit; 7] {
+        let every = [
+            Exit::Failed,
+            Exit::Usage,
+            Exit::Absent,
+            Exit::Unreachable,
+            Exit::Changed,
+            Exit::Corrupt,
+            Exit::Refused,
+        ];
+        for (place, exit) in every.into_iter().enumerate() {
+            let listed = match exit {
+                Exit::Failed => 0,
+                Exit::Usage => 1,
+                Exit::Absent => 2,
+                Exit::Unreachable => 3,
+                Exit::Changed => 4,
+                Exit::Corrupt => 5,
+                Exit::Refused => 6,
+            };
+            assert_eq!(listed, place);
+        }
+        every
+    }
+
+    /// The table of exit codes in the command reference has a row for 0
+    /// and one for each way a command fails, and says a command is worth
+    /// running again where the hint says to run it again.
+    #[test]
+    fn the_reference_lists_these_codes() {
+        let page = Page::read(page::COMMANDS);
+        let rows = page.table("Code");
+        let listed: Vec<&str> = rows.iter().map(|row| row.cells[0].as_str()).collect();
+        let codes: Vec<String> = std::iter::once(0)
+            .chain(every().map(|exit| exit as u8))
+            .map(|code| code.to_string())
+            .collect();
+        assert_eq!(
+            listed,
+            codes,
+            "{}: the table of exit codes has rows for {listed:?}, and a command ends with one \
+             of {codes:?}",
+            page.at(rows[0].line)
+        );
+        for (row, exit) in rows[1..].iter().zip(every()) {
+            let hinted = exit.hint().unwrap_or_default();
+            let again = hinted.starts_with("run the same command again");
+            assert_eq!(
+                row.cells[2].starts_with("Yes"),
+                again,
+                "{}: says of running again after {} `{}`, and the hint a command gives is `{hinted}`",
+                page.at(row.line),
+                exit as u8,
+                row.cells[2],
+            );
+        }
+    }
+
+    /// The reference gives the word for each kind of failure, in the
+    /// order of the codes.
+    #[test]
+    fn the_reference_gives_these_words_for_the_kinds() {
+        let page = Page::read(page::COMMANDS);
+        let words = every().map(|exit| format!("`{}`", exit.kind()));
+        let (last, others) = words.split_last().expect("there are ways to fail");
+        let sentence = format!(
+            "The words for `kind` are {} and {last}, in the order of the exit codes from {}.",
+            others.join(", "),
+            Exit::Failed as u8
+        );
+        assert!(
+            page.says(&sentence),
+            "{} does not say what the code has: {sentence}",
+            page.path
+        );
+    }
+
+    /// Where the reference shows a hint, it is one a command gives.
+    #[test]
+    fn a_hint_the_reference_shows_is_one_that_is_given() {
+        let page = Page::read(page::COMMANDS);
+        let hints: Vec<&str> = every().into_iter().filter_map(Exit::hint).collect();
+        let shown = page
+            .block_lines()
+            .into_iter()
+            .filter_map(|code| Some((code.line, code.text.strip_prefix("hint: ")?.to_owned())));
+        let mut seen = 0;
+        for (line, hint) in shown {
+            seen += 1;
+            assert!(
+                hints.contains(&hint.as_str()),
+                "{}: shows the hint `{hint}`, and the hints a command gives are {hints:#?}",
+                page.at(line)
+            );
+        }
+        assert!(seen > 0, "{} shows no hint", page.path);
     }
 
     #[test]

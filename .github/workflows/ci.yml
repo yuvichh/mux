@@ -27,6 +27,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # A test reads the commits that main does not have yet.
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
@@ -64,6 +67,7 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
       - uses: crate-ci/typos@v1
+      - run: shellcheck install.sh
 
   audit:
     runs-on: ubuntu-latest
@@ -121,6 +125,17 @@ jobs:
           tool: gungraun-runner@0.20.0
       # Instruction counts, compared with the base branch.
       - run: cargo xtask bench origin/${{ github.base_ref }}
+
+  pure:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # A target with no operating system: no disk, no network, no clock.
+          targets: thumbv7em-none-eabihf
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --locked -p model --no-default-features --target thumbv7em-none-eabihf
 
   loom:
     runs-on: ubuntu-latest

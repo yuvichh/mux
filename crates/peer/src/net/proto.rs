@@ -239,3 +239,345 @@ pub async fn read_payload(recv: &mut RecvStream, len: usize, arrived: &Arrived) 
     }
     Ok(payload)
 }
+
+/// What is sent is what two builds agree on. These tests hold every
+/// message to the bytes it has always been sent as, and the protocol
+/// page to the code.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::page;
+    use std::fmt::Debug;
+
+    fn hash(byte: u8) -> Hash {
+        Hash::from_bytes([byte; 32])
+    }
+
+    /// A message as it is sent, each byte in hex.
+    fn sent<T: Serialize>(message: &T) -> String {
+        model::hex::encode(&postcard::to_allocvec(message).unwrap())
+    }
+
+    /// The number a request is sent as. A request that is added does not
+    /// build here until it has a number, and the tests below then ask
+    /// for it in [`requests`].
+    fn number_of(request: &Request) -> usize {
+        match request {
+            Request::Manifest { .. } => 0,
+            Request::Status { .. } => 1,
+            Request::Chunk { .. } => 2,
+            Request::Hints { .. } => 3,
+            Request::Offered => 4,
+            Request::Done { .. } => 5,
+        }
+    }
+
+    /// The same, for a response and [`responses`].
+    fn number_of_answer(response: &Response) -> usize {
+        match response {
+            Response::Manifest { .. } => 0,
+            Response::Status(_) => 1,
+            Response::Chunk { .. } => 2,
+            Response::NotFound => 3,
+            Response::Hints => 4,
+            Response::Refused => 5,
+            Response::Offered(_) => 6,
+            Response::Noted => 7,
+        }
+    }
+
+    /// Every request, in the order of the numbers, each with the bytes it
+    /// is sent as.
+    fn requests() -> Vec<(Request, &'static str)> {
+        vec![
+            (
+                Request::Manifest {
+                    artifact: hash(0x11),
+                },
+                concat!(
+                    "00",
+                    "1111111111111111111111111111111111111111111111111111111111111111",
+                ),
+            ),
+            (
+                Request::Status {
+                    content: hash(0x22),
+                    listed: true,
+                },
+                concat!(
+                    "01",
+                    "2222222222222222222222222222222222222222222222222222222222222222",
+                    "01",
+                ),
+            ),
+            (
+                Request::Chunk {
+                    content: hash(0x33),
+                    index: 300,
+                },
+                concat!(
+                    "02",
+                    "3333333333333333333333333333333333333333333333333333333333333333",
+                    "ac02", // 300
+                ),
+            ),
+            (
+                Request::Hints {
+                    content: hash(0x44),
+                },
+                concat!(
+                    "03",
+                    "4444444444444444444444444444444444444444444444444444444444444444",
+                ),
+            ),
+            (Request::Offered, "04"),
+            (
+                Request::Done {
+                    content: hash(0x55),
+                },
+                concat!(
+                    "05",
+                    "5555555555555555555555555555555555555555555555555555555555555555",
+                ),
+            ),
+        ]
+    }
+
+    /// Every response, in the order of the numbers, each with the bytes
+    /// it is sent as. `Status` is here twice: for a peer that holds every
+    /// chunk and knows of nobody, and for one that holds some and knows
+    /// of another.
+    fn responses() -> Vec<(Response, &'static str)> {
+        // Ten chunks, of which the first and the last are held.
+        let mut held = Bitfield::new(10);
+        held.set(0);
+        held.set(9);
+        let other = PeerInfo {
+            node: NodeId::from_bytes([0x77; 32]),
+            addrs: vec![
+                "10.0.0.5:4433".parse().unwrap(),
+                "[2001:db8::1]:443".parse().unwrap(),
+            ],
+            relay: Some("https://relay.example./".into()),
+        };
+        vec![
+            (Response::Manifest { len: 300 }, "00ac02"),
+            (
+                Response::Status(Status {
+                    have: Have::All,
+                    peers: Vec::new(),
+                }),
+                concat!(
+                    "01", "00", // every chunk
+                    "00", // and no peers
+                ),
+            ),
+            (
+                Response::Status(Status {
+                    have: Have::Some(held),
+                    peers: vec![other],
+                }),
+                concat!(
+                    "01",
+                    "01",   // some chunks:
+                    "0a",   // of ten,
+                    "02",   // in two bytes,
+                    "0102", // the lowest bit first
+                    "01",   // one peer: its node id,
+                    "7777777777777777777777777777777777777777777777777777777777777777",
+                    "02",       // two addresses:
+                    "00",       // one of IPv4,
+                    "0a000005", // 10.0.0.5
+                    "d122",     // port 4433
+                    "01",       // and one of IPv6,
+                    "20010db8000000000000000000000001",
+                    "bb03", // port 443
+                    "01",   // and a relay,
+                    "17",   // of 23 bytes
+                    "68747470733a2f2f72656c61792e6578616d706c652e2f",
+                ),
+            ),
+            (Response::Chunk { len: 5 }, "0205"),
+            (Response::NotFound, "03"),
+            (Response::Hints, "04"),
+            (Response::Refused, "05"),
+            (
+                Response::Offered(vec![hash(0x66)]),
+                concat!(
+                    "06",
+                    "01", // one id
+                    "6666666666666666666666666666666666666666666666666666666666666666",
+                ),
+            ),
+            (Response::Noted, "07"),
+        ]
+    }
+
+    /// Checks that `messages` are in the order of their numbers with none
+    /// left out, that each is sent as the bytes beside it, and that those
+    /// bytes are read back as the message.
+    fn check<T>(messages: Vec<(T, &'static str)>, kinds: usize, number_of: fn(&T) -> usize)
+    where
+        T: Serialize + DeserializeOwned + PartialEq + Debug,
+    {
+        let mut numbers: Vec<usize> = messages
+            .iter()
+            .map(|(message, _)| number_of(message))
+            .collect();
+        numbers.dedup();
+        assert_eq!(
+            numbers,
+            (0..kinds).collect::<Vec<_>>(),
+            "a kind is not here"
+        );
+        for (message, bytes) in messages {
+            assert_eq!(sent(&message), bytes, "{message:?} is sent as other bytes");
+            // The number of its kind comes first.
+            assert_eq!(bytes[..2], format!("{:02x}", number_of(&message)));
+            let read: T = postcard::from_bytes(&model::hex::decode(bytes).unwrap()).unwrap();
+            assert_eq!(read, message);
+        }
+    }
+
+    /// A request that is moved, or gains, loses or moves a field, is one
+    /// the builds before this one cannot read.
+    #[test]
+    fn every_request_is_sent_as_it_always_was() {
+        check(requests(), 6, number_of);
+    }
+
+    #[test]
+    fn every_response_is_sent_as_it_always_was() {
+        check(responses(), 8, number_of_answer);
+    }
+
+    /// The first frame of a stream is the proof and then the request.
+    #[test]
+    fn a_call_is_sent_as_it_always_was() {
+        let call = Call {
+            proof: Proof::from_bytes([0xaa; 32]),
+            request: Request::Status {
+                content: hash(0x22),
+                listed: false,
+            },
+        };
+        let bytes = concat!(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "01",
+            "2222222222222222222222222222222222222222222222222222222222222222",
+            "00",
+        );
+        assert_eq!(sent(&call), bytes);
+        let read: Call = postcard::from_bytes(&model::hex::decode(bytes).unwrap()).unwrap();
+        assert_eq!(read, call);
+    }
+
+    /// A message as the page writes it: its name, and the names of its
+    /// fields in order.
+    fn written<T: Debug>(message: &T) -> String {
+        let shown = format!("{message:?}");
+        let Some((name, fields)) = shown.split_once(" { ") else {
+            return name_of(message);
+        };
+        let fields: Vec<&str> = fields
+            .split(", ")
+            .filter_map(|field| Some(field.split_once(": ")?.0))
+            .collect();
+        format!("{name} {{ {} }}", fields.join(", "))
+    }
+
+    /// The name of a message's kind.
+    fn name_of<T: Debug>(message: &T) -> String {
+        let shown = format!("{message:?}");
+        let name = shown.split([' ', '(']).next().unwrap_or_default();
+        name.to_owned()
+    }
+
+    /// The page's table of messages has the requests in the order of
+    /// their numbers, each with its fields in the order they are sent,
+    /// and answers each with a response there is. Under it, the page
+    /// gives the numbers.
+    #[test]
+    fn the_page_lists_the_messages_as_they_are_numbered() {
+        let text = page::read();
+        let rows = page::table(&text, "Request");
+        let ticked = |cell: &str| cell.trim_matches('`').to_owned();
+        let listed: Vec<String> = rows.iter().map(|(_, cells)| ticked(&cells[0])).collect();
+        let mut sent: Vec<String> = requests()
+            .iter()
+            .map(|(request, _)| written(request))
+            .collect();
+        sent.dedup();
+        assert_eq!(
+            listed,
+            sent,
+            "{}:{}: the table lists the first as the requests, and the code numbers them from \
+             0 as the second",
+            page::PATH,
+            rows[0].0
+        );
+        page::says(
+            &text,
+            "Requests are numbered from 0 in the order of the table.",
+            "requests numbered from 0",
+        );
+
+        let mut answers: Vec<String> = responses()
+            .iter()
+            .map(|(answer, _)| name_of(answer))
+            .collect();
+        answers.dedup();
+        for (line, cells) in &rows {
+            let answer = ticked(&cells[1]);
+            let name = answer.split([' ', '(']).next().unwrap_or_default();
+            assert!(
+                answers.iter().any(|known| known == name),
+                "{}:{line}: answers with `{answer}`, and the responses are {answers:?}",
+                page::PATH
+            );
+        }
+        let numbered: Vec<String> = answers
+            .iter()
+            .enumerate()
+            .map(|(number, name)| format!("`{name}` {number}"))
+            .collect();
+        page::says(
+            &text,
+            &format!("Responses are numbered {}.", page::listed(&numbered)),
+            "the responses in this order",
+        );
+    }
+
+    /// The token two nodes agree on, and how large a frame may be.
+    #[test]
+    fn the_page_gives_the_token_and_the_limits_of_a_frame() {
+        let text = page::read();
+        let token = std::str::from_utf8(ALPN).unwrap();
+        let alpn = format!("ALPN = {token:?}");
+        page::says(
+            &text,
+            &format!("negotiated with the ALPN token `{token}`"),
+            &alpn,
+        );
+        let version = token
+            .strip_prefix("mux/")
+            .expect("the token is mux/ and a number");
+        page::says(
+            &text,
+            &format!("This describes protocol version {version},"),
+            &alpn,
+        );
+        page::says(
+            &text,
+            &format!(
+                "Request frames are limited to {} and response frames to {}.",
+                page::size(MAX_REQUEST_BYTES),
+                page::size(MAX_RESPONSE_BYTES)
+            ),
+            &format!(
+                "MAX_REQUEST_BYTES = {MAX_REQUEST_BYTES} and MAX_RESPONSE_BYTES = \
+                 {MAX_RESPONSE_BYTES}"
+            ),
+        );
+    }
+}

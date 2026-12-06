@@ -126,8 +126,8 @@ machine that takes part, and make tickets again. See the
 [release notes][release].
 
 [How it works](docs/how-it-works.md) · [Performance](docs/performance.md) ·
-[Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md) ·
-[Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Changelog](CHANGELOG.md) · [Working on mux](AGENTS.md) ·
+[MIT license](LICENSE)
 
 [release]: https://github.com/yuvichh/mux/releases/tag/v0.4.0
 [mac-arm]: https://github.com/yuvichh/mux/releases/download/v0.4.0/mux-Darwin-arm64

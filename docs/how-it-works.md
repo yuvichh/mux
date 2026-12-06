@@ -1,8 +1,7 @@
 # How mux works
 
 A picture-first walk through one artifact, from `seed` to a finished swarm.
-For module layout see [architecture](architecture.md); for the bytes on the
-wire see [protocol](protocol.md).
+For the bytes on the wire see [protocol](protocol.md).
 
 ## The problem
 
@@ -22,7 +21,8 @@ place's uplink between them. Ten machines each get a tenth.
 In a swarm, a machine starts serving a chunk the moment it has verified it.
 Adding machines adds upload capacity, so the rollout does not slow down as the
 fleet grows. A swarm is asked for, with `--swarm`: without it a ticket is
-fetched from the machine that offers it and from nowhere else.
+fetched from the machines and the web addresses it names, and from nowhere
+else.
 
 ## 1. Seeding turns files into a ticket
 
@@ -219,8 +219,9 @@ being fetched. The old file stays as it is until the new one is whole.
 
 ## What this buys as the fleet grows
 
-This is a model, not a measurement. mux has so far been run with three
-nodes on one machine.
+This is a model, not a measurement. mux has so far been timed between two
+real machines, and with a few nodes on one machine, not with a fleet: see
+[performance](performance.md).
 
 Assume a 50 GB artifact and a 1 Gbit/s link on every machine, source included.
 

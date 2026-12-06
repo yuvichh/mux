@@ -11,6 +11,8 @@
 
 mod error;
 pub mod net;
+#[cfg(test)]
+mod page;
 pub mod swarm;
 
 pub use error::{Error, Result};

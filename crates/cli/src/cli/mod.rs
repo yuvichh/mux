@@ -4,6 +4,8 @@
 mod cp;
 mod exit;
 mod get;
+#[cfg(test)]
+mod page;
 mod probe;
 mod seed;
 mod send;
@@ -83,7 +85,7 @@ struct Reach {
     no_relay: bool,
 
     /// How to decide how fast to send to other machines
-    #[arg(long, value_enum, default_value = "cubic", value_name = "HOW")]
+    #[arg(long, value_enum, default_value = "cubic", value_name = "cubic|bbr")]
     congestion: Congestion,
 }
 
@@ -287,4 +289,390 @@ fn init_logging(verbosity: u8) {
         .with_target(false)
         .without_time()
         .init();
+}
+
+/// The command line as the documents write it, held to the one that is
+/// read here.
+#[cfg(test)]
+mod tests {
+    use super::page::{self, Page};
+    use super::{Cli, ui};
+    use clap::CommandFactory;
+    use mux::artifact::{DEFAULT_CHUNK_SIZE, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE};
+    use std::collections::BTreeSet;
+
+    /// One flag of a command.
+    struct Flag {
+        long: String,
+        short: Option<char>,
+        hidden: bool,
+        /// What `--help` calls its value, if it takes one.
+        value: Option<String>,
+        /// The value it has when it is not given, if it takes one.
+        default: Option<String>,
+    }
+
+    /// One command, with every flag it takes: its own, and those every
+    /// command takes.
+    struct Known {
+        name: String,
+        hidden: bool,
+        flags: Vec<Flag>,
+    }
+
+    impl Known {
+        fn of(command: &clap::Command) -> Self {
+            let flag = |arg: &clap::Arg| {
+                let takes = arg.get_action().takes_values();
+                let first = |values: &[clap::builder::OsStr]| {
+                    Some(values.first()?.to_string_lossy().into_owned())
+                };
+                Some(Flag {
+                    long: arg.get_long()?.to_owned(),
+                    short: arg.get_short(),
+                    hidden: arg.is_hide_set(),
+                    value: arg
+                        .get_value_names()
+                        .filter(|_| takes)
+                        .and_then(|names| Some(names.first()?.to_string())),
+                    default: first(arg.get_default_values()).filter(|_| takes),
+                })
+            };
+            Self {
+                name: command.get_name().to_owned(),
+                hidden: command.is_hide_set(),
+                flags: command.get_arguments().filter_map(flag).collect(),
+            }
+        }
+
+        fn flag(&self, long: &str) -> Option<&Flag> {
+            self.flags.iter().find(|flag| flag.long == long)
+        }
+    }
+
+    /// Every command, as clap has it once it is built: `help` and the
+    /// flags `--help` and `--version` are commands and flags too.
+    fn commands() -> Vec<Known> {
+        let mut cli = Cli::command();
+        cli.build();
+        cli.get_subcommands().map(Known::of).collect()
+    }
+
+    /// The commands that take `--long`.
+    fn takers<'a>(commands: &'a [Known], long: &str) -> Vec<&'a Known> {
+        let takes = |command: &&Known| command.flag(long).is_some();
+        commands.iter().filter(takes).collect()
+    }
+
+    /// Flags a document names that are another program's: here, one of
+    /// `rsync`.
+    const OF_OTHERS: [(&str, &str); 1] = [("docs/how-it-works.md", "fsync")];
+
+    /// A command as a document writes it: the line, the command's name,
+    /// and what follows the name. What `mux` is followed by is taken for
+    /// the name of a command if it is a word in small letters.
+    fn written(page: &Page) -> Vec<(usize, String, String)> {
+        // In a block that shows a terminal, a command is a line that
+        // begins with the `$` of a shell, and the other lines are what
+        // was printed. In a block of commands every line is one. A block
+        // of anything else is a picture, or bytes. What follows a `#` is
+        // a note.
+        let blocks = page.block_lines().into_iter().filter_map(|mut code| {
+            let line = code.text.trim();
+            let line = match code.kind.as_str() {
+                "console" => line.strip_prefix("$ ")?,
+                "sh" => line,
+                _ => return None,
+            };
+            code.text = line.split("  # ").next().unwrap_or(line).to_owned();
+            Some(code)
+        });
+        let codes = page.spans().into_iter().chain(blocks);
+        codes
+            .filter_map(|code| {
+                let rest = code.text.trim().strip_prefix("mux ")?.trim_start();
+                let (name, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+                let word = !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase());
+                word.then(|| (code.line, name.to_owned(), rest.to_owned()))
+            })
+            .collect()
+    }
+
+    /// A flag that was renamed or taken away is not left behind in a
+    /// document, and no document runs a command there is not, or gives a
+    /// command a flag it does not take.
+    #[test]
+    fn every_command_and_flag_a_document_writes_is_one_there_is() {
+        let commands = commands();
+        let mut wrong = Vec::new();
+        for path in page::ALL {
+            let page = Page::read(path);
+            for (line, text) in page.lines() {
+                for flag in page::flags(text) {
+                    let foreign = OF_OTHERS.contains(&(path, flag));
+                    if !foreign && takers(&commands, flag).is_empty() {
+                        wrong.push(format!(
+                            "{}: writes --{flag}, and no command takes a flag of that name",
+                            page.at(line)
+                        ));
+                    }
+                }
+            }
+            for (line, name, rest) in written(&page) {
+                let Some(command) = commands.iter().find(|command| command.name == name) else {
+                    wrong.push(format!(
+                        "{}: runs `mux {name}`, and there is no such command",
+                        page.at(line)
+                    ));
+                    continue;
+                };
+                for flag in page::flags(&rest) {
+                    if command.flag(flag).is_none() {
+                        wrong.push(format!(
+                            "{}: gives `mux {name}` the flag --{flag}, which it does not take",
+                            page.at(line)
+                        ));
+                    }
+                }
+            }
+            // A short flag, where it is written by itself as code.
+            for code in page.spans() {
+                let short = code.text.strip_prefix('-').unwrap_or("");
+                let mut letters = short.chars();
+                let (Some(letter), None) = (letters.next(), letters.next()) else {
+                    continue;
+                };
+                let taken = |command: &Known| command.flags.iter().any(|f| f.short == Some(letter));
+                if letter.is_ascii_alphabetic() && !commands.iter().any(taken) {
+                    wrong.push(format!(
+                        "{}: writes -{letter}, and no command takes a flag of that letter",
+                        page.at(code.line)
+                    ));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    }
+
+    /// What `--help` lists, the command reference has: a command or a
+    /// flag that is added is written there too. What `--help` hides need
+    /// not be.
+    #[test]
+    fn the_reference_has_every_command_and_every_flag() {
+        let page = Page::read(page::COMMANDS);
+        let ran: BTreeSet<String> = written(&page)
+            .into_iter()
+            .map(|(_, name, _)| name)
+            .collect();
+        let flags: BTreeSet<&str> = page
+            .lines()
+            .flat_map(|(_, text)| page::flags(text))
+            .collect();
+        let spans = page.spans();
+        let mut missing = BTreeSet::new();
+        for command in commands().iter().filter(|command| !command.hidden) {
+            if !ran.contains(&command.name) {
+                missing.insert(format!(
+                    "the command `mux {}` is nowhere in {}",
+                    command.name, page.path
+                ));
+            }
+            for flag in command.flags.iter().filter(|flag| !flag.hidden) {
+                if !flags.contains(flag.long.as_str()) {
+                    missing.insert(format!(
+                        "the flag --{}, which `mux {}` takes, is nowhere in {}",
+                        flag.long, command.name, page.path
+                    ));
+                }
+                let Some(short) = flag.short else { continue };
+                let short = format!("-{short}");
+                if !spans.iter().any(|code| code.text == short) {
+                    missing.insert(format!(
+                        "`{short}`, which is short for --{}, is nowhere in {}",
+                        flag.long, page.path
+                    ));
+                }
+            }
+        }
+        let missing: Vec<String> = missing.into_iter().collect();
+        assert!(missing.is_empty(), "\n{}", missing.join("\n"));
+    }
+
+    /// Where the reference writes a flag with the name of its value, as
+    /// in `--streams <N>`, the name is the one `--help` gives it.
+    #[test]
+    fn a_value_is_named_in_the_reference_as_help_names_it() {
+        let page = Page::read(page::COMMANDS);
+        let commands = commands();
+        let mut checked = 0;
+        for code in page.spans() {
+            for (at, _) in code.text.match_indices("--") {
+                let Some(&long) = page::flags(&code.text[at..]).first() else {
+                    continue;
+                };
+                // What follows the flag, if it is a name between angles.
+                let after = &code.text[at + 2 + long.len()..];
+                let Some(named) = after
+                    .strip_prefix(" <")
+                    .and_then(|rest| rest.split('>').next())
+                else {
+                    continue;
+                };
+                // After a flag that takes no value, it is the next thing
+                // on the command line that is named, and not a value.
+                let help: BTreeSet<&str> = takers(&commands, long)
+                    .iter()
+                    .filter_map(|command| command.flag(long)?.value.as_deref())
+                    .collect();
+                if help.is_empty() {
+                    continue;
+                }
+                checked += 1;
+                assert!(
+                    help.contains(named),
+                    "{}: writes `--{long} <{named}>`, and `--help` writes its value as {help:?}",
+                    page.at(code.line)
+                );
+            }
+        }
+        assert!(checked > 10, "only {checked} flags were found with a value");
+    }
+
+    /// A flag that is left out has the value the reference says it has.
+    /// The value is looked for where the reference says what the flag
+    /// is: in a row of a table that begins with the flag, or in a
+    /// sentence that has it, together with the word `default`.
+    #[test]
+    fn the_reference_gives_the_default_of_every_flag_that_has_one() {
+        let page = Page::read(page::COMMANDS);
+        let (rows, sentences) = (page.rows(), page.sentences());
+        let mut defaults = BTreeSet::new();
+        for command in commands() {
+            for flag in command.flags {
+                defaults.extend(flag.default.map(|default| (flag.long, default)));
+            }
+        }
+        assert!(defaults.len() >= 5, "{defaults:?}");
+        for (long, default) in defaults {
+            let named = |text: &str| page::flags(text).contains(&long.as_str());
+            let gives = |text: &str| {
+                let says = |one: &str| {
+                    page::has_word(&one.to_lowercase(), "default") && page::has_word(one, &default)
+                };
+                text.split(". ").any(says)
+            };
+            // Where the flag is said, and whether its default is there.
+            let in_rows = rows
+                .iter()
+                .filter(|row| named(&row.cells[0]))
+                .map(|row| (row.line, gives(&row.cells[1..].join(". "))));
+            let in_prose = sentences
+                .iter()
+                .filter(|sentence| named(&sentence.text))
+                .map(|sentence| (sentence.line, gives(&sentence.text)));
+            let places: Vec<(usize, bool)> = in_rows.chain(in_prose).collect();
+            let lines: Vec<usize> = places.iter().map(|(line, _)| *line).collect();
+            assert!(
+                places.iter().any(|(_, given)| *given),
+                "{} says what --{long} is on lines {lines:?}, and none of them says that \
+                 its default is {default}, which is what the code has",
+                page.path
+            );
+        }
+    }
+
+    /// The sizes a chunk may have, as the reference gives them for
+    /// `seed --chunk-size`: the smallest, the largest and the usual one.
+    #[test]
+    fn the_reference_gives_the_chunk_sizes_that_are_taken() {
+        let page = Page::read(page::COMMANDS);
+        let rows = page.rows();
+        let row = rows
+            .iter()
+            .find(|row| page::flags(&row.cells[0]) == ["chunk-size"])
+            .expect("the reference has a row for --chunk-size");
+        let sizes: Vec<u32> = row.cells[1]
+            .split([' ', '.'])
+            .filter(|word| word.ends_with(|c: char| c.is_ascii_uppercase()))
+            .filter_map(|word| ui::parse_size(word).ok())
+            .collect();
+        assert_eq!(
+            sizes,
+            [MIN_CHUNK_SIZE, MAX_CHUNK_SIZE, DEFAULT_CHUNK_SIZE],
+            "{}: says a chunk is `{}`, and the code takes {MIN_CHUNK_SIZE} to \
+             {MAX_CHUNK_SIZE} bytes and {DEFAULT_CHUNK_SIZE} when it is told nothing",
+            page.at(row.line),
+            row.cells[1]
+        );
+    }
+
+    /// The flags of how machines reach each other are said to be the
+    /// same for certain commands: those are the commands that take them.
+    #[test]
+    fn the_reference_names_the_commands_that_take_the_flags_of_reach() {
+        let page = Page::read(page::COMMANDS);
+        let begins = "They are the same for ";
+        let sentences = page.sentences();
+        let sentence = sentences
+            .iter()
+            .find(|sentence| sentence.text.starts_with(begins))
+            .expect("the reference says which commands the flags of reach are for");
+        let said: BTreeSet<&str> = page::ticked(&sentence.text).into_iter().collect();
+        let commands = commands();
+        let taking: BTreeSet<&str> = takers(&commands, "listen")
+            .iter()
+            .map(|command| command.name.as_str())
+            .collect();
+        assert_eq!(
+            said,
+            taking,
+            "{}: names these commands, and --listen is taken by {taking:?}",
+            page.at(sentence.line)
+        );
+    }
+
+    /// The reference shows what `mux protocols` prints, for a build with
+    /// every kind of place in it.
+    #[cfg(all(feature = "web", feature = "ssh"))]
+    #[test]
+    fn the_reference_shows_what_protocols_prints() {
+        let page = Page::read(page::COMMANDS);
+        let blocks = page.block_lines();
+        let ran = blocks
+            .iter()
+            .position(|code| code.text == "$ mux protocols")
+            .expect("the reference runs `mux protocols`");
+        let printed = ui::protocols(&mux::protocols());
+        for (shown, line) in blocks[ran + 1..].iter().zip(printed.lines()) {
+            assert_eq!(
+                shown.text,
+                line,
+                "{}: is not what `mux protocols` prints there",
+                page.at(shown.line)
+            );
+        }
+        assert!(
+            blocks.len() > ran + printed.lines().count(),
+            "{}: `mux protocols` prints {} lines, and the reference shows fewer",
+            page.at(blocks[ran].line),
+            printed.lines().count()
+        );
+    }
+
+    /// The reference says which release it describes.
+    #[test]
+    fn the_reference_is_of_this_release() {
+        let page = Page::read(page::COMMANDS);
+        let release = format!(
+            "This describes the commands of release {}.{}.",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR")
+        );
+        assert!(
+            page.says(&release),
+            "{} does not say `{release}`, and this is version {}",
+            page.path,
+            env!("CARGO_PKG_VERSION")
+        );
+    }
 }

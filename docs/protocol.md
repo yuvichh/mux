@@ -127,6 +127,11 @@ so many to ask. A node that was let in once stays let in.
 | `Offered` | `Offered(ids)` | none |
 | `Done { content }` | `Noted` | none |
 
+Postcard writes a message as the number of its kind and then its fields, in
+the order shown. Requests are numbered from 0 in the order of the table.
+Responses are numbered `Manifest` 0, `Status` 1, `Chunk` 2, `NotFound` 3,
+`Hints` 4, `Refused` 5, `Offered` 6 and `Noted` 7.
+
 A receiver with an older file can ask a complete peer for the optional hint table. Its length
 comes from the verified manifest. A missing table, a malformed reply or an
 older peer closing the stream leaves the receiver free to fetch the chunks.
@@ -217,6 +222,29 @@ id and leaves the content id as it was.
 
 Receivers check that a manifest's bytes give the artifact id they asked for
 before decoding them, and validate the decoded manifest before using it.
+
+For example, a folder `notes` holds `a.txt`, a file of the five bytes
+`hello`, and `latest`, a link to `a.txt`. The chunk size is 4096. The
+folder has mode `0o755` and the file `0o644`, and both were last modified
+1,700,000,000 seconds after 1970, with no nanoseconds. Its manifest is these
+97 bytes, written in hex, and these are its ids:
+
+```
+version      01
+length       3c00000000000000
+content      8020 03
+             00 01
+             05 612e747874 00 05
+             06 6c6174657374 02 05 612e747874
+             01 ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f
+metadata     05 6e6f746573 03
+             ed03 01 80c49fd50c 00
+             a403 01 80c49fd50c 00
+             ff03 00
+
+content id   7156e0b5d9a93e1d38003b7007a38349090f202222a0d6151f1a6bbae9a1dd63
+artifact id  9b36abb36ee735e39c5398a324a1a911eafd9903d6feb05d4daf6a82207864a5
+```
 
 ### Entries
 

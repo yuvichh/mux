@@ -286,3 +286,41 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::page::{self, Page};
+    use super::{Step, word};
+
+    /// The command reference has a row for each step a sync says on
+    /// standard output, under the word it is said with. A path that is
+    /// kept is not said.
+    #[test]
+    fn the_reference_has_the_word_for_every_step_that_is_said() {
+        let page = Page::read(page::COMMANDS);
+        let rows = page.table("Step");
+        let listed: Vec<&str> = rows
+            .iter()
+            .flat_map(|row| page::ticked(&row.cells[0]))
+            .collect();
+        let every = [
+            Step::Keep,
+            Step::Add,
+            Step::Replace,
+            Step::Touch,
+            Step::Remove,
+            Step::Blocked,
+        ];
+        let said: Vec<&str> = every
+            .into_iter()
+            .filter(|step| *step != Step::Keep)
+            .map(word)
+            .collect();
+        assert_eq!(
+            listed,
+            said,
+            "{}: the table has rows for the first, and a sync says the second",
+            page.at(rows[0].line)
+        );
+    }
+}

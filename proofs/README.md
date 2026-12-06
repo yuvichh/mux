@@ -6,20 +6,20 @@ test covers only the inputs someone tried.
 
 ## What is proven
 
-Seven modules of `crates/model` are translated:
-
-| Module | Holds |
-| --- | --- |
-| `artifact::bitfield` | The set of chunks a node holds: setting, clearing and reading a bit, counting those that are set, and checking a set that came from another machine. |
-| `artifact::layout` | Which file, offset and length each chunk has. |
-| `artifact::path` | Which names, paths and link targets a manifest may use: exactly those that are accepted, and that none of them leads out of the destination or is the name of a part file. |
-| `assembly` | Which chunks are in place, which files are whole and so may take their final names, and whether everything is there. |
-| `mirror::step` | What a sync does about one path: add, replace, set the permissions and time, keep or remove. |
-| `rolling` | The hash of a window of bytes that can be moved one byte on, for finding chunks that have moved inside a file. |
-| `schedule` | Which chunk to fetch next (the first that can be had, going round from where the search starts), what state each is in, and who is fetching it. |
+The modules of `crates/model` that are translated are listed in
+`PROVEN_MODULES` in `xtask/src/main.rs`, and the test
+`the_committed_proofs_are_of_the_listed_modules` in `xtask/src/rules.rs`
+holds the committed Lean files to that list. Each holds decisions and
+nothing else, such as which file, offset and length each chunk has, or which
+names a manifest may use.
 
 The theorems are in `Model/`, one file per module, each beginning with a
 plain statement of what it proves.
+
+`Model/Types.lean` and `Model/Funs.lean` are generated from the Rust, by
+[Charon](https://github.com/AeneasVerif/charon) and
+[Aeneas](https://github.com/AeneasVerif/aeneas). Do not edit them by hand.
+When a change to the Rust alters them, commit them together with it.
 
 ## Are the statements right?
 
@@ -104,24 +104,6 @@ where that cannot matter:
 The run is made by hand for now, on a machine with the Lean tools: about
 two hours. It is not yet a recipe.
 
-## How it works
-
-```
-Rust  --charon-->  LLBC  --aeneas-->  Lean  <--  theorems written by hand
-```
-
-1. [Charon](https://github.com/AeneasVerif/charon) reads the Rust compiler's
-   view of the chosen modules.
-2. [Aeneas](https://github.com/AeneasVerif/aeneas) turns that into Lean
-   functions: `Model/Types.lean` and `Model/Funs.lean`. These two
-   files are generated. Do not edit them.
-3. The theorems are about those generated functions, so they are about the
-   code that ships and not about a copy of it.
-
-`cargo xtask proofs` (or `just proofs`) does the translation again and then
-checks every proof. If the two generated files change, the Rust code changed:
-commit them with it.
-
 ## What is trusted
 
 A proof is only as good as what it rests on. Here that is:
@@ -139,19 +121,11 @@ by tests, fuzzing and simulation.
 
 ## Writing code that can be proven
 
-The translator accepts a plain subset of Rust. In the seven modules above:
-
-- loops and indexing, not iterators and closures;
-- no strings, hashing, I/O or `unsafe`;
-- nothing but the logic. An encoding for the wire belongs elsewhere, as
-  `artifact/wire.rs` does for the bitfield.
-
-A module joins the list by being added to `PROVEN_MODULES` in
-`xtask/src/main.rs`.
+The translator accepts a plain subset of Rust, and the test
+`proven_modules_are_written_plainly` in `xtask/src/rules.rs` holds the
+proven modules to it.
 
 ## Setting up
-
-The tools take several gigabytes, so this check is not part of `just all`.
 
 1. Install [elan](https://github.com/leanprover/elan), the Lean version
    manager. It reads `lean-toolchain` and fetches the right Lean.

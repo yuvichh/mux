@@ -330,6 +330,9 @@ pub async fn tickets(node: &Arc<Node>, code: Code, at: &[String]) -> Result<Vec<
 /// Finds what a ticket names: asks the peers it gives for the manifest,
 /// and checks what comes back against the ticket.
 ///
+/// Finding and [`fetch`] are two steps, so that a command can stop between
+/// them: one that only says what is there fetches nothing.
+///
 /// # Errors
 ///
 /// Returns [`Error::InvalidTicket`] if no peer in the ticket can be reached,
