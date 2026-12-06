@@ -1398,41 +1398,39 @@ async fn fetch_all(ticket: &Ticket, out: &Path) -> (mux::Result<Report>, Vec<Ori
     (fetching.await, origins)
 }
 
-/// With a slow server and two machines that hold the file, a transfer
-/// from all three ends before a copy from the server alone would, and
-/// holds the same bytes.
+/// With a slow server and two machines that hold the file, the machines
+/// take over what the server has still to send, and the transfer holds the
+/// same bytes.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_slow_server_and_two_machines_are_faster_than_the_server_alone() {
+async fn with_a_slow_server_most_of_the_file_comes_from_the_machines() {
     let file = bytes(2 * 1024 * 1024 + 7, 77);
-    // 16 KiB every 25 ms: the file takes over three seconds, however fast
-    // the machine the test runs on.
-    let pace = std::time::Duration::from_millis(25);
+    // 16 KiB every 25 ms: the server alone takes over three seconds for
+    // the file, however fast the machine the test runs on.
     let mut slow = serving(file.clone());
-    slow.pace = Some(pace);
+    slow.pace = Some(std::time::Duration::from_millis(25));
     let server = Server::start(slow).await;
     let url = server.url("/sample.bin");
     let tmp = tempfile::tempdir().unwrap();
-    let alone = pace * u32::try_from(file.len() / (16 * 1024)).unwrap();
 
     let (_holders, _, ticket) = two_holders(tmp.path(), &file, &[&url]).await;
-    let started = std::time::Instant::now();
     let out = tmp.path().join("out");
     let (fetched, origins) = fetch_all(&ticket, &out).await;
-    let together = started.elapsed();
     let report = fetched.unwrap();
 
     assert!(std::fs::read(out.join("sample.bin")).unwrap() == file);
     assert_eq!(origins.len(), 1);
     assert_eq!(origins[0].unused, None);
-    // About a fifth of the time. The machines take over what the server
-    // has still to send as soon as its speed is known, and what is waited
-    // for at the end is the chunks it was already sending.
-    assert!(
-        together < alone,
-        "from all three it took {together:?}, and the server alone needs {alone:?}"
-    );
+    // The machines take over what the server has still to send as soon as
+    // its speed is known, and what it supplies is the chunks it was already
+    // sending. This is told by whose bytes they are and not by a clock: on
+    // a busy machine everything takes longer, and a test that timed the
+    // transfer against the three seconds failed there.
     let from_machines: u64 = report.sources.iter().map(|(_, bytes)| bytes).sum();
-    assert!(from_machines > 0, "{report:?}");
+    let from_the_server: u64 = report.others.iter().map(|(_, bytes)| bytes).sum();
+    assert!(
+        from_machines > from_the_server,
+        "{from_machines} bytes came from the machines and {from_the_server} from the slow server"
+    );
 }
 
 /// A machine that sends other bytes is dropped, and the web address the

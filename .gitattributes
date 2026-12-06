@@ -1,0 +1,4 @@
+# Text files are checked out with the same line ends everywhere: tests read
+# documents and workflows as they are written here.
+* text=auto eol=lf
+*.png binary

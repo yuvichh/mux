@@ -19,4 +19,6 @@ Existing code this reuses or replaces. Say so if there is none.
 
 ## Verification
 
-Which tiers from CONTRIBUTING.md apply, and how.
+How it is shown to work: which of a proof (`just proofs`), a bounded proof
+(`just kani`), every interleaving (`just loom`), property tests, fuzzing
+and plain tests apply, and to what.

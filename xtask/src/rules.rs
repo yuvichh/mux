@@ -406,3 +406,55 @@ fn no_commit_names_a_tool_as_its_author() {
         );
     }
 }
+
+/// The most bytes the root instructions may have. Eighteen runs of two
+/// real tasks did as well with a kilobyte and a half of them as with a
+/// hundred and twenty kilobytes of documents beside (issue #149), so the
+/// file holds only what no check can tell, and a rule that a check can
+/// hold is written here as a test.
+const ROOT_BUDGET: usize = 2000;
+
+/// What agents and people are told at the root is short, is in one file,
+/// and names only what is there: a path that exists, a recipe the justfile
+/// has, a crate of this workspace, or a name in this crate.
+#[test]
+fn the_root_instructions_are_short_and_name_only_what_is_there() {
+    let root = read("AGENTS.md");
+    assert!(
+        root.len() <= ROOT_BUDGET,
+        "AGENTS.md is {} bytes, over its budget of {ROOT_BUDGET}: if a check can hold the new \
+         rule, write the check in xtask/src/rules.rs and leave the sentence out",
+        root.len()
+    );
+    assert_eq!(
+        read("CLAUDE.md").trim(),
+        "@AGENTS.md",
+        "CLAUDE.md only takes in AGENTS.md, so that there is one text"
+    );
+
+    let justfile = read("justfile");
+    let recipes: BTreeSet<&str> = justfile
+        .lines()
+        .filter(|line| !line.starts_with([' ', '#', '\t']) && line.contains(':'))
+        .filter_map(|line| line.split([' ', ':']).next())
+        .collect();
+    let own = read("xtask/src/main.rs");
+    // Every second piece between backticks is something named.
+    for named in root.split('`').skip(1).step_by(2) {
+        let there = if let Some(names) = named.strip_prefix("just ") {
+            names
+                .split_whitespace()
+                .all(|recipe| recipes.contains(recipe))
+        } else if named.starts_with("--") {
+            true
+        } else if named.contains('/') || named.contains('.') {
+            workspace_root().join(named).exists()
+        } else {
+            workspace_root().join("crates").join(named).is_dir() || own.contains(named)
+        };
+        assert!(
+            there,
+            "AGENTS.md names `{named}`, and there is no such path, recipe, crate or name"
+        );
+    }
+}

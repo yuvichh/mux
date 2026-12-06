@@ -1,8 +1,7 @@
 # How mux works
 
 A picture-first walk through one artifact, from `seed` to a finished swarm.
-For module layout see [architecture](architecture.md); for the bytes on the
-wire see [protocol](protocol.md).
+For the bytes on the wire see [protocol](protocol.md).
 
 ## The problem
 

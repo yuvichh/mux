@@ -59,7 +59,8 @@ walkdir = "2.5"
 # Two rules are about a library's public surface only, so each library sets them at the top of
 # its `lib.rs` instead: every public item is documented, and nothing panics on bad input.
 [workspace.lints.rust]
-# The fast path that needs `unsafe` gets its own crate (see CONTRIBUTING.md).
+# No crate here may hold `unsafe`. A fast path that needs it gets a crate
+# of its own, with a safe version of each function to compare it with.
 unsafe_code = "forbid"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"

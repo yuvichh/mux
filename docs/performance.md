@@ -3,109 +3,45 @@
 How speed is measured, what guards it, and what has been learnt: what
 helped and what did not, so the same ground is not covered twice.
 
-## Two kinds of measurement
-
-| | Instruction counts | Timed transfer |
-| --- | --- | --- |
-| Measures | Instructions executed by one hot path | A whole transfer over loopback: MiB per second, and CPU seconds per GiB |
-| Repeatable | Yes: the same build gives the same count every time | No: it moves with the machine, the disk and the temperature |
-| Used as | A gate on every pull request | A record, taken every night |
-| Run with | `just bench` | `just transfer` |
-| Lives in | `benches/instructions.rs` | `benches/transfer.rs` |
-
-Both are in the `benches` package, which nothing else depends on.
+The measurements are run with five recipes: `just bench`, `just transfer`,
+`just far`, `just fetch` and `just delta`. The `justfile` says what each
+one is and how it is run.
 
 ## Instruction counts
 
-Each benchmark runs one hot path under Valgrind, which counts the
-instructions it executes. Nothing is timed, so a busy machine does not
-change the result. Setting up the input and dropping the result are not
-counted, and neither is time in the kernel.
-
-| Benchmark | Hot path | Instructions |
-| --- | --- | ---: |
-| `hash_chunk` | Hash one 1 MiB chunk | 2,619,342 |
-| `build_artifact` | Check, encode and name a manifest of 1000 files and 10,000 chunks | 5,425,852 |
-| `decode_artifact` | Check and decode the same manifest as bytes from a peer | 5,012,817 |
-| `locate_every_chunk` | Find the file, offset and length of each of 10,000 chunks | 1,493,611 |
-| `mark_and_count` | Set every third bit of a 10,000-bit bitfield, then count them | 67,093 |
-| `claim_every_chunk` | Claim and complete each of 10,000 chunks | 581,002 |
-| `read_chunks` | Read 16 chunks of 1 MiB from a file | 908,460 |
-| `store_chunks` | Check 16 chunks of 1 MiB against the manifest, write them to a part file, then flush it and rename it into place | 41,929,685 |
-
-These figures are from one build: Linux on x86-64, Rust 1.100, 17 November
-2026. Another compiler or processor gives other figures, so only compare two
-counts taken on the same machine with the same compiler. That is what the
-gate does.
-
-Indexing is not in the table. It hashes on several threads, and the
-instruction count of a thread pool changes from run to run. The timed
-transfer reports it instead.
+`just bench` prints the count of every benchmark in
+`benches/instructions.rs`, and only two counts taken on the same machine
+with the same compiler may be compared: another compiler or processor gives
+other figures.
 
 ### Running them
 
 They need Linux, because Valgrind does not run on current macOS or on
-Windows.
-
-1. Install Valgrind 3.20 or later, from the system's packages.
-2. Install the benchmark runner. Its version must match the `gungraun`
-   version in `Cargo.lock`:
-
-   ```console
-   $ cargo install --locked --version 0.20.0 gungraun-runner
-   ```
-
-3. Run them:
-
-   ```console
-   $ just bench                # compare with this tree's previous run
-   $ just bench origin/main    # measure main first, then compare with it
-   ```
-
-The second form checks out the other commit in a worktree of its own under
-`target/`, measures it, removes the worktree and then measures this tree.
+Windows. They need Valgrind 3.20 or later, from the system's packages, and a
+`gungraun-runner` of the version that `gungraun` has in `Cargo.lock`.
 
 ### The gate
 
-The `bench` job in CI runs `cargo xtask bench` against the base branch of
-every pull request. A benchmark that executes more than 5% more instructions
-than it does on the base branch fails the job. The limit is
-`RISE_LIMIT_PERCENT` in `benches/instructions.rs`.
-
 Two builds of the same code can differ by a few instructions, because the
 path of the source tree ends up in the binary. Beyond that the counts are
-exact, so the limit is not there to absorb noise. It decides how large a
-rise needs a decision.
+exact.
 
-A pull request that has to raise a count beyond the limit:
-
-1. gives that one benchmark a higher limit in `benches/instructions.rs`,
-   with the reason in a comment beside it;
-2. updates the table above;
-3. says in its description what the extra instructions buy.
+A pull request that has to raise a count beyond the limit set in
+`benches/instructions.rs` records the count before and after in this
+document, and says in its description what the extra instructions buy.
 
 A pull request that adds a hot path adds a benchmark for it. A new benchmark
 has nothing to be compared with, so it passes the first time.
 
 ## Timed transfer
 
-`just transfer` seeds a generated file from one node and downloads it with
-another, both on this machine, three times. It reports throughput and CPU
-seconds per GiB, and how fast the file was indexed.
-
-```console
-$ just transfer            # 1 GiB from one seeder
-$ just transfer 4096 2     # 4 GiB from two seeders
-```
-
 `benches/transfer.rs` lists the settings. Put `MUX_BENCH_DIR` on a RAM disk
 or tmpfs, or the disk is what gets measured.
 
-The `Bench` workflow runs it every night on a GitHub-hosted Linux machine
-and keeps the output of each run as an artifact for 90 days. That list of
-runs is the history. A hosted machine is shared and its hardware changes, so
-read the history for a trend over weeks and not for the difference between
-two nights.
+The `Bench` workflow keeps the output of each night's run as an artifact.
+That list of runs is the history. A hosted machine is shared and its
+hardware changes, so read the history for a trend over weeks and not for the
+difference between two nights.
 
 ### Figures
 
@@ -119,8 +55,9 @@ under about 15% as noise.
 | Linux, Intel Core i5-10200H (4 cores), data on tmpfs, 17 November 2026 | 441 MiB/s | 6.82 | 11,114 MiB/s |
 | The same machine, with connections made by iroh, 18 November 2026 | 472 MiB/s | 6.52 | 10,592 MiB/s |
 
-The sections that follow come from one laptop (Apple M4) and a Linux
-container running on it.
+The three sections that follow, up to "Changes that did not help", come
+from one laptop (Apple M4) and a Linux container running on it. The sections
+after those name their own machines.
 
 ## Where the CPU goes
 
@@ -134,21 +71,22 @@ system call.
 | 4000 bytes | 880 MiB/s | 4.15 |
 | 9000 bytes | 1391 MiB/s | 2.66 |
 
-**Linux.** quinn hands the kernel many packets per call, so the same
-transfer runs at 680 to 830 MiB/s and 5 to 6 CPU seconds per GiB without any
-tuning. A `perf` profile shows no single hotspot. Roughly a fifth of samples
-are BLAKE3, a fifth are the kernel copying data to and from user space,
-under a tenth is AES-GCM, and the rest is spread across QUIC bookkeeping and
-scheduling. That profile includes the benchmark's own data generation and
-indexing, so read it as proportions, not exact shares.
+**Linux.** This was measured with quinn, the QUIC library before iroh's.
+quinn handed the kernel many packets per call, so the same transfer ran at
+680 to 830 MiB/s and 5 to 6 CPU seconds per GiB without any tuning. A `perf`
+profile shows no single hotspot. Roughly a fifth of samples are BLAKE3, a
+fifth are the kernel copying data to and from user space, under a tenth is
+AES-GCM, and the rest is spread across QUIC bookkeeping and scheduling. That
+profile includes the benchmark's own data generation and indexing, so read
+it as proportions, not exact shares.
 
 ## Changes that helped
 
 | Change | Platform | Effect |
 | --- | --- | --- |
-| Datagrams up to 8952 bytes when path MTU discovery allows | macOS | 365 → about 1350 MiB/s on loopback; needs a route with a large MTU |
+| Datagrams up to 8952 bytes when path MTU discovery allows. Measured with quinn, and no longer in effect: with iroh a datagram stops at 1472 bytes | macOS | 365 → about 1350 MiB/s on loopback; needs a route with a large MTU |
 | The same | Linux | Within noise |
-| Batched UDP calls (`fast-apple-datapath`) | macOS | 16–21% at the standard datagram size, 20–30% with large datagrams |
+| Batched UDP calls (`fast-apple-datapath`). Measured with quinn. The feature is still on with iroh, where the gain was not measured again and the large datagrams are gone | macOS | 16–21% at the standard datagram size, 20–30% with large datagrams |
 
 ## Changes that did not help
 
@@ -181,10 +119,10 @@ For a large file nothing changes. The manifest checks rose by under one
 percent, which is the new rule that no name may end in `.mux-part`.
 
 Many small files cost about a quarter more CPU, all of it in the kernel.
-Each file is now flushed and renamed as its last chunk arrives, while other
-files are still being written, where before every file was flushed in one
-pass at the end. Wall time for that case is not in the table: on this disk it
-ranged from 7 to 190 MiB/s between identical runs, before and after.
+Each file was then flushed and renamed as its last chunk arrived, while other
+files were still being written, where before every file had been flushed in
+one pass at the end. Wall time for that case is not in the table: on this
+disk it ranged from 7 to 190 MiB/s between identical runs, before and after.
 
 One version was built, measured and dropped:
 
@@ -258,8 +196,8 @@ One design was measured and dropped:
 The loop that fetches chunks then moved from `peer` to the engine, where it
 works for any supplier and not only for another machine. It gained four
 rules that keep a transfer from stalling (see
-[architecture.md](architecture.md#transfer)), and each chunk that arrives is
-now stored and counted in a task of its own. None of it shows in the
+`crates/engine/src/transfer.rs`), and each chunk that arrives is now stored
+and counted in a task of its own. None of it shows in the
 figures:
 
 | Measurement | Before | After |
@@ -652,11 +590,6 @@ other. The MTU is 1500.
 transfer as it is, over the loopback of one such network. Both directions
 then share a queue.
 
-```console
-$ just far 50 1000         # 100 ms there and back, at 1 Gbit/s
-$ just far 25 100 1 64     # 50 ms, 100 Mbit/s, 1% loss, a 64 MiB file
-```
-
 ### A fixed number of requests
 
 Until [#80](https://github.com/yuvichh/mux/issues/80) a machine was asked
@@ -665,8 +598,8 @@ byte comes back, so a fast link to a far machine carried nothing for most
 of each round trip. On a slow link the four shared it, none finished
 within the time a transfer waits for a chunk, and the transfer gave up.
 
-Now the number follows how long a chunk takes to come: see "Transfer" in
-[architecture.md](architecture.md#transfer).
+Now the number follows how long a chunk takes to come: see
+`crates/model/src/pace.rs`.
 
 MiB/s for the whole command, one run each, on an Intel Core i5-10200H with
 the files on tmpfs, 18 November 2026. curl and aria2c fetch from nginx, and
@@ -773,8 +706,7 @@ threw the connection away and wasted what was on its way.
 
 A stream now reserves a run of chunks and asks for those and no more. The
 answer ends by itself and the connection carries the next request. See
-"Transfer" in [architecture.md](architecture.md#transfer) for how long a
-run is.
+`crates/model/src/run.rs` for how long a run is.
 
 **The design was timed before it was built.** curl can fetch parts of a
 file over connections it uses again (`curl -Z --parallel-max 4` with a
@@ -1115,9 +1047,9 @@ finds with BLAKE3.
 
 **The choice is the search.**
 
-- Today's way fails on the commonest change to a large file that is not
-  an append: something put in or taken out near its start. Everything after
-  it has moved, and all of it is fetched.
+- The way before, same place, fails on the commonest change to a large file
+  that is not an append: something put in or taken out near its start.
+  Everything after it has moved, and all of it is fetched.
 - The search fetches one chunk and what is new, in all three cases.
 - Cutting by content does about as well at the same size of chunk, and
   better at a smaller one. But it gives up chunks of one size. The layout
@@ -1159,20 +1091,9 @@ data, and caches them for the lifetime of the share. Without a request,
 the same test measured 0.22 s before and 0.23 s after. Each page costs
 eight bytes of hash data per chunk.
 
-The rolling loop is written in safe Rust. It is the first candidate for
-the fast path below, if a link is fast enough for the scan to limit the transfer.
-
-## The fast path
-
-`unsafe`, SIMD intrinsics and assembly are allowed in one crate, `accel`,
-under the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#7-safe-by-default-with-a-fenced-fast-path).
-The crate does not exist yet: the first pull request that needs it creates
-it. Every attempt is recorded here with its figures, whether it is kept or
-not.
-
-| Function | Reference | Fast version | Gain | Kept |
-| --- | --- | --- | --- | --- |
-| None yet | | | | |
+The rolling loop is written in safe Rust. It is the first candidate for a
+version with `unsafe` or SIMD, if a link is fast enough for the scan to
+limit the transfer.
 
 ## Method notes
 
@@ -1196,7 +1117,7 @@ not.
 - A real link with a real router, to check the made-up one against.
 - Many machines fetching from one, and one fetching from many, over links
   like real ones.
-- Web downloads over a real network, and over HTTPS.
+- Web downloads over a real network.
 - The search for moved chunks on files that are not random: text, images of
   disks with long runs of zeros, archives.
 - Where the system time of several web streams goes.
