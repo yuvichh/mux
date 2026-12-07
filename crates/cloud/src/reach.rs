@@ -41,8 +41,13 @@ impl Store {
     /// environment says of it. Nothing is asked of the store yet.
     ///
     /// A request is signed if a key can be had: one that is in sight, or
-    /// one that a cloud gives the machines it runs. A store that lets
-    /// anyone write is written to without one.
+    /// one that a cloud gives the machines it runs. A cloud gives a key for
+    /// its own stores and not for another's, and which it is cannot be
+    /// seen: so on a machine in a cloud with no key in sight, the store is
+    /// asked one thing with whatever key can be found, and is spoken to
+    /// that way from then on only if it took the question for a signed
+    /// one. Otherwise it is spoken to as anyone speaks to it, and says
+    /// itself whether that will do.
     ///
     /// # Errors
     ///
@@ -52,7 +57,11 @@ impl Store {
         let said = from_the_environment;
         let reached = store(place, &said, Signing::IfAKeyIsSeen).await?;
         if reached.unsigned && is_in_a_cloud().await {
-            return store(place, &said, Signing::Always).await;
+            let signed = store(place, &said, Signing::Always).await?;
+            let asked = signed.operator.list_with("/").limit(1).await;
+            if was_signed(asked.as_ref().map(|_| ()).map_err(opendal::Error::kind)) {
+                return Ok(signed);
+            }
         }
         Ok(reached)
     }
@@ -76,6 +85,14 @@ impl Store {
             }
         }
     }
+}
+
+/// Whether a question to a store that was to be signed with whatever key
+/// could be found was signed: the store answered it, or refused what was
+/// asked, which it does to a request it can tell the sender of. Any other
+/// way of failing is taken for there being no key to sign with.
+fn was_signed(asked: Result<(), opendal::ErrorKind>) -> bool {
+    matches!(asked, Ok(()) | Err(opendal::ErrorKind::PermissionDenied))
 }
 
 /// How the store of `place` is written, before a path in it.
@@ -338,4 +355,22 @@ fn drive(said: &Said<'_>) -> Result<Operator, Failure> {
         }
     };
     Operator::new(store).map_err(|e| not_set_up("gdrive", &e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opendal::ErrorKind;
+
+    /// A machine in a cloud that is not the store's own finds no key for
+    /// it, and the store is then spoken to as anyone speaks to it. A key
+    /// that the store knows and does not let list is still a key.
+    #[test]
+    fn a_store_is_spoken_to_signed_only_if_a_key_was_found() {
+        assert!(was_signed(Ok(())));
+        assert!(was_signed(Err(ErrorKind::PermissionDenied)));
+        // What signing says when there is nothing to sign with.
+        assert!(!was_signed(Err(ErrorKind::Unexpected)));
+        assert!(!was_signed(Err(ErrorKind::ConfigInvalid)));
+    }
 }
