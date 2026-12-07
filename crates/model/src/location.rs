@@ -519,13 +519,16 @@ fn web(scheme: &str, rest: &str) -> Result<Location> {
     }
 }
 
-/// Splits `host[:port]`. An IPv6 host is in brackets and has colons of its
-/// own.
+/// Splits `[user@]host[:port]`. An IPv6 host is in brackets and has colons
+/// of its own, and the brackets come after the user if one is named.
 fn host_and_port(authority: &str) -> Option<(&str, Option<&str>)> {
-    let host_len = match authority.strip_prefix('[') {
-        Some(v6) => v6.find(']')? + 2,
-        None => authority.find(':').unwrap_or(authority.len()),
-    };
+    let host_at = authority.rfind('@').map_or(0, |at| at + 1);
+    let host = &authority[host_at..];
+    let host_len = host_at
+        + match host.strip_prefix('[') {
+            Some(v6) => v6.find(']')? + 2,
+            None => host.find(':').unwrap_or(host.len()),
+        };
     let (host, after) = authority.split_at(host_len);
     match after.strip_prefix(':') {
         Some(port) => Some((host, Some(port))),
@@ -822,11 +825,44 @@ mod tests {
             ),
             ("SSH://server", remote("server", None, "")),
             ("ssh://server/~/site", remote("server", None, "site")),
+            // An address in brackets has colons of its own, with a user
+            // before it or a port after it or both.
+            (
+                "ssh://[fd00::1]:2222/srv",
+                remote("[fd00::1]", Some(2222), "/srv"),
+            ),
+            (
+                "ssh://me@[fd00::1]/srv",
+                remote("me@[fd00::1]", None, "/srv"),
+            ),
+            (
+                "ssh://me@[fd00::1]:2222/srv",
+                remote("me@[fd00::1]", Some(2222), "/srv"),
+            ),
             ("sftp://server/srv", remote("server", None, "/srv")),
             // One letter can be a host here: there is no drive to mistake it for.
             ("ssh://c/srv", remote("c", None, "/srv")),
         ] {
             assert_eq!(parse(text), Ok(place), "{text}");
+        }
+    }
+
+    /// A place that is read is written in a form that is read as the same
+    /// place. The first of these is what the fuzzer found: its path cannot
+    /// be written the short way, and the long way did not look for the
+    /// host after the user.
+    #[test]
+    fn a_place_on_another_machine_is_written_as_it_is_read_again() {
+        for text in [
+            "s@[:]:~/~/~",
+            "me@[fd00::1]:~/~",
+            "me@[fd00::1]:/srv/site",
+            "ssh://me@[fd00::1]:22/~/~/x",
+        ] {
+            let place = parse(text).unwrap();
+            assert!(matches!(place, Location::Remote(_)), "{text}: {place:?}");
+            let written = place.to_string();
+            assert_eq!(parse(&written), Ok(place), "{text}, written {written}");
         }
     }
 
