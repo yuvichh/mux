@@ -176,15 +176,22 @@ fn remote() -> impl Strategy<Value = (String, Location)> {
                 .contains("not a kind of place")
         },
     );
-    let host = (user, named).prop_map(|(user, host)| match user {
+    // A name, or an address in brackets, which has colons of its own.
+    let host = prop_oneof![
+        3 => named,
+        1 => "\\[[0-9a-f]{1,4}(:[0-9a-f]{0,4}){1,4}\\]",
+    ];
+    let host = (user, host).prop_map(|(user, host)| match user {
         Some(user) => format!("{user}@{host}"),
         None => host,
     });
-    // From the root, from the home folder, or the home folder itself.
+    // From the root, from the home folder, the home folder itself, or a
+    // name in the home folder that begins with the sign for it.
     let path = prop_oneof![
         Just(String::new()),
         "/[^\\x00/][^\\x00]{0,16}",
         "[^\\x00/~][^\\x00]{0,16}",
+        "~[^\\x00]{0,8}",
     ];
     let port = proptest::option::of(any::<u16>());
     (host, path, port, any::<bool>()).prop_map(|(host, path, port, url)| {
@@ -195,6 +202,9 @@ fn remote() -> impl Strategy<Value = (String, Location)> {
         };
         let from_root = path.starts_with('/') || path.is_empty();
         let text = match (port, url) {
+            // What begins with the sign for the home folder is written
+            // after it, or the sign would be taken for the folder.
+            (None, false) if path.starts_with('~') => format!("{host}:~/{path}"),
             (None, false) => format!("{host}:{path}"),
             (port, _) => {
                 let port = port.map_or(String::new(), |port| format!(":{port}"));
