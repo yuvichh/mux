@@ -277,17 +277,52 @@ fn identity(key: Option<&Path>) -> anyhow::Result<Identity> {
     }
 }
 
-fn init_logging(verbosity: u8) {
-    let level = match verbosity {
+/// The crates that are mux. What one of them logs, mux says. The command
+/// line's own is `mux`.
+const OWN: [&str; 8] = [
+    "cloud", "engine", "fs", "model", "mux", "peer", "ssh", "web",
+];
+
+/// The most that is shown at a verbosity, from any crate.
+fn most_shown(verbosity: u8) -> Level {
+    match verbosity {
         0 => Level::WARN,
         1 => Level::INFO,
         _ => Level::DEBUG,
-    };
-    tracing_subscriber::fmt()
-        .with_max_level(level)
+    }
+}
+
+/// Whether what is logged at `level` under `target` is shown.
+///
+/// Without `-v`, a warning is shown only if mux wrote it. A library warns
+/// in its own words of what mux deals with, or says in a sentence of its
+/// own that tells what to do: that a cloud gave no key, that a relay was
+/// slow to answer. An error is shown whoever logs it.
+fn is_shown(level: Level, target: &str, verbosity: u8) -> bool {
+    let own = OWN.iter().any(|name| {
+        let rest = target.strip_prefix(name);
+        rest.is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    });
+    level <= most_shown(verbosity) && (verbosity > 0 || own || level == Level::ERROR)
+}
+
+fn init_logging(verbosity: u8) {
+    use tracing_subscriber::Layer;
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let shown = tracing_subscriber::filter::filter_fn(move |logged| {
+        is_shown(*logged.level(), logged.target(), verbosity)
+    })
+    // Said beforehand, so that what is never shown costs nothing where it
+    // is logged.
+    .with_max_level_hint(most_shown(verbosity));
+    let written = tracing_subscriber::fmt::layer()
         .with_writer(std::io::stderr)
         .with_target(false)
-        .without_time()
+        .without_time();
+    tracing_subscriber::registry()
+        .with(written.with_filter(shown))
         .init();
 }
 
@@ -295,6 +330,53 @@ fn init_logging(verbosity: u8) {
 /// read here.
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Without `-v` a library's warning is not shown, and mux's own is.
+    /// The first target is the one that showed this: the signer of
+    /// requests to a store, on a machine in a cloud that gave it no key.
+    #[test]
+    fn without_v_a_warning_is_shown_only_if_mux_wrote_it() {
+        for library in [
+            "reqsign_core::signer",
+            "iroh::magicsock",
+            "webpki",
+            "fs_extra",
+            "muxer",
+        ] {
+            assert!(!is_shown(Level::WARN, library, 0), "{library}");
+            assert!(is_shown(Level::ERROR, library, 0), "{library}");
+            assert!(is_shown(Level::WARN, library, 1), "{library}");
+        }
+        for own in [
+            "peer::swarm::server",
+            "engine::transfer",
+            "mux",
+            "web",
+            "fs::folder",
+        ] {
+            assert!(is_shown(Level::WARN, own, 0), "{own}");
+            assert!(!is_shown(Level::INFO, own, 0), "{own}");
+        }
+        assert!(is_shown(Level::INFO, "anything", 1));
+        assert!(!is_shown(Level::DEBUG, "anything", 1));
+        assert!(is_shown(Level::DEBUG, "anything", 2));
+        assert!(!is_shown(Level::TRACE, "anything", 9));
+    }
+
+    /// Every crate of mux is one whose warnings are shown: a new one is
+    /// added to the list, or what it warns of is never seen.
+    #[test]
+    fn every_crate_of_mux_is_one_whose_warnings_are_shown() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        for found in std::fs::read_dir(crates).unwrap() {
+            let name = found.unwrap().file_name().into_string().unwrap();
+            // This crate is the one that is called `mux`.
+            let name = if name == "cli" { "mux" } else { name.as_str() };
+            assert!(OWN.contains(&name), "{name} is not in OWN");
+        }
+    }
+
     use super::page::{self, Page};
     use super::{Cli, ui};
     use clap::CommandFactory;
