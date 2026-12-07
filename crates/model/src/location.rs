@@ -79,6 +79,10 @@ pub struct Cloud {
     /// The path there, with `/` between names and none at either end.
     /// Empty for everything the bucket or the drive holds.
     pub path: String,
+    /// Whether it is written as a folder: with a `/` at its end, or with
+    /// no path at all. What is copied to a folder goes inside it, and a
+    /// folder is never one object.
+    pub folder: bool,
 }
 
 /// A file or folder on another machine, named as `scp` and `rsync` name
@@ -192,7 +196,11 @@ impl fmt::Display for Cloud {
         if !self.bucket.is_empty() && !self.path.is_empty() {
             f.write_str("/")?;
         }
-        f.write_str(&self.path)
+        f.write_str(&self.path)?;
+        if self.folder && !self.path.is_empty() {
+            f.write_str("/")?;
+        }
+        Ok(())
     }
 }
 
@@ -471,9 +479,11 @@ fn cloud(scheme: &str, rest: &str) -> Result<Cloud> {
             "{bucket:?} is not the name of a bucket. {shape}"
         )));
     }
-    // A slash at either end says nothing more. Between two names there is
-    // one, and a name is not `.` or `..`: a store would take those for
+    // A slash at the end says that the place is a folder, as all of a
+    // bucket is. One at the start says nothing. Between two names there
+    // is one, and a name is not `.` or `..`: a store would take those for
     // names, and a folder on a disk could not.
+    let folder = path.is_empty() || path.ends_with('/');
     let path = path.trim_matches('/');
     if let Some(odd) = path
         .split('/')
@@ -487,6 +497,7 @@ fn cloud(scheme: &str, rest: &str) -> Result<Cloud> {
         scheme: scheme.to_owned(),
         bucket: bucket.to_owned(),
         path: path.to_owned(),
+        folder,
     })
 }
 
@@ -606,11 +617,14 @@ mod tests {
         [&[FILE][..], &WEB, &SWARM, &[SSH], &CLOUD].concat()
     }
 
+    /// A place in a store, written as a folder if `path` ends in `/` or
+    /// is empty.
     fn in_a_store(scheme: &str, bucket: &str, path: &str) -> Location {
         Location::Cloud(Cloud {
             scheme: scheme.to_owned(),
             bucket: bucket.to_owned(),
-            path: path.to_owned(),
+            path: path.trim_end_matches('/').to_owned(),
+            folder: path.is_empty() || path.ends_with('/'),
         })
     }
 
@@ -1002,13 +1016,20 @@ mod tests {
             ),
             ("S3://my.bucket-1/a", in_a_store("s3", "my.bucket-1", "a")),
             ("gs://bucket", in_a_store("gs", "bucket", "")),
-            // A slash at either end of the path says nothing more.
+            // All of a bucket is a folder, however it is written.
             ("gs://bucket/", in_a_store("gs", "bucket", "")),
+            // A slash at the end says the place is a folder.
             (
                 "az://container/logs/",
-                in_a_store("az", "container", "logs"),
+                in_a_store("az", "container", "logs/"),
             ),
+            (
+                "az://container/logs//",
+                in_a_store("az", "container", "logs/"),
+            ),
+            // One at the start says nothing.
             ("s3://bucket//logs", in_a_store("s3", "bucket", "logs")),
+            ("gdrive://Photos/", in_a_store("gdrive", "", "Photos/")),
             // A drive is one tree: what follows is all path.
             (
                 "gdrive://Photos/2024",

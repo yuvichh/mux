@@ -1,10 +1,11 @@
-//! Object stores and cloud drives as places to read from.
+//! Object stores and cloud drives as places to read from and to write to.
 //!
-//! This crate knows how to reach a store and ask it what it holds. The
-//! speaking to each store is Apache `OpenDAL`'s. It does no scheduling,
-//! retrying or checking of its own: [`Objects`] is a
-//! [`model::place::Source`], and the engine does the rest. How a flat list
-//! of objects becomes a tree is decided in [`model::listing`].
+//! This crate knows how to reach a store, ask it what it holds, and send
+//! it a file. The speaking to each store is Apache `OpenDAL`'s. It does no
+//! scheduling, retrying or checking of its own: [`Objects`] is a
+//! [`model::place::Source`], [`Stored`] a [`model::place::Sink`], and the
+//! engine does the rest. How a flat list of objects becomes a tree is
+//! decided in [`model::listing`].
 //!
 //! There is nothing to configure in a file. What a store needs to be told,
 //! a key or a region, is read from the environment under the names the
@@ -21,11 +22,14 @@
 
 mod objects;
 mod reach;
+mod stored;
 #[cfg(test)]
 mod tests;
 
 pub use objects::{Asked, Objects};
 pub use opendal::Operator;
+pub use reach::Store;
+pub use stored::Stored;
 
 use model::artifact::FileDigest;
 use model::location::{Cloud, Protocol};
@@ -37,19 +41,19 @@ pub const PROTOCOLS: [Protocol; 4] = [
     Protocol {
         scheme: "s3",
         reads: true,
-        writes: false,
+        writes: true,
         about: "an object or a folder in Amazon S3, or in a store that speaks as it does",
     },
     Protocol {
         scheme: "gs",
         reads: true,
-        writes: false,
+        writes: true,
         about: "an object or a folder in Google Cloud Storage",
     },
     Protocol {
         scheme: "az",
         reads: true,
-        writes: false,
+        writes: true,
         about: "a blob or a folder in Azure Blob Storage",
     },
     Protocol {
@@ -59,6 +63,13 @@ pub const PROTOCOLS: [Protocol; 4] = [
         about: "a file or a folder in Google Drive",
     },
 ];
+
+/// A store that is kept in the memory of this process and is gone with it:
+/// for trying things out, and for measuring what a copy to a store costs
+/// apart from the network. It is made into a store with [`Operator::new`].
+pub fn memory() -> opendal::services::Memory {
+    opendal::services::Memory::default()
+}
 
 impl Objects {
     /// Reaches the store `place` is in, with what the environment says of
@@ -71,13 +82,13 @@ impl Objects {
     /// needs to be told, if the store cannot be reached or refuses, or if
     /// nothing is at the path.
     pub async fn find(place: &Cloud, digest: Option<FileDigest>) -> Result<Self, Failure> {
-        let said = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        let said = reach::from_the_environment;
         let reached = reach::store(place, &said, Signing::IfAKeyIsSeen).await?;
         let asked = Asked {
             digest,
             refused: reached.refused,
         };
-        let first = match Self::look(reached.store, place, asked).await {
+        let first = match Self::look(reached.operator, place, asked).await {
             Ok(found) => return Ok(found),
             Err(stopped) if stopped.refused && reached.unsigned => stopped.why,
             Err(stopped) => return Err(stopped.why),
@@ -90,7 +101,7 @@ impl Objects {
             return Err(first);
         }
         let signed = reach::store(place, &said, Signing::Always).await?;
-        let again = Self::look(signed.store, place, asked).await;
+        let again = Self::look(signed.operator, place, asked).await;
         // If that finds no key either, the first refusal is what says
         // what to do.
         again.map_err(|_| first)

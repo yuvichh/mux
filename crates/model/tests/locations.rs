@@ -111,7 +111,13 @@ fn in_a_store() -> impl Strategy<Value = (String, Location)> {
     let scheme = prop_oneof![Just("s3"), Just("gs"), Just("az"), Just("gdrive")];
     // Names that are not `.` or `..`, and hold no slash.
     let name = "[a-zA-Z0-9 _+=,-][a-zA-Z0-9 ._+=,-]{0,8}";
-    (scheme, "[a-z0-9][a-z0-9._-]{0,12}", vec(name, 0..4)).prop_map(|(scheme, bucket, names)| {
+    let written = (
+        scheme,
+        "[a-z0-9][a-z0-9._-]{0,12}",
+        vec(name, 0..4),
+        any::<bool>(),
+    );
+    written.prop_map(|(scheme, bucket, names, as_folder)| {
         let path = names.join("/");
         let bucket = if scheme == "gdrive" {
             String::new()
@@ -121,6 +127,8 @@ fn in_a_store() -> impl Strategy<Value = (String, Location)> {
         let place = Cloud {
             scheme: scheme.to_owned(),
             bucket,
+            // All of a bucket is a folder, however it is written.
+            folder: as_folder || path.is_empty(),
             path,
         };
         (place.to_string(), Location::Cloud(place))
