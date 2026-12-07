@@ -187,11 +187,12 @@ impl Stored {
             // Read where a thread may wait on the disk.
             let read = tokio::task::spawn_blocking(move || made.read_at(file, from, piece));
             let bytes = match read.await {
-                Ok(Ok(bytes)) => bytes,
-                Ok(Err(e)) => {
+                Ok(Ok(bytes)) if bytes.len() == piece as usize => bytes,
+                Ok(read) => {
                     let _ = writer.abort().await;
+                    let why = read.map_or_else(|e| e.to_string(), |_| "it is too short".into());
                     return Err(Failure::Fatal(format!(
-                        "what was made ready for {} cannot be read back: {e}",
+                        "what was made ready for {} cannot be read back: {why}",
                         self.named(file)
                     )));
                 }
@@ -227,25 +228,27 @@ impl Stored {
             return Ok(current);
         }
         let (store, refused) = (&self.0.store.operator, self.0.store.refused);
-        let below = format!("{}/", self.0.root);
-        let listed = match store.list_with(&below).recursive(true).await {
-            Ok(listed) => listed,
-            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(failure(&e, &self.named(0), "read", refused)),
-        };
-        let mut sizes: HashMap<String, u64> = listed
-            .into_iter()
-            .filter(|entry| entry.metadata().is_file())
-            .map(|entry| (entry.path().to_owned(), entry.metadata().content_length()))
-            .collect();
-        // A tree that is one file is the object at the root itself, which
-        // a listing of what is below the root does not have.
-        if tree
-            .entries()
-            .first()
-            .is_some_and(model::artifact::Entry::is_file)
-        {
+        let entries = tree.entries();
+        let one_file = entries.first().is_some_and(model::artifact::Entry::is_file);
+        // A tree that is one file is the object at the root itself: there
+        // is nothing below it to list, and the one object is asked.
+        let mut sizes: HashMap<String, u64> = HashMap::new();
+        if one_file {
             sizes.insert(self.0.root.clone(), self.size(0));
+        } else {
+            let below = format!("{}/", self.0.root);
+            let listed = match store.list_with(&below).recursive(true).await {
+                Ok(listed) => listed,
+                Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(failure(&e, &self.named(0), "read", refused)),
+            };
+            let files = listed
+                .into_iter()
+                .filter(|entry| entry.metadata().is_file());
+            sizes.extend(files.map(|entry| {
+                let size = entry.metadata().content_length();
+                (entry.into_parts().0, size)
+            }));
         }
 
         let files = tree.entries().iter().enumerate();
