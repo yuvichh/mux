@@ -13,6 +13,13 @@ yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste, a macro helper used by the netlink crates when they are built" },
     { id = "RUSTSEC-2026-0543", reason = "chrono, used on Windows only, to read times from the system's management interface" },
+    # No version of rsa is free of it. It comes with reqsign, which signs
+    # the requests to the stores of objects, and is used to sign a token
+    # for Google's with the key of a service account. The attack times
+    # many operations of a key from across a network, as a server that
+    # signs or decrypts for whoever asks lets it. A command that signs a
+    # few requests for the person who ran it does not.
+    { id = "RUSTSEC-2023-0071", reason = "rsa, with which reqsign signs a token for Google's stores; there is no fixed version" },
 ]
 
 [licenses]
@@ -74,6 +81,30 @@ skip = [
     { crate = "windows_x86_64_gnu@0.42", reason = "windows-sys 0.45" },
     { crate = "windows_x86_64_gnullvm@0.42", reason = "windows-sys 0.45" },
     { crate = "windows_x86_64_msvc@0.42", reason = "windows-sys 0.45" },
+    # The stores of objects are spoken to by OpenDAL, which signs requests
+    # with reqsign, which signs for Google's with rsa 0.9. That is on the
+    # older line of the RustCrypto crates, and brings the rest of these.
+    { crate = "sha2@0.10", reason = "rsa 0.9; the hashes mux uses are on 0.11" },
+    { crate = "digest@0.10", reason = "rsa 0.9" },
+    { crate = "block-buffer@0.10", reason = "digest 0.10" },
+    { crate = "const-oid@0.9", reason = "rsa 0.9" },
+    { crate = "der@0.7", reason = "rsa 0.9" },
+    { crate = "pem-rfc7468@0.7", reason = "der 0.7" },
+    { crate = "pkcs8@0.10", reason = "rsa 0.9" },
+    { crate = "spki@0.7", reason = "rsa 0.9" },
+    { crate = "signature@2", reason = "rsa 0.9" },
+    { crate = "rand@0.8", reason = "num-bigint-dig, the arithmetic of rsa 0.9" },
+    { crate = "rand_core@0.6", reason = "rand 0.8" },
+    { crate = "spin@0.9", reason = "lazy_static, for num-bigint-dig" },
+    { crate = "hmac@0.12", reason = "pbkdf2, with which a key that is kept encrypted is read for rsa 0.9; reqsign itself signs with 0.13" },
+    # OpenDAL and reqsign, one project's two halves, are not on the same
+    # version of these.
+    { crate = "jiff@0.2", reason = "opendal-core is on 0.2, and reqsign on 1" },
+    { crate = "jiff-core@0.1", reason = "jiff 0.2" },
+    { crate = "jiff-tzdb@0.1", reason = "jiff 0.2" },
+    { crate = "jiff-tzdb-platform@0.1", reason = "jiff 0.2" },
+    { crate = "asyncband@0.7", reason = "opendal-core is on 0.7, and reqsign on 0.8" },
+    { crate = "gloo-timers@0.3", reason = "backon is on 0.3, and futures-timer, which OpenDAL waits with, on 0.4; both only in a browser, where mux does not run" },
     # Not shipped: the relay that the tests of `peer` run in their own
     # process, to pass packets between two nodes that cannot dial each other.
     { crate = "hashbrown@0.14", reason = "the test relay keeps its clients in a dashmap" },

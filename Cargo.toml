@@ -19,6 +19,7 @@ model = { path = "crates/model", version = "0.4.0" }
 fs = { path = "crates/fs", version = "0.4.0" }
 engine = { path = "crates/engine", version = "0.4.0" }
 web = { path = "crates/web", version = "0.4.0" }
+cloud = { path = "crates/cloud", version = "0.4.0" }
 ssh = { path = "crates/ssh", version = "0.4.0" }
 peer = { path = "crates/peer", version = "0.4.0", default-features = false }
 
@@ -28,6 +29,7 @@ bytes = "1"
 blake3 = { version = "1.8", default-features = false }
 clap = { version = "4.5", features = ["derive", "env"] }
 dirs = "6"
+futures-core = "0.3"
 gungraun = "0.20"
 httpdate = "1"
 indicatif = "0.18"
@@ -40,6 +42,10 @@ nix = { version = "0.32", default-features = false, features = ["fs", "resource"
 postcard = { version = "1", default-features = false, features = ["alloc"] }
 proptest = "1.12"
 rayon = "1.10"
+# Storage services, without the HTTP client OpenDAL would make for itself:
+# it is handed the one `web` makes.
+opendal = { version = "0.59", default-features = false, features = ["executors-tokio", "services-s3", "services-gcs", "services-azblob", "services-gdrive"] }
+opendal-http-transport-reqwest = { version = "0.59", default-features = false, features = ["rustls-no-provider"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
