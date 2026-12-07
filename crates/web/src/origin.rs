@@ -351,7 +351,15 @@ impl Reader for Body {
 
 /// A client that follows redirects, uses a proxy named in the environment,
 /// and trusts the certificates this system trusts.
-fn client(options: &Options) -> Result<Client, Failure> {
+///
+/// Whatever speaks HTTP for mux speaks it through one of these, so that a
+/// proxy or a certificate that works for a web address works for a store
+/// of objects too.
+///
+/// # Errors
+///
+/// Returns a failure if TLS cannot be set up on this system.
+pub fn client(options: &Options) -> Result<Client, Failure> {
     let cannot =
         |what: &dyn std::fmt::Display| Failure::Fatal(format!("cannot set up TLS: {what}"));
     let provider = Arc::new(rustls::crypto::ring::default_provider());

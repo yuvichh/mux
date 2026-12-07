@@ -3,7 +3,7 @@
 use model::Error;
 use model::access::Secret;
 use model::artifact::Hash;
-use model::location::{Location, Protocol, Remote};
+use model::location::{Cloud, Location, Protocol, Remote};
 use model::ticket::{NodeId, Ticket, TicketPeer, Whereabouts};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -11,13 +11,17 @@ use std::fmt::Write;
 use std::net::IpAddr;
 
 /// A build with every protocol the model has a rule for.
-const EVERY: [Protocol; 6] = [
+const EVERY: [Protocol; 10] = [
     protocol("file", true, true),
     protocol("http", true, false),
     protocol("https", true, false),
     protocol("mux", true, false),
     protocol("peer", false, true),
     protocol("ssh", true, false),
+    protocol("s3", true, false),
+    protocol("gs", true, false),
+    protocol("az", true, false),
+    protocol("gdrive", true, false),
 ];
 
 const fn protocol(scheme: &'static str, reads: bool, writes: bool) -> Protocol {
@@ -100,6 +104,27 @@ fn path() -> impl Strategy<Value = String> {
     (start, vec("[^/\\\\:\\x00]{1,8}", 1..4), separator)
         .prop_map(|(start, names, separator)| format!("{start}{}", names.join(separator)))
         .prop_filter("a lone dash is a pipe", |path| path != "-")
+}
+
+/// A place in cloud storage as it is written, with what it is read as.
+fn in_a_store() -> impl Strategy<Value = (String, Location)> {
+    let scheme = prop_oneof![Just("s3"), Just("gs"), Just("az"), Just("gdrive")];
+    // Names that are not `.` or `..`, and hold no slash.
+    let name = "[a-zA-Z0-9 _+=,-][a-zA-Z0-9 ._+=,-]{0,8}";
+    (scheme, "[a-z0-9][a-z0-9._-]{0,12}", vec(name, 0..4)).prop_map(|(scheme, bucket, names)| {
+        let path = names.join("/");
+        let bucket = if scheme == "gdrive" {
+            String::new()
+        } else {
+            bucket
+        };
+        let place = Cloud {
+            scheme: scheme.to_owned(),
+            bucket,
+            path,
+        };
+        (place.to_string(), Location::Cloud(place))
+    })
 }
 
 /// A `file:` URL, with the path it holds.
@@ -193,6 +218,7 @@ fn written() -> impl Strategy<Value = (String, Location)> {
         file_url().prop_map(|(url, path)| (url, Location::Local(path))),
         web_address().prop_map(|(url, kept)| (url, Location::Web(kept))),
         ticket().prop_map(|ticket| (ticket.to_string(), Location::Ticket(ticket))),
+        in_a_store(),
         Just(("peer:".to_owned(), Location::Serve)),
     ]
 }
@@ -273,6 +299,12 @@ proptest! {
             Location::Web(_) => "http",
             Location::Ticket(_) => "mux",
             Location::Remote(_) => "ssh",
+            Location::Cloud(place) => match place.scheme.as_str() {
+                "s3" => "s3",
+                "gs" => "gs",
+                "az" => "az",
+                _ => "gdrive",
+            },
             Location::Serve => "peer",
         };
         let has = listed.iter().any(|protocol| protocol.scheme == scheme);

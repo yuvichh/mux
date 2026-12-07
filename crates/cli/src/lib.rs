@@ -15,13 +15,15 @@
 pub mod origins;
 pub mod sync;
 
+#[cfg(feature = "cloud")]
+pub use ::cloud;
 pub use ::engine;
 pub use ::fs as store;
 #[cfg(feature = "ssh")]
 pub use ::ssh;
 #[cfg(feature = "web")]
 pub use ::web;
-pub use model::location::{Location, Protocol, Remote};
+pub use model::location::{Cloud, Location, Protocol, Remote};
 pub use model::{artifact, mirror, place};
 pub use peer::{Error, Result, net, swarm};
 
@@ -34,6 +36,8 @@ pub fn protocols() -> Vec<Protocol> {
     all.extend(peer::PROTOCOLS);
     #[cfg(feature = "ssh")]
     all.extend(ssh::PROTOCOLS);
+    #[cfg(feature = "cloud")]
+    all.extend(cloud::PROTOCOLS);
     all
 }
 
@@ -57,10 +61,28 @@ mod tests {
         assert_eq!(locate("./data").unwrap(), Location::Local("./data".into()));
         assert_eq!(locate("peer:").unwrap(), Location::Serve);
 
-        let error = locate("s3://bucket/key").unwrap_err();
+        let error = locate("hf://org/model").unwrap_err();
         assert!(matches!(error, Error::InvalidLocation(_)), "{error}");
         let listed: Vec<&str> = protocols().iter().map(|p| p.scheme).collect();
         assert!(error.to_string().contains(&listed.join(", ")), "{error}");
+    }
+
+    /// A place in a store is one in a build that has the `cloud` feature,
+    /// and in one that has not, the refusal names the feature.
+    #[test]
+    fn a_place_in_a_store_is_read_by_a_build_that_can_reach_it() {
+        let read = locate("s3://bucket/some/key");
+        if cfg!(feature = "cloud") {
+            let place = Cloud {
+                scheme: "s3".into(),
+                bucket: "bucket".into(),
+                path: "some/key".into(),
+            };
+            assert_eq!(read.unwrap(), Location::Cloud(place));
+        } else {
+            let refused = read.unwrap_err().to_string();
+            assert!(refused.contains("without the `cloud` feature"), "{refused}");
+        }
     }
 
     /// A web address is a place in a build that has the `web` feature, and

@@ -70,15 +70,17 @@ $ mux cp <SOURCE>... <DESTINATION>
 ```
 
 Copies each source to the destination. A source is a web address, a file, a
-folder, a place on a machine you can `ssh` to, or a ticket for what another
-machine offers. The destination is a folder, a place on a machine you can
-`ssh` to, or `peer:`, which offers the sources to other machines.
+folder, a place on a machine you can `ssh` to, a place in cloud storage, or
+a ticket for what another machine offers. The destination is a folder, a
+place on a machine you can `ssh` to, or `peer:`, which offers the sources to
+other machines.
 
 ```console
 $ mux cp https://example.org/big.iso ./downloads/      # ./downloads/big.iso
 $ mux cp https://example.org/big.iso ./image.iso       # under a name of its own
 $ mux cp ./weights ./notes.txt /mnt/backup/            # a folder and a file
 $ mux cp server:/var/log/app ./logs/                   # from a machine reached by SSH
+$ mux cp s3://my-bucket/datasets/2026 ./data/          # from a bucket
 $ mux cp ./weights peer:                               # offer it, and print a ticket
 $ mux cp 'mux://450b9c6b…' ./models/                   # ./models/weights, from whoever has it
 ```
@@ -89,7 +91,7 @@ has. Otherwise it is the name the copy is given.
 
 | Option | Meaning |
 | --- | --- |
-| `--hash <DIGEST>` | For a source on the web. The digest the source must have: `blake3:` or `sha256:` and 64 hex characters. A copy that does not have it is not kept. |
+| `--hash <DIGEST>` | For a source on the web, or one object in cloud storage. The digest the source must have: `blake3:` or `sha256:` and 64 hex characters. A copy that does not have it is not kept. |
 | `--mirror <URL>` | For a source on the web. Another address that holds the same file, read together with the source. Repeatable. It needs a digest of the file, from `--hash` or from a server that sends one: nothing else tells that two servers hold the same bytes. |
 | `--streams <N>` | The most requests to make at once to each source, each for a part of a file. The default is 8. A server that refuses some of them is used with those it takes. With 1, a file is one request. |
 | `--stall-timeout <SECONDS>` | Give up after this long with next to nothing received: under about a kilobyte a second on every stream. A slow link is waited for. The default is 60. |
@@ -210,6 +212,55 @@ a copy into a folder. Nothing is installed there either.
 
 [Performance](performance.md#next-to-scp-rsync-and-sftp) has both ways
 timed next to `scp`, `rsync` and `sftp`.
+
+### From a bucket or a drive
+
+```console
+$ mux cp s3://my-bucket/datasets/2026 ./data/
+./data/2026	12045356	consistent
+```
+
+A source written with `s3://`, `gs://`, `az://` or `gdrive://` is an object
+or a folder in cloud storage. **There is no file of settings**: each store
+is told who you are the way its own tool is, so a machine where `aws`,
+`gcloud` or `az` works needs nothing more.
+
+| Written | Where it is | Who you are |
+| --- | --- | --- |
+| `s3://bucket/path` | Amazon S3, or a store that speaks as it does | `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the profile `AWS_PROFILE` names |
+| `gs://bucket/path` | Google Cloud Storage | The file `GOOGLE_APPLICATION_CREDENTIALS` names, or what `gcloud auth application-default login` leaves |
+| `az://container/path` | Azure Blob Storage | `AZURE_STORAGE_ACCOUNT`, with `AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`. Or `AZURE_STORAGE_CONNECTION_STRING` alone |
+| `gdrive://path` | Google Drive | `MUX_GDRIVE_ACCESS_TOKEN`. Or `MUX_GDRIVE_REFRESH_TOKEN` with `MUX_GDRIVE_CLIENT_ID` and `MUX_GDRIVE_CLIENT_SECRET` |
+
+- A bucket that is open to everyone needs no key. On a machine with no key
+  in sight a bucket is read as anyone reads it, and only if it refuses is a
+  key looked for further off, which is how a machine in Amazon's or
+  Google's cloud is given one.
+- The region of a bucket of Amazon's is read from `AWS_REGION`, and asked
+  of Amazon if it is not there. A store that is not Amazon's, such as
+  MinIO, Cloudflare R2 or Backblaze B2, is named in `AWS_ENDPOINT_URL`.
+- A path that is one object is copied as a file. Any other path is a
+  folder: everything below it. `s3://my-bucket` is all of the bucket, and
+  `gdrive://` all of the drive.
+- A bucket has no folders, only names with `/` in them. The folders on the
+  way to an object are made, with the permissions `755`, and each file has
+  `644` and the time the store gives for it.
+- Left out, with a note that says how many: a name no folder could hold
+  (`..`, nothing between two slashes, a `:` or a `\`), a second thing of
+  one name, an object that is in the way of a folder (`a` beside `a/b`),
+  and in a drive a document that has no bytes of its own, as a Google Doc
+  has none.
+- A file is read in parts, `--streams` of them at a time, each a request
+  of its own.
+- A copy that was cut off carries on when the command is run again, and a
+  file that is there with the same size and time is not read.
+- The copy is `consistent`. S3, Google Cloud Storage and Azure send a part
+  of an object only if it is still the version that was listed, and a
+  drive is asked before each read. An object that changes while it is read
+  ends the copy with 5. With `--hash`, one object is `verified`.
+- `mux sync s3://my-bucket/site ./site` and `mux probe s3://my-bucket/site`
+  take the same places.
+- Copying to a bucket or a drive is not there yet.
 
 ### To and from another machine
 
@@ -391,8 +442,8 @@ theirs alone:
 $ mux probe <PLACE>
 ```
 
-Says what is at a web address, a file, a folder or a ticket, and reads none
-of it. A web server is asked for the first byte of the file. The machines a
+Says what is at a web address, a file, a folder, a place on another
+machine, a place in cloud storage or a ticket, and reads none of it. A web server is asked for the first byte of the file. The machines a
 ticket names are asked what it holds, and how much of it each of them has.
 
 ```console
@@ -436,7 +487,8 @@ $ mux sync <SOURCE> <DESTINATION>
 
 Makes the destination hold what the source holds, and reads from the source
 only what the destination lacks or has in another version. The source is a
-ticket, web address, file or folder. The destination is the folder, or the
+ticket, web address, file, folder, or a place on another machine or in cloud
+storage. The destination is the folder, or the
 file, that is made to match: `mux sync ./a ./b` makes `./b` match `./a`,
 where `mux cp ./a ./b/` puts a copy of `a` inside `b`.
 
@@ -524,7 +576,8 @@ directory when it stores trash. The per-path rules are covered by the
 another machine. The key is made if there is none yet.
 
 `mux protocols` lists the kinds of place this build can read and write. A
-build made without the web or without SSH lists fewer.
+build made without the web, without SSH or without cloud storage lists
+fewer.
 
 ```console
 $ mux protocols
@@ -535,6 +588,10 @@ https   yes   no     a file at a web address
 mux     yes   no     content held by other machines, named by a ticket
 peer    no    yes    this machine, serving what it is given to other machines
 ssh     yes   yes    a file or a folder on a machine reached by SSH, written `host:path`
+s3      yes   no     an object or a folder in Amazon S3, or in a store that speaks as it does
+gs      yes   no     an object or a folder in Google Cloud Storage
+az      yes   no     a blob or a folder in Azure Blob Storage
+gdrive  yes   no     a file or a folder in Google Drive
 ```
 
 Every command takes `--json` and `--key`, and these:

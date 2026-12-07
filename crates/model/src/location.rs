@@ -41,9 +41,10 @@ const KNOWN: &[(&str, &str, Option<&str>)] = &[
     ("peer", "serving to other machines", None),
     ("ssh", "machines reached by SSH", Some("ssh")),
     ("sftp", "machines reached by SSH", Some("ssh")),
-    ("s3", "cloud storage", None),
-    ("gs", "cloud storage", None),
-    ("az", "cloud storage", None),
+    ("s3", "cloud storage", Some("cloud")),
+    ("gs", "cloud storage", Some("cloud")),
+    ("az", "cloud storage", Some("cloud")),
+    ("gdrive", "cloud storage", Some("cloud")),
     ("hf", "model registries", None),
     ("oci", "container registries", None),
     ("magnet", "torrents", None),
@@ -60,8 +61,24 @@ pub enum Location {
     Ticket(Ticket),
     /// A file or folder on a machine reached by SSH.
     Remote(Remote),
+    /// An object or a folder of them in cloud storage.
+    Cloud(Cloud),
     /// This machine, serving what it is given to other machines.
     Serve,
+}
+
+/// A place in cloud storage: `s3://bucket/path`, `gs://bucket/path`,
+/// `az://container/path` or `gdrive://path`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cloud {
+    /// Which kind of store, in small letters: `s3`, `gs`, `az`, `gdrive`.
+    pub scheme: String,
+    /// The bucket, or what the store calls one. Empty for a store that has
+    /// none: a drive is one tree.
+    pub bucket: String,
+    /// The path there, with `/` between names and none at either end.
+    /// Empty for everything the bucket or the drive holds.
+    pub path: String,
 }
 
 /// A file or folder on another machine, named as `scp` and `rsync` name
@@ -122,6 +139,7 @@ impl Location {
             "file" => local(&file_url_path(rest)?),
             "http" | "https" => web(&scheme, rest),
             "ssh" | "sftp" => Ok(Self::Remote(remote_url(&scheme, rest)?)),
+            "s3" | "gs" | "az" | "gdrive" => Ok(Self::Cloud(cloud(&scheme, rest)?)),
             "mux" => Ok(Self::Ticket(format!("mux:{rest}").parse()?)),
             "peer" if rest.is_empty() => Ok(Self::Serve),
             "peer" => Err(invalid(format!(
@@ -160,8 +178,21 @@ impl fmt::Display for Location {
             Self::Local(text) | Self::Web(text) => f.write_str(text),
             Self::Ticket(ticket) => ticket.fmt(f),
             Self::Remote(remote) => remote.fmt(f),
+            Self::Cloud(place) => place.fmt(f),
             Self::Serve => f.write_str("peer:"),
         }
+    }
+}
+
+impl fmt::Display for Cloud {
+    /// Prints the place as it is written: the bucket, if the store has
+    /// buckets, and then the path.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}://{}", self.scheme, self.bucket)?;
+        if !self.bucket.is_empty() && !self.path.is_empty() {
+            f.write_str("/")?;
+        }
+        f.write_str(&self.path)
     }
 }
 
@@ -412,6 +443,53 @@ pub(crate) fn web_address(text: &str) -> Result<String> {
 /// Checks the parts of a web address that decide where a request goes: it
 /// has a host, an optional numeric port and no credentials. The client that
 /// fetches it reads the rest.
+/// A place in cloud storage, from what follows its scheme.
+fn cloud(scheme: &str, rest: &str) -> Result<Cloud> {
+    // A drive is one tree, and has no bucket to name.
+    let has_buckets = scheme != "gdrive";
+    let shape = if has_buckets {
+        format!("A place in cloud storage is written `{scheme}://bucket/path`.")
+    } else {
+        format!("A place in a drive is written `{scheme}://folder/file`.")
+    };
+    let Some(after) = rest.strip_prefix("//") else {
+        return Err(invalid(format!("`{scheme}:` is followed by `//`. {shape}")));
+    };
+    if let Some(odd) = after.chars().find(|c| c.is_control()) {
+        return Err(invalid(format!(
+            "a place in cloud storage cannot contain {odd:?}. {shape}"
+        )));
+    }
+    let (bucket, path) = if has_buckets {
+        after.split_once('/').unwrap_or((after, ""))
+    } else {
+        ("", after)
+    };
+    let named = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_');
+    if has_buckets && (bucket.is_empty() || bucket.len() > 255 || !bucket.chars().all(named)) {
+        return Err(invalid(format!(
+            "{bucket:?} is not the name of a bucket. {shape}"
+        )));
+    }
+    // A slash at either end says nothing more. Between two names there is
+    // one, and a name is not `.` or `..`: a store would take those for
+    // names, and a folder on a disk could not.
+    let path = path.trim_matches('/');
+    if let Some(odd) = path
+        .split('/')
+        .find(|name| !path.is_empty() && matches!(*name, "" | "." | ".."))
+    {
+        return Err(invalid(format!(
+            "the path {path:?} has {odd:?} where a name belongs. {shape}"
+        )));
+    }
+    Ok(Cloud {
+        scheme: scheme.to_owned(),
+        bucket: bucket.to_owned(),
+        path: path.to_owned(),
+    })
+}
+
 fn web(scheme: &str, rest: &str) -> Result<Location> {
     let shape = format!("A web address is written `{scheme}://host/path`.");
     let Some(after) = rest.strip_prefix("//") else {
@@ -505,8 +583,32 @@ mod tests {
         },
     ];
 
+    const CLOUD: [Protocol; 4] = [
+        cloud_protocol("s3"),
+        cloud_protocol("gs"),
+        cloud_protocol("az"),
+        cloud_protocol("gdrive"),
+    ];
+
+    const fn cloud_protocol(scheme: &'static str) -> Protocol {
+        Protocol {
+            scheme,
+            reads: true,
+            writes: false,
+            about: "cloud storage",
+        }
+    }
+
     fn every() -> Vec<Protocol> {
-        [&[FILE][..], &WEB, &SWARM, &[SSH]].concat()
+        [&[FILE][..], &WEB, &SWARM, &[SSH], &CLOUD].concat()
+    }
+
+    fn in_a_store(scheme: &str, bucket: &str, path: &str) -> Location {
+        Location::Cloud(Cloud {
+            scheme: scheme.to_owned(),
+            bucket: bucket.to_owned(),
+            path: path.to_owned(),
+        })
     }
 
     fn remote(host: &str, port: Option<u16>, path: &str) -> Location {
@@ -777,9 +879,6 @@ mod tests {
     #[test]
     fn a_reserved_scheme_is_named_for_what_it_will_be() {
         for (text, place) in [
-            ("s3://bucket/key", "cloud storage"),
-            ("gs://bucket/key", "cloud storage"),
-            ("az://account/key", "cloud storage"),
             ("hf://org/model", "model registries"),
             ("oci://registry/image", "container registries"),
             ("magnet:?xt=urn:btih:abc", "torrents"),
@@ -815,12 +914,12 @@ mod tests {
     #[test]
     fn a_protocol_without_a_rule_is_refused() {
         let odd = [Protocol {
-            scheme: "s3",
+            scheme: "hf",
             reads: true,
             writes: true,
-            about: "a bucket",
+            about: "a model",
         }];
-        let Err(Error::InvalidLocation(reason)) = Location::parse("s3://bucket/key", &odd) else {
+        let Err(Error::InvalidLocation(reason)) = Location::parse("hf://org/model", &odd) else {
             panic!("accepted");
         };
         assert!(reason.contains("no rule"), "{reason}");
@@ -842,6 +941,11 @@ mod tests {
             // A host that the short form would take for something else.
             "ssh://file/srv",
             "ssh://c/srv",
+            "s3://bucket/models/big.bin",
+            "gs://bucket",
+            "az://container/a/b",
+            "gdrive://Photos/2024",
+            "gdrive://",
         ] {
             let location = parse(text).unwrap();
             assert_eq!(location.to_string(), text);
@@ -851,6 +955,72 @@ mod tests {
         assert_eq!(parse("server:~/site").unwrap().to_string(), "server:site");
         // A file URL prints as the path it holds.
         assert_eq!(parse("file:///srv/a%20b").unwrap().to_string(), "/srv/a b");
+    }
+
+    #[test]
+    fn a_place_in_cloud_storage_is_a_bucket_and_a_path() {
+        for (text, place) in [
+            (
+                "s3://bucket/models/big.bin",
+                in_a_store("s3", "bucket", "models/big.bin"),
+            ),
+            ("S3://my.bucket-1/a", in_a_store("s3", "my.bucket-1", "a")),
+            ("gs://bucket", in_a_store("gs", "bucket", "")),
+            // A slash at either end of the path says nothing more.
+            ("gs://bucket/", in_a_store("gs", "bucket", "")),
+            (
+                "az://container/logs/",
+                in_a_store("az", "container", "logs"),
+            ),
+            ("s3://bucket//logs", in_a_store("s3", "bucket", "logs")),
+            // A drive is one tree: what follows is all path.
+            (
+                "gdrive://Photos/2024",
+                in_a_store("gdrive", "", "Photos/2024"),
+            ),
+            ("gdrive://", in_a_store("gdrive", "", "")),
+            ("gdrive://a b/c", in_a_store("gdrive", "", "a b/c")),
+        ] {
+            assert_eq!(parse(text).unwrap(), place, "{text}");
+        }
+        // Without the slashes it is not `gdrive` on a machine called so.
+        assert!(refusal("gdrive:Photos").contains("followed by `//`"));
+        assert!(refusal("s3:bucket/key").contains("followed by `//`"));
+    }
+
+    #[test]
+    fn a_place_in_cloud_storage_that_is_written_wrong_says_how_to_write_it() {
+        for (text, why) in [
+            ("s3://", "is not the name of a bucket"),
+            ("s3:///key", "is not the name of a bucket"),
+            ("s3://bu cket/key", "is not the name of a bucket"),
+            ("gs://bucket/a/../b", "where a name belongs"),
+            ("gs://bucket/a//b", "where a name belongs"),
+            ("az://container/./a", "where a name belongs"),
+            ("gdrive://a/../../b", "where a name belongs"),
+            ("s3://bucket/a\nb", "cannot contain"),
+        ] {
+            let reason = refusal(text);
+            assert!(reason.contains(why), "{text}: {reason}");
+            assert!(reason.contains("is written `"), "{text}: {reason}");
+        }
+    }
+
+    #[test]
+    fn a_build_without_cloud_storage_says_which_feature_has_it() {
+        let without = [FILE];
+        for text in [
+            "s3://bucket/key",
+            "gs://bucket",
+            "az://c/a",
+            "gdrive://Photos",
+        ] {
+            let Err(Error::InvalidLocation(reason)) = Location::parse(text, &without) else {
+                panic!("{text:?} was accepted");
+            };
+            assert!(reason.contains("without the `cloud` feature"), "{reason}");
+            assert!(reason.contains("cloud storage"), "{reason}");
+        }
     }
 
     #[test]

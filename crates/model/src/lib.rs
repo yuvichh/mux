@@ -21,6 +21,7 @@ pub mod assembly;
 pub mod code;
 mod error;
 pub mod hex;
+pub mod listing;
 pub mod location;
 pub mod mirror;
 pub mod notes;

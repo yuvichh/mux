@@ -392,6 +392,8 @@ pub(super) async fn sources(
         Location::Local(path) => in_a_folder(path, to).await,
         #[cfg(feature = "ssh")]
         Location::Remote(remote) => on_another_machine(remote).await,
+        #[cfg(feature = "cloud")]
+        Location::Cloud(place) => in_a_store(place, hash, mirrors).await,
         Location::Ticket(_) => {
             misuse("a ticket cannot be read here yet. `mux cp TICKET FOLDER` copies what it names.")
         }
@@ -411,6 +413,29 @@ async fn on_another_machine(remote: &mux::Remote) -> anyhow::Result<Vec<Arc<dyn 
         eprintln!(
             "note: left out {} that cannot be copied (special files, links that leave the folder, unfinished copies)",
             ui::plural(found.skipped(), "thing")
+        );
+    }
+    Ok(vec![Arc::new(found)])
+}
+
+/// The object or the folder in a store, as it is now. The folder is
+/// listed, and none of it is read yet.
+#[cfg(feature = "cloud")]
+async fn in_a_store(
+    place: &mux::Cloud,
+    digest: Option<FileDigest>,
+    mirrors: &[String],
+) -> anyhow::Result<Vec<Arc<dyn Source>>> {
+    if !mirrors.is_empty() {
+        return misuse(format!(
+            "--mirror is for a source on the web, and {place} is not"
+        ));
+    }
+    let found = mux::cloud::Objects::find(place, digest).await?;
+    if found.left_out() > 0 {
+        eprintln!(
+            "note: left out {} that cannot be copied (names no folder can hold, two things of one name, documents with no bytes of their own)",
+            ui::plural(found.left_out(), "thing")
         );
     }
     Ok(vec![Arc::new(found)])

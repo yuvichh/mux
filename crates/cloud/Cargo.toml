@@ -1,0 +1,24 @@
+[package]
+name = "cloud"
+description = "Object stores and cloud drives as places for mux, through Apache OpenDAL"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+model.workspace = true
+web.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
+opendal.workspace = true
+opendal-http-transport-reqwest.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+engine = { workspace = true, features = ["conformance"] }
+
+[lints]
+workspace = true

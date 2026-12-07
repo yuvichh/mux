@@ -51,6 +51,9 @@ fn protocols_lists_what_this_build_can_use_and_needs_no_key() {
     if cfg!(feature = "ssh") {
         expected.push(["ssh", "yes", "yes"]);
     }
+    if cfg!(feature = "cloud") {
+        expected.extend(["s3", "gs", "az", "gdrive"].map(|scheme| [scheme, "yes", "no"]));
+    }
     assert_eq!(rows, expected);
     // Listing protocols is no reason to give this machine a key.
     assert!(!key.exists());

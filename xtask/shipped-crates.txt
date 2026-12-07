@@ -12,6 +12,8 @@ anstyle-wincon: x86_64-pc-windows-msvc
 anyhow
 arc-swap
 arrayvec
+async-trait
+asyncband
 atomic-waker
 backon
 base16ct
@@ -20,8 +22,10 @@ base64ct
 bitflags
 blake3
 block-buffer
+block-padding
 block2: x86_64-apple-darwin, aarch64-apple-darwin
 bytes
+cbc
 cfg-if
 chacha20
 chrono: x86_64-pc-windows-msvc
@@ -35,15 +39,19 @@ cobs
 colorchoice
 console
 const-oid
+const-random
+const-random-macro
 constant_time_eq
 convert_case
 cordyceps
 core-foundation: x86_64-apple-darwin, aarch64-apple-darwin
 core-foundation-sys: x86_64-apple-darwin, aarch64-apple-darwin
 cpufeatures
+crc-fast
 crossbeam-deque
 crossbeam-epoch
 crossbeam-utils
+crunchy
 crypto-common
 ctr
 ctutils
@@ -62,6 +70,7 @@ dirs
 dirs-sys
 dispatch2: x86_64-apple-darwin, aarch64-apple-darwin
 displaydoc
+dlv-list
 ed25519
 ed25519-dalek
 either
@@ -73,22 +82,25 @@ fastrand
 fixedbitset
 foldhash
 form_urlencoded
-futures: x86_64-pc-windows-msvc
+futures
 futures-buffered
 futures-channel
 futures-core
-futures-executor: x86_64-pc-windows-msvc
+futures-executor
 futures-io
 futures-lite
 futures-macro
 futures-sink
 futures-task
+futures-timer
 futures-util
 generic-array
 getrandom
 ghash
 hashbrown
 heck
+hex
+hmac
 http
 http-body
 http-body-util
@@ -121,13 +133,19 @@ iroh-metrics-derive
 iroh-relay
 is_terminal_polyfill
 itoa
+jiff
+jiff-core
+jiff-tzdb: x86_64-pc-windows-msvc
+jiff-tzdb-platform: x86_64-pc-windows-msvc
 lazy_static
 libc
+libm
 litemap
 log
 lru
 lru-slab
 mac-addr
+md-5
 memchr
 mio
 n0-dns-resolver
@@ -146,8 +164,11 @@ noq
 noq-proto
 noq-udp
 nu-ansi-term
+num-bigint-dig
 num-conv
-num-traits: x86_64-pc-windows-msvc
+num-integer
+num-iter
+num-traits
 num_enum
 num_enum_derive
 objc2: x86_64-apple-darwin, aarch64-apple-darwin
@@ -158,16 +179,29 @@ objc2-system-configuration: x86_64-apple-darwin, aarch64-apple-darwin
 once_cell
 once_cell_polyfill: x86_64-pc-windows-msvc
 opaque-debug
+opendal
+opendal-core
+opendal-http-transport-reqwest
+opendal-service-azblob
+opendal-service-azure-common
+opendal-service-gcs
+opendal-service-gdrive
+opendal-service-s3
 openssl-probe: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 option-ext
+ordered-multimap
 papaya
 parking
 paste: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+pbkdf2
+pem
 pem-rfc7468
 percent-encoding
 pin-project
 pin-project-internal
 pin-project-lite
+pkcs1
+pkcs5
 pkcs8
 plist: x86_64-apple-darwin, aarch64-apple-darwin
 polyval
@@ -176,17 +210,27 @@ postcard
 postcard-derive
 potential_utf
 powerfmt
+ppv-lite86
 proc-macro-crate
 proc-macro2
-quick-xml: x86_64-apple-darwin, aarch64-apple-darwin
+quick-xml
 quote
 rand
+rand_chacha
 rand_core
 rand_pcg
 rayon
 rayon-core
+reqsign-aws-core
+reqsign-aws-v4
+reqsign-azure-storage
+reqsign-core
+reqsign-file-read-tokio
+reqsign-google
 reqwest
 ring
+rsa
+rust-ini
 rustc-hash
 rustls
 rustls-native-certs: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
@@ -195,7 +239,9 @@ rustls-platform-verifier
 rustls-webpki
 rustversion
 ryu
+salsa20
 same-file
+scrypt
 security-framework: x86_64-apple-darwin, aarch64-apple-darwin
 security-framework-sys: x86_64-apple-darwin, aarch64-apple-darwin
 seize
@@ -204,7 +250,9 @@ serde_bytes
 serde_core
 serde_derive
 serde_json
+serde_urlencoded
 serdect
+sha1
 sha1_smol
 sha2
 sharded-slab
@@ -235,6 +283,7 @@ thiserror-impl
 thread_local
 time
 time-core
+tiny-keccak
 tinystr
 tinyvec
 tokio
@@ -267,6 +316,7 @@ url
 utf8_iter
 utf8parse
 utf_types
+uuid
 walkdir
 want
 webpki-roots
@@ -290,7 +340,7 @@ wmi: x86_64-pc-windows-msvc
 writeable
 yoke
 yoke-derive
-zerocopy: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+zerocopy
 zerocopy-derive: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 zerofrom
 zerofrom-derive

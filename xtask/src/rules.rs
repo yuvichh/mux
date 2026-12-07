@@ -126,8 +126,13 @@ const BELOW: &[(&str, &[&str])] = &[
     ("fs", &["model"]),
     ("web", &["model"]),
     ("ssh", &["model"]),
+    // A store is spoken to over HTTP, with the client `web` makes.
+    ("cloud", &["model", "web"]),
     ("peer", &["model", "engine", "fs"]),
-    ("cli", &["model", "engine", "fs", "web", "ssh", "peer"]),
+    (
+        "cli",
+        &["model", "engine", "fs", "web", "ssh", "cloud", "peer"],
+    ),
 ];
 
 #[test]

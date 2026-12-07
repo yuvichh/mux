@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8b467ac9ab791f510eee2dcb2cf367149e81ee5e57d2cc24b26eeb1318eb5da0 # shrinks to listing = [Listed { path: "a.txt", size: 0, modified: None }, Listed { path: "a.txt", size: 0, modified: None }]
+cc 913920a2382d17ed4ae4d859efb0056444a15879b52627eb89571e71f81b863f # shrinks to listing = [Listed { path: "A/a.txt", size: 0, modified: None }, Listed { path: "A/a.txt", size: 0, modified: None }]

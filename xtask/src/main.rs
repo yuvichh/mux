@@ -11,7 +11,10 @@ mod rules;
 
 /// Largest release binary allowed. Raise it only in a pull request that says
 /// what the extra bytes buy.
-const MAX_BINARY_BYTES: u64 = 12 * 1024 * 1024;
+///
+/// It was 12 MiB until cloud storage came in, which is 5 MiB of it: the
+/// stores of four clouds, and what signs a request to each.
+const MAX_BINARY_BYTES: u64 = 18 * 1024 * 1024;
 
 /// The committed list of third-party crates that are compiled into the
 /// released binaries. See [`deps`].

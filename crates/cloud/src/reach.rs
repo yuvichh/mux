@@ -1,0 +1,266 @@
+//! Reaching a store: which one a place is in, and what the environment
+//! says of it.
+//!
+//! Each store is told what its own tools are told, under the names they
+//! use, so that a machine where `aws` or `az` works needs nothing more.
+
+use model::location::Cloud;
+use model::place::Failure;
+use opendal::services::{Azblob, Gcs, Gdrive, S3};
+use opendal::{HttpTransporter, OperationContext, Operator};
+use opendal_http_transport_reqwest::ReqwestTransport;
+use std::time::Duration;
+
+/// A store that can be asked, and what to say when it refuses.
+pub(crate) struct Reached {
+    pub(crate) store: Operator,
+    /// What to do when the store refuses access.
+    pub(crate) refused: &'static str,
+    /// Whether the store is asked as anyone may ask it, with no key.
+    pub(crate) unsigned: bool,
+}
+
+/// Whether requests are signed with a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Signing {
+    /// Only if a key is in sight: in the environment, or in a file the
+    /// store's own tools leave on this machine. A store that is open to
+    /// everyone is then read without one, at once.
+    IfAKeyIsSeen,
+    /// Always, with whatever key can be found anywhere, which on a machine
+    /// in the store's own cloud is asked of that machine.
+    Always,
+}
+
+/// What the environment says under a name, if it says anything.
+pub(crate) type Said<'a> = dyn Fn(&str) -> Option<String> + Sync + 'a;
+
+const S3_REFUSED: &str = "Keys are read from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or from \
+     the profile AWS_PROFILE names, as `aws` reads them. A store that is not Amazon's is named \
+     in AWS_ENDPOINT_URL.";
+const GCS_REFUSED: &str = "A key is read from the file GOOGLE_APPLICATION_CREDENTIALS names, or \
+     from what `gcloud auth application-default login` leaves on this machine.";
+const AZURE_REFUSED: &str = "The account is read from AZURE_STORAGE_ACCOUNT, and its key from \
+     AZURE_STORAGE_KEY or a token from AZURE_STORAGE_SAS_TOKEN, as `az` reads them.";
+const DRIVE_REFUSED: &str = "A token that is still good is needed in MUX_GDRIVE_ACCESS_TOKEN, \
+     or a refresh token in MUX_GDRIVE_REFRESH_TOKEN with MUX_GDRIVE_CLIENT_ID and \
+     MUX_GDRIVE_CLIENT_SECRET.";
+
+/// Reaches the store `place` is in. Nothing is asked of it yet, except
+/// which region a bucket of Amazon's is in when the environment does not
+/// say.
+pub(crate) async fn store(
+    place: &Cloud,
+    said: &Said<'_>,
+    signing: Signing,
+) -> Result<Reached, Failure> {
+    let client = web::client(&web::Options::default())?;
+    let always = signing == Signing::Always;
+    let ((store, unsigned), refused) = match place.scheme.as_str() {
+        "s3" => (
+            s3(place, said, always || has_aws_keys(said), &client).await?,
+            S3_REFUSED,
+        ),
+        "gs" => (
+            gcs(place, said, always || has_google_keys(said))?,
+            GCS_REFUSED,
+        ),
+        "az" => (azure(place, said)?, AZURE_REFUSED),
+        "gdrive" => ((drive(said)?, false), DRIVE_REFUSED),
+        other => {
+            return Err(Failure::Fatal(format!(
+                "{other}:// is not a store this build of mux reaches"
+            )));
+        }
+    };
+    // Every request goes through the client the rest of mux uses: the
+    // certificates this system trusts, and a proxy named in the
+    // environment.
+    let transport = HttpTransporter::new(ReqwestTransport::new(client));
+    let context = OperationContext::new().with_http_transport(transport);
+    Ok(Reached {
+        store: store.with_context(context),
+        refused,
+        unsigned,
+    })
+}
+
+/// Where a cloud answers the machines it runs, when they ask who they are
+/// and for a key. Amazon's, Google's and Microsoft's all answer there.
+const OF_THE_CLOUD: (&str, u16) = ("169.254.169.254", 80);
+
+/// How long that address is waited for. On a machine in a cloud it answers
+/// in a few thousandths of a second, and anywhere else nothing does.
+const WAIT_FOR_THE_CLOUD: Duration = Duration::from_secs(1);
+
+/// Whether this machine is one a cloud runs, and so may be given a key by
+/// it: whether anything answers at the address such a machine asks at.
+pub(crate) async fn is_in_a_cloud() -> bool {
+    let asking = tokio::net::TcpStream::connect(OF_THE_CLOUD);
+    matches!(
+        tokio::time::timeout(WAIT_FOR_THE_CLOUD, asking).await,
+        Ok(Ok(_))
+    )
+}
+
+/// A store that could not be set up, which is a mistake in what it was
+/// told and not something to try again.
+fn not_set_up(scheme: &str, error: &opendal::Error) -> Failure {
+    Failure::Fatal(format!("{scheme}:// cannot be set up: {error}"))
+}
+
+/// The region `us-east-1`, which a store that only speaks as S3 does takes
+/// for any bucket, and which Amazon's oldest buckets are in.
+const FIRST_REGION: &str = "us-east-1";
+
+async fn s3(
+    place: &Cloud,
+    said: &Said<'_>,
+    signed: bool,
+    client: &reqwest::Client,
+) -> Result<(Operator, bool), Failure> {
+    let endpoint = said("AWS_ENDPOINT_URL_S3").or_else(|| said("AWS_ENDPOINT_URL"));
+    let region = said("AWS_REGION").or_else(|| said("AWS_DEFAULT_REGION"));
+    let region = match (region, &endpoint) {
+        (Some(region), _) => region,
+        (None, Some(_)) => FIRST_REGION.to_owned(),
+        (None, None) => region_of(&place.bucket, client).await,
+    };
+    let mut store = S3::default()
+        .root("/")
+        .bucket(&place.bucket)
+        .region(&region);
+    if let Some(endpoint) = &endpoint {
+        store = store.endpoint(endpoint);
+    }
+    if !signed {
+        store = store.skip_signature();
+    }
+    // Keys that are named are used as they are named. Any others are found
+    // where `aws` leaves them.
+    if let (Some(id), Some(secret)) = (said("AWS_ACCESS_KEY_ID"), said("AWS_SECRET_ACCESS_KEY")) {
+        store = store.access_key_id(&id).secret_access_key(&secret);
+        if let Some(token) = said("AWS_SESSION_TOKEN") {
+            store = store.session_token(&token);
+        }
+    }
+    let store = Operator::new(store).map_err(|e| not_set_up("s3", &e))?;
+    Ok((store, !signed))
+}
+
+/// Whether the environment or this machine gives keys for Amazon's
+/// stores, as `aws` would find them.
+fn has_aws_keys(said: &Said<'_>) -> bool {
+    let named = [
+        "AWS_ACCESS_KEY_ID",
+        "AWS_PROFILE",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        "AWS_ROLE_ARN",
+    ];
+    if named.into_iter().any(|name| said(name).is_some()) {
+        return true;
+    }
+    let files = [
+        (said("AWS_SHARED_CREDENTIALS_FILE"), ".aws/credentials"),
+        (said("AWS_CONFIG_FILE"), ".aws/config"),
+    ];
+    files
+        .into_iter()
+        .any(|(named, usual)| is_there(named, usual, said))
+}
+
+/// Whether the file a tool leaves its keys in is on this machine: the one
+/// the environment names, or else the usual one in the home folder.
+fn is_there(named: Option<String>, usual: &str, said: &Said<'_>) -> bool {
+    let home = || said("HOME").or_else(|| said("USERPROFILE"));
+    let path = named.or_else(|| Some(format!("{}/{usual}", home()?)));
+    path.is_some_and(|path| std::path::Path::new(&path).is_file())
+}
+
+/// Whether the environment or this machine gives a key for Google's
+/// stores, as `gcloud` would find it.
+fn has_google_keys(said: &Said<'_>) -> bool {
+    let usual = ".config/gcloud/application_default_credentials.json";
+    said("GOOGLE_APPLICATION_CREDENTIALS").is_some() || is_there(None, usual, said)
+}
+
+/// The region a bucket of Amazon's is in, which Amazon says to anyone who
+/// asks, whether or not they may read the bucket.
+async fn region_of(bucket: &str, client: &reqwest::Client) -> String {
+    let asked = client
+        .head(format!("https://{bucket}.s3.amazonaws.com/"))
+        .send()
+        .await;
+    let said = asked.ok().and_then(|answer| {
+        let region = answer.headers().get("x-amz-bucket-region")?;
+        Some(region.to_str().ok()?.to_owned())
+    });
+    said.unwrap_or_else(|| FIRST_REGION.to_owned())
+}
+
+fn gcs(place: &Cloud, said: &Said<'_>, signed: bool) -> Result<(Operator, bool), Failure> {
+    let mut store = Gcs::default().root("/").bucket(&place.bucket);
+    if let Some(endpoint) = said("STORAGE_EMULATOR_HOST") {
+        store = store.endpoint(&endpoint);
+    }
+    if !signed {
+        store = store.skip_signature();
+    }
+    let store = Operator::new(store).map_err(|e| not_set_up("gs", &e))?;
+    Ok((store, !signed))
+}
+
+fn azure(place: &Cloud, said: &Said<'_>) -> Result<(Operator, bool), Failure> {
+    let mut unsigned = false;
+    let store = if let Some(all) = said("AZURE_STORAGE_CONNECTION_STRING") {
+        Azblob::from_connection_string(&all).map_err(|e| not_set_up("az", &e))?
+    } else {
+        let Some(account) = said("AZURE_STORAGE_ACCOUNT") else {
+            return Err(Failure::Fatal(format!(
+                "az://{} does not say which storage account the container is in. {AZURE_REFUSED}",
+                place.bucket
+            )));
+        };
+        let mut store = Azblob::default()
+            .endpoint(&format!("https://{account}.blob.core.windows.net"))
+            .account_name(&account);
+        if let Some(key) = said("AZURE_STORAGE_KEY") {
+            store = store.account_key(&key);
+        } else if let Some(token) = said("AZURE_STORAGE_SAS_TOKEN") {
+            store = store.sas_token(&token);
+        } else {
+            // A container that is open to everyone is read as everyone
+            // reads it.
+            store = store.skip_signature();
+            unsigned = true;
+        }
+        store
+    };
+    let store = store.root("/").container(&place.bucket);
+    let store = Operator::new(store).map_err(|e| not_set_up("az", &e))?;
+    Ok((store, unsigned))
+}
+
+fn drive(said: &Said<'_>) -> Result<Operator, Failure> {
+    let store = Gdrive::default().root("/");
+    let refresh = (
+        said("MUX_GDRIVE_REFRESH_TOKEN"),
+        said("MUX_GDRIVE_CLIENT_ID"),
+        said("MUX_GDRIVE_CLIENT_SECRET"),
+    );
+    let store = match (said("MUX_GDRIVE_ACCESS_TOKEN"), refresh) {
+        (_, (Some(token), Some(id), Some(secret))) => store
+            .refresh_token(&token)
+            .client_id(&id)
+            .client_secret(&secret),
+        (Some(token), _) => store.access_token(&token),
+        (None, _) => {
+            return Err(Failure::Fatal(format!(
+                "gdrive:// needs to be let into the drive. {DRIVE_REFUSED}"
+            )));
+        }
+    };
+    Operator::new(store).map_err(|e| not_set_up("gdrive", &e))
+}

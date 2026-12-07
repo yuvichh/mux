@@ -15,7 +15,7 @@
 pub mod headers;
 mod origin;
 
-pub use origin::{Options, Origin};
+pub use origin::{Options, Origin, client};
 
 use model::location::Protocol;
 
