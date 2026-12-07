@@ -4,9 +4,9 @@
 mod bucket;
 
 use crate::reach::{self, Signing};
-use crate::{Asked, Objects};
+use crate::{Asked, Objects, Store, Stored};
 use bucket::Bucket;
-use engine::conformance::{Memory, Sample, check_source};
+use engine::conformance::{Memory, Sample, check, check_source};
 use model::artifact::{EntryKind, FileDigest, Hash, MIN_CHUNK_SIZE, Tree};
 use model::location::Cloud;
 use model::place::{Failure, Source, Verification};
@@ -32,7 +32,8 @@ fn at(path: &str) -> Cloud {
     Cloud {
         scheme: "s3".into(),
         bucket: "box".into(),
-        path: path.into(),
+        path: path.trim_end_matches('/').into(),
+        folder: path.is_empty() || path.ends_with('/'),
     }
 }
 
@@ -256,7 +257,7 @@ async fn looked(
         digest: None,
         refused: reached.refused,
     };
-    Objects::look(reached.store, &at(path), asked).await
+    Objects::look(reached.operator, &at(path), asked).await
 }
 
 /// A store that speaks as S3 does is read as S3 is: listed a page at a
@@ -372,7 +373,7 @@ async fn a_bucket_that_is_not_there_is_said_plainly() {
     let reached = reach::store(&elsewhere, &said, Signing::IfAKeyIsSeen)
         .await
         .unwrap();
-    let looked = Objects::over(reached.store, &elsewhere, Asked::default()).await;
+    let looked = Objects::over(reached.operator, &elsewhere, Asked::default()).await;
     let Err(Failure::Fatal(said)) = looked else {
         panic!("{looked:?}")
     };
@@ -392,6 +393,7 @@ async fn what_the_environment_has_to_say_is_asked_for_by_name() {
             scheme: scheme.into(),
             bucket: if scheme == "gdrive" { "" } else { "box" }.into(),
             path: "in".into(),
+            folder: false,
         };
         async move {
             let reached = reach::store(&place, &nothing, Signing::IfAKeyIsSeen).await;
@@ -408,4 +410,196 @@ async fn what_the_environment_has_to_say_is_asked_for_by_name() {
         panic!("no token is given")
     };
     assert!(drive.contains("MUX_GDRIVE_ACCESS_TOKEN"), "{drive}");
+}
+
+/// A store in memory for each name it is asked for, the same one each time,
+/// and a folder of this machine for what is on its way there.
+struct Stores {
+    tmp: tempfile::TempDir,
+    by_name: std::sync::Mutex<std::collections::HashMap<String, Operator>>,
+}
+
+impl Stores {
+    fn new() -> Self {
+        Self {
+            tmp: tempfile::tempdir().unwrap(),
+            by_name: std::sync::Mutex::default(),
+        }
+    }
+
+    fn store(&self, name: &str) -> Operator {
+        let mut by_name = self.by_name.lock().unwrap();
+        by_name.entry(name.to_owned()).or_insert_with(empty).clone()
+    }
+
+    /// The place for `tree` in the folder `in` of the store called `name`.
+    fn place(&self, tree: &Arc<Tree>, name: &str) -> Arc<Stored> {
+        let store = Store::over(self.store(name), &at(""));
+        let staging = self.tmp.path().join(name);
+        Arc::new(Stored::inside(&store, tree.clone(), "in", &staging))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_is_a_place_to_write_to() {
+    let stores = Stores::new();
+    let checked = check(|tree: &Arc<Tree>, name: &str| stores.place(tree, name)).await;
+    assert_eq!(checked, Ok(()));
+}
+
+/// Copies what `source` holds into the folder `out` of `bucket`, by way of
+/// a folder of this machine in `tmp`.
+async fn copy_into(
+    source: Arc<dyn Source>,
+    bucket: &Bucket,
+    tmp: &std::path::Path,
+) -> Result<engine::Copied, engine::Error> {
+    let said = naming(bucket, &[]);
+    let reached = reach::store(&at(""), &said, Signing::IfAKeyIsSeen).await;
+    let (store, staging) = (reached.unwrap(), tmp.join("staging"));
+    engine::copy(
+        vec![source],
+        None,
+        MIN_CHUNK_SIZE,
+        |tree: &Arc<Tree>| Arc::new(Stored::inside(&store, tree.clone(), "out", &staging)),
+        engine::Options::default(),
+        Arc::new(|_| {}),
+    )
+    .await
+}
+
+/// A tree is sent to a store that speaks as S3 does: each file under the
+/// key its path makes, whole, and a file with no bytes as an object with
+/// none. Nothing is left on this machine when it is done.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tree_is_sent_to_a_bucket() {
+    let sample = Sample::new().unwrap();
+    let held = Memory::holding(sample.artifact.tree().clone(), &sample.files).unwrap();
+    let (bucket, tmp) = (
+        Bucket::start("box", 1000).await,
+        tempfile::tempdir().unwrap(),
+    );
+    let copied = copy_into(Arc::new(held), &bucket, tmp.path())
+        .await
+        .unwrap();
+    assert_eq!(copied.fetched, copied.tree.total_size());
+
+    let keys = ["a.bin", "empty", "sub/b.bin", "sub/c"].map(|path| format!("out/sample/{path}"));
+    assert_eq!(bucket.keys(), keys);
+    let entries = sample.artifact.tree().entries().iter();
+    for (entry, bytes) in entries.zip(&sample.files).filter(|(e, _)| e.is_file()) {
+        let key = format!("out/sample/{}", entry.path);
+        assert_eq!(bucket.object(&key).as_ref(), Some(bytes), "{key}");
+    }
+    assert!(!tmp.path().join("staging").exists());
+    // The sample records no time for a file, so none was sent with one.
+    assert_eq!(bucket.kept("out/sample/a.bin"), None);
+}
+
+/// A file larger than one part goes in parts, each as large as a store
+/// asks but the last, and is one object when the last has come.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_file_is_sent_in_parts() {
+    let size = 20 * 1024 * 1024 + 7;
+    let sample = Sample::of(&[("", Some(size))]).unwrap();
+    let held = Memory::holding(sample.artifact.tree().clone(), &sample.files).unwrap();
+    let (bucket, tmp) = (
+        Bucket::start("box", 1000).await,
+        tempfile::tempdir().unwrap(),
+    );
+    copy_into(Arc::new(held), &bucket, tmp.path())
+        .await
+        .unwrap();
+
+    assert_eq!(bucket.object("out/sample").as_ref(), Some(&sample.files[0]));
+    let asked = bucket.asked();
+    let parts: Vec<usize> = asked
+        .iter()
+        .filter(|asked| asked.target.contains("partNumber="))
+        .map(|asked| asked.sent)
+        .collect();
+    let mut sizes = parts.clone();
+    sizes.sort_unstable();
+    assert_eq!(
+        sizes,
+        [4 * 1024 * 1024 + 7, 8 * 1024 * 1024, 8 * 1024 * 1024]
+    );
+    assert!(asked.iter().any(|asked| asked.target.ends_with("?uploads")));
+}
+
+/// A file is sent with the time it was last changed, and one that is there
+/// with its size and that time is not sent again, nor read.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_in_the_bucket_with_its_time_is_not_sent_again() {
+    let (bucket, tmp) = (
+        Bucket::start("box", 1000).await,
+        tempfile::tempdir().unwrap(),
+    );
+    bucket.put("in/a", b"one");
+    bucket.put("in/sub/b", b"another");
+    let source = || async { Arc::new(looked(&bucket, "in", &[]).await.unwrap()) };
+
+    let first = copy_into(source().await, &bucket, tmp.path())
+        .await
+        .unwrap();
+    assert_eq!(first.fetched, 10);
+    assert_eq!(bucket.object("out/in/sub/b").unwrap(), b"another");
+    // The time of the listing, to the thousandth of a second it gives.
+    let kept = bucket.kept("out/in/a").unwrap();
+    assert_eq!(kept, "1794909600.000000000");
+
+    let reads = |bucket: &Bucket| {
+        let asked = bucket.asked();
+        asked.iter().filter(|asked| asked.range.is_some()).count()
+    };
+    let (read_before, asked_before) = (reads(&bucket), bucket.asked().len());
+    let again = copy_into(source().await, &bucket, tmp.path())
+        .await
+        .unwrap();
+    assert_eq!((again.fetched, again.verification), (0, None));
+    assert_eq!(reads(&bucket), read_before);
+    let since = &bucket.asked()[asked_before..];
+    assert!(since.iter().all(|asked| asked.sent == 0), "{since:#?}");
+
+    // One that has changed since is sent, and the other is not.
+    bucket.put("in/a", b"one, changed");
+    copy_into(source().await, &bucket, tmp.path())
+        .await
+        .unwrap();
+    assert_eq!(bucket.object("out/in/a").unwrap(), b"one, changed");
+    let since = &bucket.asked()[asked_before..];
+    let sent: Vec<&str> = since
+        .iter()
+        .filter(|asked| asked.sent > 0)
+        .map(|asked| asked.target.as_str())
+        .collect();
+    assert_eq!(sent, ["/box/out/in/a"]);
+}
+
+/// A store that is reached and takes nothing ends the copy as one to run
+/// again, with nothing of the file to be seen there. Run again when the
+/// store takes what it is sent, the copy puts the file there whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_cannot_be_sent_is_not_in_the_bucket_until_it_can() {
+    let sample = Sample::of(&[("", Some(MIN_CHUNK_SIZE as usize + 9))]).unwrap();
+    let held = || {
+        let tree = sample.artifact.tree().clone();
+        Arc::new(Memory::holding(tree, &sample.files).unwrap())
+    };
+    let (bucket, tmp) = (
+        Bucket::start("box", 1000).await,
+        tempfile::tempdir().unwrap(),
+    );
+    bucket.fill(true);
+    let cut_off = copy_into(held(), &bucket, tmp.path()).await;
+    let Err(engine::Error::Place(why)) = cut_off else {
+        panic!("a copy to a store that takes nothing went through")
+    };
+    assert_eq!(kind::<()>(&Err(why)), "unreachable");
+    assert_eq!(bucket.object("out/sample"), None);
+
+    bucket.fill(false);
+    copy_into(held(), &bucket, tmp.path()).await.unwrap();
+    assert_eq!(bucket.object("out/sample").as_ref(), Some(&sample.files[0]));
+    assert!(!tmp.path().join("staging").exists());
 }

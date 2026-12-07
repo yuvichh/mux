@@ -77,6 +77,7 @@ mod tests {
                 scheme: "s3".into(),
                 bucket: "bucket".into(),
                 path: "some/key".into(),
+                folder: false,
             };
             assert_eq!(read.unwrap(), Location::Cloud(place));
         } else {

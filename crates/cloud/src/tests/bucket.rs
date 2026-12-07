@@ -1,9 +1,11 @@
 //! A server that speaks as S3 does, for one bucket.
 //!
 //! It answers what a reader asks: what one object is, a part of one, and
-//! what is below a prefix, a few keys at a time. It is written out by hand,
-//! as the web server of the `web` tests is, so that a test sees every
-//! request that was made and can change an object between two of them.
+//! what is below a prefix, a few keys at a time. And it takes what a writer
+//! sends: an object in one request, or in parts that are put together when
+//! the last has come. It is written out by hand, as the web server of the
+//! `web` tests is, so that a test sees every request that was made and can
+//! change an object between two of them.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -23,12 +25,32 @@ pub(crate) struct Bucket {
     state: Arc<State>,
 }
 
+/// One object as it is held.
+#[derive(Clone, Default)]
+struct Held {
+    bytes: Vec<u8>,
+    /// How many times it was put.
+    times: usize,
+    /// What it was sent with to keep as `mtime`, if anything.
+    kept: Option<String>,
+}
+
+/// An object that is arriving in parts.
+struct Arriving {
+    key: String,
+    kept: Option<String>,
+    parts: BTreeMap<u32, Vec<u8>>,
+}
+
 struct State {
     name: String,
-    /// Each object by its key: its bytes, and how many times it was put.
-    objects: Mutex<BTreeMap<String, (Vec<u8>, usize)>>,
+    objects: Mutex<BTreeMap<String, Held>>,
+    /// The objects that are arriving in parts, by the id each was given.
+    arriving: Mutex<BTreeMap<String, Arriving>>,
     /// Whether a request that is not signed is refused.
     locked: AtomicBool,
+    /// Whether nothing is taken: the store is there and is full.
+    full: AtomicBool,
     /// The most keys in one answer to a listing.
     page: usize,
     asked: Mutex<Vec<Asked>>,
@@ -43,6 +65,8 @@ pub(crate) struct Asked {
     pub range: Option<String>,
     pub if_match: Option<String>,
     pub signed: bool,
+    /// How many bytes came with it.
+    pub sent: usize,
 }
 
 impl Bucket {
@@ -53,7 +77,9 @@ impl Bucket {
         let state = Arc::new(State {
             name: name.to_owned(),
             objects: Mutex::default(),
+            arriving: Mutex::default(),
             locked: AtomicBool::new(false),
+            full: AtomicBool::new(false),
             page,
             asked: Mutex::default(),
         });
@@ -74,9 +100,24 @@ impl Bucket {
 
     /// Puts an object, in place of the one of that key if there is one.
     pub(crate) fn put(&self, key: &str, bytes: &[u8]) {
-        let mut objects = self.state.objects.lock().unwrap();
-        let times = objects.get(key).map_or(0, |(_, times)| *times);
-        objects.insert(key.to_owned(), (bytes.to_vec(), times + 1));
+        self.state.put(key, bytes.to_vec(), None);
+    }
+
+    /// The bytes of the object at `key`, if there is one.
+    pub(crate) fn object(&self, key: &str) -> Option<Vec<u8>> {
+        let objects = self.state.objects.lock().unwrap();
+        objects.get(key).map(|held| held.bytes.clone())
+    }
+
+    /// What the object at `key` was sent with to keep as `mtime`.
+    pub(crate) fn kept(&self, key: &str) -> Option<String> {
+        let objects = self.state.objects.lock().unwrap();
+        objects.get(key).and_then(|held| held.kept.clone())
+    }
+
+    /// The key of every object, in order.
+    pub(crate) fn keys(&self) -> Vec<String> {
+        self.state.objects.lock().unwrap().keys().cloned().collect()
     }
 
     /// Refuses, from now on, every request that is not signed.
@@ -84,9 +125,25 @@ impl Bucket {
         self.state.locked.store(true, Ordering::Relaxed);
     }
 
+    /// Takes nothing from now on, or takes what it is sent again: a store
+    /// that is reached and cannot be written to for a while.
+    pub(crate) fn fill(&self, full: bool) {
+        self.state.full.store(full, Ordering::Relaxed);
+    }
+
     /// Every request so far.
     pub(crate) fn asked(&self) -> Vec<Asked> {
         self.state.asked.lock().unwrap().clone()
+    }
+}
+
+impl State {
+    fn put(&self, key: &str, bytes: Vec<u8>, kept: Option<String>) -> usize {
+        let mut objects = self.objects.lock().unwrap();
+        let times = objects.get(key).map_or(0, |held| held.times) + 1;
+        let held = Held { bytes, times, kept };
+        objects.insert(key.to_owned(), held);
+        times
     }
 }
 
@@ -110,12 +167,19 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
     let mut words = request.split_whitespace();
     let method = words.next().unwrap_or_default().to_owned();
     let target = words.next().unwrap_or("/").to_owned();
+    // What comes with the request is read whole before it is answered.
+    let length = header("content-length").and_then(|length| length.parse::<usize>().ok());
+    let mut sent = vec![0; length.unwrap_or(0)];
+    if stream.read_exact(&mut sent).await.is_err() {
+        return false;
+    }
     let asked = Asked {
         method: method.clone(),
         target: target.clone(),
         range: header("range"),
         if_match: header("if-match"),
         signed: header("authorization").is_some(),
+        sent: sent.len(),
     };
     state.asked.lock().unwrap().push(asked.clone());
 
@@ -133,7 +197,11 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
         }
         None => refusal(404, "NoSuchBucket", "The specified bucket does not exist"),
         Some("") if query.contains("list-type=2") => listing(state, query),
-        Some(key) => object(state, key, &asked),
+        Some(key) if method == "GET" || method == "HEAD" => object(state, key, &asked),
+        Some(_) if state.full.load(Ordering::Relaxed) => {
+            refusal(503, "SlowDown", "Please reduce your request rate.")
+        }
+        Some(key) => taken(state, key, query, &method, sent, header("x-amz-meta-mtime")),
     };
     let body: &[u8] = if method == "HEAD" {
         &[]
@@ -160,7 +228,9 @@ struct Answer {
 
 fn refusal(status: u16, code: &str, message: &str) -> Answer {
     let status = match status {
+        400 => "400 Bad Request",
         403 => "403 Forbidden",
+        503 => "503 Service Unavailable",
         412 => "412 Precondition Failed",
         416 => "416 Range Not Satisfiable",
         _ => "404 Not Found",
@@ -198,13 +268,13 @@ fn listing(state: &State, query: &str) -> Answer {
         state.name, state.page
     );
     let mut last = None;
-    for (key, (bytes, times)) in left.by_ref().take(state.page) {
+    for (key, held) in left.by_ref().take(state.page) {
         let _ = write!(
             body,
             "<Contents><Key>{key}</Key><LastModified>{LISTED}</LastModified>\
              <ETag>{}</ETag><Size>{}</Size><StorageClass>STANDARD</StorageClass></Contents>",
-            etag(*times).replace('"', "&quot;"),
-            bytes.len()
+            etag(held.times).replace('"', "&quot;"),
+            held.bytes.len()
         );
         last = Some(key);
     }
@@ -230,10 +300,11 @@ fn listing(state: &State, query: &str) -> Answer {
 /// version that is asked for.
 fn object(state: &State, key: &str, asked: &Asked) -> Answer {
     let objects = state.objects.lock().unwrap();
-    let Some((bytes, times)) = objects.get(key) else {
+    let Some(held) = objects.get(key) else {
         return refusal(404, "NoSuchKey", "The specified key does not exist.");
     };
-    let etag = etag(*times);
+    let bytes = &held.bytes;
+    let etag = etag(held.times);
     if asked
         .if_match
         .as_ref()
@@ -251,6 +322,9 @@ fn object(state: &State, key: &str, asked: &Asked) -> Answer {
         ("Accept-Ranges", "bytes".to_owned()),
         ("Content-Type", "binary/octet-stream".to_owned()),
     ];
+    if let Some(kept) = &held.kept {
+        headers.push(("x-amz-meta-mtime", kept.clone()));
+    }
     let Some(range) = &asked.range else {
         return Answer {
             status: "200 OK",
@@ -282,6 +356,95 @@ fn object(state: &State, key: &str, asked: &Asked) -> Answer {
         status: "206 Partial Content",
         headers,
         body: bytes[first..=last].to_vec(),
+    }
+}
+
+/// Takes what a writer sends: an object whole, the start of one that comes
+/// in parts, one part, the word that every part has come, or the word that
+/// none is wanted any more.
+fn taken(
+    state: &State,
+    key: &str,
+    query: &str,
+    method: &str,
+    sent: Vec<u8>,
+    kept: Option<String>,
+) -> Answer {
+    let said = |name: &str| {
+        query.split('&').find_map(|pair| {
+            let (found, value) = pair.split_once('=').unwrap_or((pair, ""));
+            (found == name).then(|| decoded(value))
+        })
+    };
+    let fine = |headers, body: String| Answer {
+        status: "200 OK",
+        headers,
+        body: body.into_bytes(),
+    };
+    let no_such = || refusal(404, "NoSuchUpload", "The specified upload does not exist.");
+    let mut arriving = state.arriving.lock().unwrap();
+    match (method, said("uploadId"), said("partNumber")) {
+        ("PUT", None, None) => {
+            let times = state.put(key, sent, kept);
+            fine(vec![("ETag", etag(times))], String::new())
+        }
+        ("POST", None, None) if said("uploads").is_some() => {
+            let id = format!("upload-{}", arriving.len() + 1);
+            let begun = Arriving {
+                key: key.to_owned(),
+                kept,
+                parts: BTreeMap::new(),
+            };
+            arriving.insert(id.clone(), begun);
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<InitiateMultipartUploadResult>\
+                 <Bucket>{}</Bucket><Key>{key}</Key><UploadId>{id}</UploadId>\
+                 </InitiateMultipartUploadResult>",
+                state.name
+            );
+            fine(vec![("Content-Type", "application/xml".into())], body)
+        }
+        ("PUT", Some(id), Some(number)) => {
+            let (Some(upload), Ok(number)) = (arriving.get_mut(&id), number.parse::<u32>()) else {
+                return no_such();
+            };
+            upload.parts.insert(number, sent);
+            fine(vec![("ETag", format!("\"part-{number}\""))], String::new())
+        }
+        ("POST", Some(id), None) => {
+            let Some(upload) = arriving.remove(&id) else {
+                return no_such();
+            };
+            // Every part but the last is as large as a store asks.
+            let sizes: Vec<usize> = upload.parts.values().map(Vec::len).collect();
+            let small = sizes
+                .iter()
+                .rev()
+                .skip(1)
+                .any(|&size| size < 5 * 1024 * 1024);
+            if small {
+                return refusal(400, "EntityTooSmall", "Your proposed upload is too small");
+            }
+            let whole = upload.parts.into_values().flatten().collect();
+            let times = state.put(&upload.key, whole, upload.kept);
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CompleteMultipartUploadResult>\
+                 <Bucket>{}</Bucket><Key>{key}</Key><ETag>{}</ETag>\
+                 </CompleteMultipartUploadResult>",
+                state.name,
+                etag(times).replace('"', "&quot;")
+            );
+            fine(vec![("Content-Type", "application/xml".into())], body)
+        }
+        ("DELETE", Some(id), None) => {
+            arriving.remove(&id);
+            Answer {
+                status: "204 No Content",
+                headers: Vec::new(),
+                body: Vec::new(),
+            }
+        }
+        _ => refusal(400, "InvalidRequest", "The server does not take this"),
     }
 }
 

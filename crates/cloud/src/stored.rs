@@ -1,0 +1,525 @@
+use crate::objects::{Body, failure};
+use crate::reach::Store;
+use fs::Folder;
+use model::artifact::{EntryKind, Hash, Timestamp, Tree};
+use model::place::{
+    Begun, Capabilities, Description, Expected, Failure, Naming, Pending, Reader, Sink, Source,
+};
+use opendal::ErrorKind;
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use tokio::runtime::Handle;
+
+/// How many bytes of a file are read from this machine and handed to the
+/// store at a time, which is also the size of the parts a large object is
+/// sent in. A store takes no part smaller than 5 MiB but the last.
+const PART: usize = 8 * 1024 * 1024;
+
+/// How many parts of one object are on their way at a time.
+const PARTS_AT_ONCE: usize = 4;
+
+/// How many objects are asked at a time what time they were sent with.
+const ASKED_AT_ONCE: usize = 32;
+
+/// What the time a file was last changed is kept under, with its object. A
+/// store's own time is when the object was sent. This is where rclone keeps
+/// it too, written the same way, so each finds what the other left.
+const TIME: &str = "mtime";
+
+/// A tree's files in a store of objects, as a place to write to.
+///
+/// A store takes an object whole and in order, and shows nothing of it
+/// until all of it is there. The engine writes a file in any order, reads
+/// back what it wrote, and keeps notes beside it to carry on by. So each
+/// file is made whole in a folder of this machine first, and is sent when
+/// the engine says it is whole. What is in the store is then always a whole
+/// file that has been checked as far as the transfer checks.
+///
+/// A store has no folders of its own, no links and no permissions. A link
+/// is left out, an empty folder is not made, and a file keeps its time and
+/// nothing else.
+///
+/// It is made, and its calls are made, where a Tokio runtime with more than
+/// one thread is running: a call waits here for what that runtime sends.
+#[derive(Debug, Clone)]
+pub struct Stored(Arc<Inner>);
+
+#[derive(Debug)]
+struct Inner {
+    store: Store,
+    tree: Arc<Tree>,
+    /// The key of the root of the tree: of the one object, if the tree is
+    /// one file, and otherwise what comes before each path.
+    root: String,
+    /// The tree in a folder of this machine, where each file is made whole.
+    made: Folder,
+    /// The folder that one is in, which is removed when the tree is done.
+    staging: PathBuf,
+    /// Whether each file is in the store: sent there, or found there.
+    there: Vec<AtomicBool>,
+    /// Whether the store keeps what it is given to keep with an object.
+    keeps_times: bool,
+    /// For each entry, whether the store had it as the tree records it
+    /// when it was looked at, which is done once.
+    current: OnceLock<Vec<bool>>,
+    runtime: Handle,
+}
+
+impl Stored {
+    /// The tree inside the folder `dir` of `store`, under its own name, to
+    /// be filled in. `dir` has no `/` at either end, and is empty for the
+    /// top of the store. `staging` is a folder of this machine for the
+    /// files that are on their way: the tree is made in it under its own
+    /// name, and removed from it when it is done. A second run that is
+    /// given the same one carries on with what the first left there.
+    ///
+    /// Nothing is touched until [`Sink::begin`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if it is not called from within a Tokio runtime.
+    pub fn inside(store: &Store, tree: Arc<Tree>, dir: &str, staging: &Path) -> Self {
+        let root = match dir {
+            "" => tree.name().to_owned(),
+            dir => format!("{dir}/{}", tree.name()),
+        };
+        let capability = store.operator.info().capability();
+        Self(Arc::new(Inner {
+            store: store.clone(),
+            made: Folder::inside(tree.clone(), staging),
+            staging: staging.to_owned(),
+            there: (0..tree.entries().len())
+                .map(|_| AtomicBool::new(false))
+                .collect(),
+            keeps_times: capability.write_with_user_metadata,
+            current: OnceLock::new(),
+            runtime: Handle::current(),
+            root,
+            tree,
+        }))
+    }
+
+    /// How many links of the tree are left out, because a store has
+    /// nothing to hold one as.
+    pub fn left_out(&self) -> usize {
+        let entries = self.0.tree.entries().iter();
+        entries
+            .filter(|entry| matches!(entry.kind, EntryKind::Symlink { .. }))
+            .count()
+    }
+
+    /// The key of entry `file` in the store.
+    fn key(&self, file: usize) -> String {
+        let path = self.0.tree.entries().get(file).map(|entry| &entry.path);
+        match path {
+            Some(path) if !path.is_empty() => format!("{}/{path}", self.0.root),
+            _ => self.0.root.clone(),
+        }
+    }
+
+    /// How the object of entry `file` is written.
+    fn named(&self, file: usize) -> String {
+        format!("{}/{}", self.0.store.before, self.key(file))
+    }
+
+    fn size(&self, file: usize) -> u64 {
+        let entry = self.0.tree.entries().get(file);
+        entry.map_or(0, model::artifact::Entry::size)
+    }
+
+    fn is_there(&self, file: usize) -> bool {
+        let there = self.0.there.get(file);
+        there.is_some_and(|there| there.load(Ordering::Acquire))
+    }
+
+    fn set_there(&self, file: usize) {
+        if let Some(there) = self.0.there.get(file) {
+            there.store(true, Ordering::Release);
+        }
+    }
+
+    /// Waits on this thread for `work`, which the runtime does.
+    fn wait<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, Failure>> + Send + 'static,
+    ) -> Result<T, Failure> {
+        let (done, said) = std::sync::mpsc::sync_channel(1);
+        self.0.runtime.spawn(async move {
+            // Nobody waits any more if the call was given up.
+            let _ = done.send(work.await);
+        });
+        said.recv().unwrap_or_else(|_| {
+            Err(Failure::Fatal(
+                "what was asked of the store was cut short".into(),
+            ))
+        })
+    }
+
+    /// What the time `at` is kept as with an object: seconds and the nine
+    /// digits of what is left of one.
+    fn time_kept(at: Timestamp) -> String {
+        format!("{}.{:09}", at.seconds, at.nanos)
+    }
+
+    /// Sends the file `file`, which is whole on this machine, to the store.
+    /// Nothing is seen of it there until all of it has arrived.
+    async fn send(self, file: usize) -> Result<(), Failure> {
+        let (key, place, size) = (self.key(file), self.named(file), self.size(file));
+        let refused = self.0.store.refused;
+        let wrong = move |e: opendal::Error| failure(&e, &place, "written", refused);
+
+        let mut writing = self.0.store.operator.writer_with(&key);
+        // One request for a small file, and parts for a large one.
+        writing = writing.chunk(PART).concurrent(PARTS_AT_ONCE);
+        let recorded = self.0.tree.metadata(file).and_then(|kept| kept.modified);
+        if let Some(at) = recorded.filter(|_| self.0.keeps_times) {
+            writing = writing.user_metadata([(TIME.to_owned(), Self::time_kept(at))]);
+        }
+        let mut writer = writing.await.map_err(&wrong)?;
+
+        let mut sent = 0;
+        while sent < size {
+            let piece = u32::try_from((size - sent).min(PART as u64)).unwrap_or(u32::MAX);
+            let (made, from) = (self.0.made.clone(), sent);
+            // Read where a thread may wait on the disk.
+            let read = tokio::task::spawn_blocking(move || made.read_at(file, from, piece));
+            let bytes = match read.await {
+                Ok(Ok(bytes)) if bytes.len() == piece as usize => bytes,
+                Ok(read) => {
+                    let _ = writer.abort().await;
+                    let why = read.map_or_else(|e| e.to_string(), |_| "it is too short".into());
+                    return Err(Failure::Fatal(format!(
+                        "what was made ready for {} cannot be read back: {why}",
+                        self.named(file)
+                    )));
+                }
+                Err(stopped) => {
+                    let _ = writer.abort().await;
+                    return Err(Failure::Fatal(format!(
+                        "reading for the store was cut short: {stopped}"
+                    )));
+                }
+            };
+            sent += bytes.len() as u64;
+            if let Err(e) = writer.write(bytes).await {
+                // What the store was sent of it is thrown away there.
+                let _ = writer.abort().await;
+                return Err(wrong(e));
+            }
+        }
+        writer.close().await.map_err(&wrong)?;
+        self.set_there(file);
+        Ok(())
+    }
+
+    /// For each entry, whether the store has an object for it of the size
+    /// the tree gives, sent with the time the tree records.
+    ///
+    /// A listing says how large each object is and not what was sent with
+    /// it. So what is there is listed once, and only an object of the
+    /// right size is asked for its time, several of them at once.
+    async fn look(self) -> Result<Vec<bool>, Failure> {
+        let tree = &self.0.tree;
+        let mut current = vec![false; tree.entries().len()];
+        if !self.0.keeps_times {
+            return Ok(current);
+        }
+        let (store, refused) = (&self.0.store.operator, self.0.store.refused);
+        let entries = tree.entries();
+        let one_file = entries.first().is_some_and(model::artifact::Entry::is_file);
+        // A tree that is one file is the object at the root itself: there
+        // is nothing below it to list, and the one object is asked.
+        let mut sizes: HashMap<String, u64> = HashMap::new();
+        if one_file {
+            sizes.insert(self.0.root.clone(), self.size(0));
+        } else {
+            let below = format!("{}/", self.0.root);
+            let listed = match store.list_with(&below).recursive(true).await {
+                Ok(listed) => listed,
+                Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(failure(&e, &self.named(0), "read", refused)),
+            };
+            let files = listed
+                .into_iter()
+                .filter(|entry| entry.metadata().is_file());
+            sizes.extend(files.map(|entry| {
+                let size = entry.metadata().content_length();
+                (entry.into_parts().0, size)
+            }));
+        }
+
+        let files = tree.entries().iter().enumerate();
+        let mut candidates = files.filter_map(|(file, entry)| {
+            let recorded = tree.metadata(file)?.modified?;
+            let right_size = sizes.get(&self.key(file)) == Some(&entry.size());
+            (entry.is_file() && right_size).then_some((file, recorded))
+        });
+        let mut asking = tokio::task::JoinSet::new();
+        loop {
+            while asking.len() < ASKED_AT_ONCE {
+                let Some((file, recorded)) = candidates.next() else {
+                    break;
+                };
+                let this = self.clone();
+                asking.spawn(async move { (file, this.was_sent_at(file, recorded).await) });
+            }
+            match asking.join_next().await {
+                None => return Ok(current),
+                Some(Ok((file, Ok(same)))) => current[file] = same,
+                Some(Ok((_, Err(wrong)))) => return Err(wrong),
+                Some(Err(stopped)) => {
+                    return Err(Failure::Fatal(format!(
+                        "looking at what the store holds was cut short: {stopped}"
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Whether the object of `file` is there with the size the tree gives,
+    /// and was sent with the time `recorded`.
+    async fn was_sent_at(self, file: usize, recorded: Timestamp) -> Result<bool, Failure> {
+        let (key, place) = (self.key(file), self.named(file));
+        match self.0.store.operator.stat(&key).await {
+            Ok(found) => {
+                let kept = found.user_metadata();
+                let kept = kept.as_ref().and_then(|kept| kept.get(TIME));
+                let same_time = kept == Some(Self::time_kept(recorded).as_str());
+                Ok(found.is_file() && found.content_length() == self.size(file) && same_time)
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(failure(&e, &place, "read", self.0.store.refused)),
+        }
+    }
+
+    /// Whether the store has an object for `file` of the size the tree
+    /// gives.
+    async fn has_an_object_of_the_size(self, file: usize) -> Result<bool, Failure> {
+        let (key, place) = (self.key(file), self.named(file));
+        match self.0.store.operator.stat(&key).await {
+            Ok(found) => Ok(found.is_file() && found.content_length() == self.size(file)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(failure(&e, &place, "read", self.0.store.refused)),
+        }
+    }
+
+    /// Whether the object of `file` holds the chunks `expected` says it
+    /// has to: every one of them. A file is in the store whole or not at
+    /// all, so one chunk that is wrong, or that nothing vouches for, makes
+    /// it not the file. `chunks` are the file's, in order.
+    async fn holds(
+        self,
+        file: usize,
+        chunks: Vec<(u32, Hash)>,
+    ) -> Result<(bool, Vec<u64>), Failure> {
+        let (key, place, size) = (self.key(file), self.named(file), self.size(file));
+        if !self.clone().has_an_object_of_the_size(file).await? {
+            return Ok((false, Vec::new()));
+        }
+        let (store, refused) = (&self.0.store.operator, self.0.store.refused);
+        let reader = store.reader(&key).await;
+        let mut body = Body::of(reader, 0..size, place, refused).await?;
+        let arrived = model::place::Arrived::default();
+        let mut examined = Vec::with_capacity(chunks.len());
+        for (len, expected) in chunks {
+            let bytes = body.read(len, &arrived).await?;
+            examined.push(u64::from(len));
+            if Hash::of(&bytes) != expected {
+                return Ok((false, examined));
+            }
+        }
+        Ok((true, examined))
+    }
+
+    /// The digest each chunk of `file` has to have, in order, with its
+    /// length, if `expected` vouches for every one of them and the file has
+    /// bytes.
+    fn vouched_for(&self, file: usize, expected: &Expected<'_>) -> Option<Vec<(u32, Hash)>> {
+        let tree = &self.0.tree;
+        let chunks = tree.file_chunks(file);
+        let vouched: Option<Vec<(u32, Hash)>> = chunks
+            .map(|index| Some((tree.locate(index)?.len, expected(index)?)))
+            .collect();
+        vouched.filter(|chunks| !chunks.is_empty())
+    }
+}
+
+impl Sink for Stored {
+    fn capabilities(&self) -> Capabilities {
+        Sink::capabilities(&self.0.made)
+    }
+
+    /// What an earlier run made ready on this machine and did not send is
+    /// found there, checked, and carried on with. A file that is whole
+    /// there is sent now. And a file that the store has already is held if
+    /// every chunk of it is vouched for and is right, which is found by
+    /// reading it.
+    fn begin(
+        &self,
+        expected: &Expected<'_>,
+        examined: &(dyn Fn(u64) + Sync),
+    ) -> Result<Begun, Failure> {
+        let mut begun = self.0.made.begin(expected, examined)?;
+        let tree = &self.0.tree;
+        let files = tree.entries().iter().enumerate();
+        for (file, _) in files.filter(|(_, entry)| entry.is_file()) {
+            if self.is_there(file) {
+                continue;
+            }
+            // A file with no bytes has nothing to wait for. It is sent
+            // the first time, and found there every time after.
+            if self.size(file) == 0 {
+                if self.wait(self.clone().has_an_object_of_the_size(file))? {
+                    begun.named.retain(|&named| named != file);
+                    self.set_there(file);
+                } else {
+                    self.wait(self.clone().send(file))?;
+                    if !begun.named.contains(&file) {
+                        begun.named.push(file);
+                    }
+                }
+                continue;
+            }
+            // A file that an earlier run made whole and did not send is
+            // whole here.
+            if begun.named.contains(&file) {
+                self.wait(self.clone().send(file))?;
+                continue;
+            }
+            // What this machine holds of a file is carried on with, and
+            // replaces what the store has when it is whole.
+            let chunks = tree.file_chunks(file);
+            if chunks.clone().any(|index| begun.held.get(index)) {
+                continue;
+            }
+            let Some(vouched) = self.vouched_for(file, expected) else {
+                continue;
+            };
+            let (right, looked_at) = self.wait(self.clone().holds(file, vouched))?;
+            looked_at.into_iter().for_each(examined);
+            if right {
+                chunks.for_each(|index| begun.held.set(index));
+                self.set_there(file);
+            }
+        }
+        Ok(begun)
+    }
+
+    fn write(&self, file: usize, offset: u64, data: &[u8]) -> Result<(), Failure> {
+        self.0.made.write(file, offset, data)
+    }
+
+    fn read_back(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
+        self.0.made.read_back(file, offset, len)
+    }
+
+    fn notes(&self, file: usize, limit: usize) -> Result<Vec<u8>, Failure> {
+        self.0.made.notes(file, limit)
+    }
+
+    fn note(&self, file: usize, offset: u64, data: &[u8]) -> Result<(), Failure> {
+        self.0.made.note(file, offset, data)
+    }
+
+    /// The file is sent as it is committed, and is in the store when this
+    /// returns. What was made of it on this machine is then thrown away. If
+    /// it cannot be sent it stays here whole, with its notes, and the next
+    /// run finds it and sends it.
+    fn commit(&self, file: usize) -> Result<Naming, Failure> {
+        self.wait(self.clone().send(file))?;
+        self.0.made.abort(file)?;
+        Ok(Naming::Named)
+    }
+
+    fn settle(&self) -> Result<Vec<usize>, Failure> {
+        Ok(Vec::new())
+    }
+
+    fn abort(&self, file: usize) -> Result<(), Failure> {
+        self.0.made.abort(file)
+    }
+
+    /// Whether the store has an object for `file` of the size the tree
+    /// gives, sent with the time the tree records. The store is looked at
+    /// the first time this is asked, for every file together.
+    fn is_current(&self, file: usize) -> Result<bool, Failure> {
+        let current = if let Some(current) = self.0.current.get() {
+            current
+        } else {
+            let looked = self.wait(self.clone().look())?;
+            self.0.current.get_or_init(|| looked)
+        };
+        Ok(current.get(file).copied().unwrap_or(false))
+    }
+
+    fn keep(&self, file: usize) -> Result<(), Failure> {
+        self.0.made.keep(file)?;
+        self.set_there(file);
+        Ok(())
+    }
+
+    /// Every file is in the store by now, and what was made of the tree on
+    /// this machine on the way is removed: the tree, and the folder it was
+    /// in if nothing else is in that.
+    fn finish(&self) -> Result<(), Failure> {
+        let made = self.0.made.root();
+        let removed = match std::fs::symlink_metadata(made) {
+            Ok(found) if found.is_dir() => std::fs::remove_dir_all(made),
+            Ok(_) => std::fs::remove_file(made),
+            Err(e) => Err(e),
+        };
+        match removed {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(Failure::Fatal(format!(
+                    "{} cannot be removed, where files were made ready for the store: {e}",
+                    made.display()
+                )));
+            }
+        }
+        // Only if it is empty: another copy may have its files there.
+        let _ = std::fs::remove_dir(&self.0.staging);
+        Ok(())
+    }
+}
+
+impl Source for Stored {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            random_access: true,
+            multiplexed: false,
+        }
+    }
+
+    fn describe(&self) -> Pending<'_, Description> {
+        Box::pin(std::future::ready(Ok(Description::of(&self.0.tree))))
+    }
+
+    /// A file that is in the store is read from the store, and one that is
+    /// still being made from this machine.
+    fn open(&self, file: usize, offset: u64, len: u64) -> Pending<'_, Box<dyn Reader>> {
+        if !self.is_there(file) {
+            return self.0.made.open(file, offset, len);
+        }
+        Box::pin(async move {
+            let (key, place) = (self.key(file), self.named(file));
+            let Some(end) = offset
+                .checked_add(len)
+                .filter(|&end| end <= self.size(file))
+            else {
+                return Err(Failure::Absent(format!(
+                    "{place} is an object of {} bytes",
+                    self.size(file)
+                )));
+            };
+            let reader = self.0.store.operator.reader(&key).await;
+            let body = Body::of(reader, offset..end, place, self.0.store.refused).await?;
+            let body: Box<dyn Reader> = Box::new(body);
+            Ok(body)
+        })
+    }
+}

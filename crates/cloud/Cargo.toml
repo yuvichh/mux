@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 model.workspace = true
+fs.workspace = true
 web.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
@@ -19,6 +20,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 engine = { workspace = true, features = ["conformance"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true

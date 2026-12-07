@@ -48,6 +48,7 @@ impl Trial {
             .stdin(Stdio::null())
             .current_dir(self.tmp.path())
             .env("AWS_ENDPOINT_URL", self.bucket.endpoint())
+            .env("MUX_STAGING", self.path("staging"))
             .env("AWS_SHARED_CREDENTIALS_FILE", self.path("no-credentials"))
             .env("AWS_CONFIG_FILE", self.path("no-config"));
         for name in [
@@ -242,6 +243,208 @@ async fn what_is_not_in_a_bucket_ends_with_3_and_what_cannot_be_asked_of_one_wit
         .await;
     assert_eq!(mirrored.status.code(), Some(2), "{}", said(&mirrored));
 
-    let to_a_bucket = trial.mux(&["cp", "site-here", "s3://box/new"], &[]).await;
-    assert_eq!(to_a_bucket.status.code(), Some(2), "{}", said(&to_a_bucket));
+    // A drive is copied from, and not to yet.
+    let to_a_drive = trial
+        .mux(&["cp", "s3://box/site", "gdrive://new/"], &[])
+        .await;
+    assert_eq!(to_a_drive.status.code(), Some(2), "{}", said(&to_a_drive));
+    assert!(said(&to_a_drive).contains("copying to a drive is not there yet"));
+}
+
+impl Trial {
+    /// A folder `site` in the trial's folder, with a page, a large file of
+    /// styles in a folder of its own, and a file with nothing in it.
+    fn with_a_site_here(&self) -> PathBuf {
+        let site = self.path("site");
+        std::fs::create_dir_all(site.join("css")).unwrap();
+        std::fs::write(site.join("index.html"), b"<h1>mux</h1>\n").unwrap();
+        std::fs::write(site.join("css/main.css"), styles()).unwrap();
+        std::fs::write(site.join("empty"), b"").unwrap();
+        site
+    }
+
+    /// How many requests brought bytes with them since the first `from`.
+    fn sent_since(&self, from: usize) -> usize {
+        let asked = self.bucket.asked();
+        asked[from..].iter().filter(|asked| asked.sent > 0).count()
+    }
+}
+
+/// The time a file of this machine was last changed, as it is kept with
+/// the object the file is sent as.
+fn time_of(path: &Path) -> String {
+    let changed = std::fs::metadata(path).unwrap().modified().unwrap();
+    let since = changed.duration_since(std::time::UNIX_EPOCH).unwrap();
+    format!("{}.{:09}", since.as_secs(), since.subsec_nanos())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_here_is_copied_into_a_bucket() {
+    let trial = Trial::new().await;
+    let site = trial.with_a_site_here();
+    let copied = trial.mux(&["cp", "site", "s3://box/backups/"], &[]).await;
+    assert!(copied.status.success(), "{}", said(&copied));
+    assert_eq!(
+        result(&copied),
+        ["s3://box/backups/site", "1100013", "consistent"]
+    );
+
+    let bucket = &trial.bucket;
+    assert_eq!(
+        bucket.object("backups/site/index.html").unwrap(),
+        b"<h1>mux</h1>\n"
+    );
+    assert_eq!(
+        bucket.object("backups/site/css/main.css").unwrap(),
+        styles()
+    );
+    assert_eq!(bucket.object("backups/site/empty").unwrap(), b"");
+    let in_backups = |key: &String| key.starts_with("backups/");
+    assert_eq!(bucket.keys().into_iter().filter(in_backups).count(), 3);
+    // Each file went with the time it was last changed here.
+    assert_eq!(
+        bucket.kept("backups/site/css/main.css").unwrap(),
+        time_of(&site.join("css/main.css"))
+    );
+    // Nothing of it is left on this machine but the folder itself.
+    let left: Vec<_> = std::fs::read_dir(trial.path("staging"))
+        .map(|left| left.map(|entry| entry.unwrap().path()).collect())
+        .unwrap_or_default();
+    assert_eq!(left, Vec::<PathBuf>::new());
+
+    // Run again, the copy finds every file there and sends nothing.
+    let asked = bucket.asked().len();
+    let again = trial.mux(&["cp", "site", "s3://box/backups/"], &[]).await;
+    assert!(again.status.success(), "{}", said(&again));
+    assert_eq!(result(&again)[2], "already there");
+    assert_eq!(trial.sent_since(asked), 0);
+
+    // A file that has changed is sent, and the others are not.
+    std::fs::write(site.join("index.html"), b"<h1>mux</h1>\n<p>more</p>\n").unwrap();
+    let asked = bucket.asked().len();
+    let changed = trial.mux(&["cp", "site", "s3://box/backups/"], &[]).await;
+    assert!(changed.status.success(), "{}", said(&changed));
+    assert_eq!(
+        bucket.object("backups/site/index.html").unwrap(),
+        b"<h1>mux</h1>\n<p>more</p>\n"
+    );
+    assert_eq!(trial.sent_since(asked), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_destination_in_a_bucket_is_read_as_cp_reads_one() {
+    let trial = Trial::new().await;
+    trial.with_a_site_here();
+    let page = b"<h1>mux</h1>\n";
+    for (to, key) in [
+        // Written as a folder: inside it, under the name the source has.
+        ("s3://box/new/", "new/index.html"),
+        // Not a folder and not there: the name the copy is given.
+        ("s3://box/pages/home.html", "pages/home.html"),
+        // Something is below it, which is what a folder is in a bucket.
+        ("s3://box/pages", "pages/index.html"),
+        // All of the bucket.
+        ("s3://box", "index.html"),
+    ] {
+        let copied = trial.mux(&["cp", "site/index.html", to], &[]).await;
+        assert!(copied.status.success(), "{to}: {}", said(&copied));
+        assert_eq!(trial.bucket.object(key).unwrap(), page, "{to}");
+        assert_eq!(result(&copied)[0], format!("s3://box/{key}"), "{to}");
+    }
+}
+
+/// A file larger than one part is sent in parts, and what a dry run says
+/// of it is what a copy then does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_file_goes_to_a_bucket_in_parts() {
+    let trial = Trial::new().await;
+    let large: Vec<u8> = styles().iter().copied().cycle().take(9_000_000).collect();
+    std::fs::write(trial.path("large.bin"), &large).unwrap();
+
+    let asked = trial.bucket.asked().len();
+    let planned = trial
+        .mux(&["cp", "--dry-run", "large.bin", "s3://box/big/"], &[])
+        .await;
+    assert!(planned.status.success(), "{}", said(&planned));
+    assert_eq!(
+        result(&planned),
+        ["s3://box/big/large.bin", "9000000", "consistent"]
+    );
+    assert_eq!(trial.sent_since(asked), 0);
+    assert_eq!(trial.bucket.object("big/large.bin"), None);
+
+    let copied = trial
+        .mux(&["--json", "cp", "large.bin", "s3://box/big/"], &[])
+        .await;
+    assert!(copied.status.success(), "{}", said(&copied));
+    assert_eq!(trial.bucket.object("big/large.bin").unwrap(), large);
+    let lines = String::from_utf8_lossy(&copied.stdout).into_owned();
+    let done = lines.lines().last().unwrap();
+    assert!(
+        done.contains(r#""event":"done","path":"s3://box/big/large.bin","bytes":9000000"#),
+        "{done}"
+    );
+    let asked = trial.bucket.asked();
+    let parts = asked.iter().filter(|a| a.target.contains("partNumber="));
+    assert_eq!(parts.count(), 2, "eight mebibytes and the rest");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_bucket_is_copied_to_another_place_in_a_bucket() {
+    let trial = Trial::new().await;
+    let copied = trial
+        .mux(&["cp", "s3://box/site", "s3://box/copy/"], &[])
+        .await;
+    assert!(copied.status.success(), "{}", said(&copied));
+    assert_eq!(result(&copied)[0], "s3://box/copy/site");
+    for file in ["index.html", "css/main.css", "empty"] {
+        let (from, to) = (format!("site/{file}"), format!("copy/site/{file}"));
+        assert_eq!(
+            trial.bucket.object(&to),
+            trial.bucket.object(&from),
+            "{file}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bucket_that_does_not_let_this_machine_write_says_so() {
+    let trial = Trial::new().await;
+    trial.with_a_site_here();
+    trial.bucket.lock();
+    let refused = trial.mux(&["cp", "site", "s3://box/backups/"], &[]).await;
+    assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
+    let why = said(&refused);
+    assert!(
+        why.contains("the store refuses access. Keys are read from AWS_ACCESS_KEY_ID"),
+        "{why}"
+    );
+    assert_eq!(trial.bucket.object("backups/site/index.html"), None);
+}
+
+/// A copy to a bucket that is cut off after a file was fetched carries on
+/// from what it made ready on this machine: the second run sends the file,
+/// and reads nothing of it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_to_a_bucket_that_was_cut_off_sends_what_it_had_made_ready() {
+    let trial = Trial::new().await;
+    trial.bucket.fill(true);
+    let copy = ["cp", "s3://box/site/css", "s3://box/copy/"];
+    let cut_off = trial.mux(&copy, &[]).await;
+    assert_eq!(cut_off.status.code(), Some(4), "{}", said(&cut_off));
+    assert_eq!(trial.bucket.object("copy/css/main.css"), None);
+    let fetched = trial.reads_of("site/css/main.css");
+    assert!(fetched > 0, "it was fetched before it could not be sent");
+
+    trial.bucket.fill(false);
+    let again = trial.mux(&copy, &[]).await;
+    assert!(again.status.success(), "{}", said(&again));
+    assert_eq!(trial.bucket.object("copy/css/main.css").unwrap(), styles());
+    assert_eq!(
+        trial.reads_of("site/css/main.css"),
+        fetched,
+        "nothing was fetched a second time"
+    );
+    let told = said(&again);
+    assert!(told.contains("that was already there"), "{told}");
 }

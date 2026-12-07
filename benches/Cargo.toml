@@ -1,6 +1,6 @@
 [package]
 name = "benches"
-description = "Benchmarks for mux: instruction counts for the hot paths, a timed loopback transfer, a timed web download, and a comparison of ways to send only what changed"
+description = "Benchmarks for mux: instruction counts for the hot paths, a timed loopback transfer, a timed web download, a timed copy to a store of objects, and a comparison of ways to send only what changed"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,7 @@ publish = false
 
 [dev-dependencies]
 blake3.workspace = true
+cloud.workspace = true
 engine.workspace = true
 fs.workspace = true
 gungraun.workspace = true
@@ -48,6 +49,12 @@ harness = false
 [[bench]]
 name = "web"
 path = "web.rs"
+harness = false
+
+# Times a copy to a store of objects that is kept in memory.
+[[bench]]
+name = "store"
+path = "store.rs"
 harness = false
 
 [lints]

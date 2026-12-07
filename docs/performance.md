@@ -948,6 +948,35 @@ key was looked for at the address a cloud answers its own machines at, and
 on any other machine nothing answers there. That address is now waited for
 one second, and only after a store has refused.
 
+### To a bucket
+
+A bucket takes an object whole and in order. The engine writes a file in
+any order, reads back what it wrote, and keeps notes beside it. So a file
+that goes to a bucket is made whole in a folder of this machine first, and
+is read again to be sent ([#159](https://github.com/yuvichh/mux/issues/159)).
+`just store` measures what that costs with the network taken away: one
+file is copied into a folder, and into a store that is kept in memory, turn
+and turn about.
+
+1 GiB, three runs each way, on macOS and Apple silicon with the data on
+the internal SSD, 7 December 2026:
+
+| To | Runs, MiB/s | Median | CPU seconds per GiB |
+| --- | --- | --- | --- |
+| A folder | 623, 802, 294 | 623 MiB/s | 0.92 |
+| A store in memory | 651, 952, 255 | 651 MiB/s | 1.19 |
+
+- The way through a folder costs 0.27 CPU seconds for each GiB, which is
+  the reading back, and no time that this disk shows: a copy to a folder
+  waits for its bytes to be safe on the disk, and what is on its way to a
+  bucket does not have to be.
+- The third run of each was three times as slow as the others, which is
+  this disk and not the copy. CPU time is the figure to compare.
+- A link that carries 650 MiB/s to a bucket is rarer than a disk that
+  does. What the way through a folder asks for is room: as much as the
+  largest file of the copy.
+- Not measured: a real bucket. Nothing here was sent to one.
+
 ## The web and machines in one transfer
 
 A ticket can name a web address that holds the same file
@@ -1158,6 +1187,7 @@ limit the transfer.
 - Web downloads over a real network.
 - A bucket over a fast link, and from a machine in the same region.
 - A bucket of many small objects, next to `aws s3 sync` and `rclone`.
+- A copy to a real bucket, and to one of many small files.
 - Google Cloud Storage, Azure and Google Drive: none was read from a real
   account.
 - The search for moved chunks on files that are not random: text, images of

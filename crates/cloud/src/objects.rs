@@ -156,11 +156,7 @@ impl Objects {
         place: &Cloud,
         asked: Asked,
     ) -> Result<Self, Stopped> {
-        let before = Cloud {
-            path: String::new(),
-            ..place.clone()
-        }
-        .to_string();
+        let before = crate::reach::before(place);
         let written = place.to_string();
         let name = [place.path.rsplit('/').next(), Some(place.bucket.as_str())];
         let name = name.into_iter().flatten().find(|name| !name.is_empty());
@@ -184,8 +180,8 @@ impl Objects {
         };
 
         // An object of exactly this name is what is meant. Only if there is
-        // none is the name a folder's.
-        let object = if place.path.is_empty() {
+        // none is the name a folder's, unless it is written as one.
+        let object = if place.folder {
             None
         } else {
             match looked.inner.store.stat(&place.path).await {
@@ -327,23 +323,29 @@ impl Inner {
     /// What an error of the store means for the transfer. `place` is what
     /// was being asked for.
     fn failure(&self, error: &opendal::Error, place: &str) -> Failure {
-        let said = format!("{place} cannot be read: {}", said(error));
-        match error.kind() {
-            ErrorKind::NotFound => Failure::Absent(format!("nothing is at {place}")),
-            ErrorKind::ConditionNotMatch => changed(place),
-            ErrorKind::RateLimited => Failure::Unreachable(said),
-            ErrorKind::PermissionDenied => Failure::Fatal(format!(
-                "{place} cannot be read: the store refuses access. {}",
-                self.refused
-            )),
-            _ if error.is_temporary() => Failure::Unreachable(said),
-            _ => Failure::Fatal(said),
-        }
+        failure(error, place, "read", self.refused)
     }
 
     /// How the object at `key` is written.
     fn named(&self, key: &str) -> String {
         format!("{}/{key}", self.before)
+    }
+}
+
+/// What an error of a store means for the transfer. `place` is what was
+/// being asked for, `done` what was being done to it, and `refused` what to
+/// do when the store refuses access.
+pub(crate) fn failure(error: &opendal::Error, place: &str, done: &str, refused: &str) -> Failure {
+    let said = format!("{place} cannot be {done}: {}", said(error));
+    match error.kind() {
+        ErrorKind::NotFound => Failure::Absent(format!("nothing is at {place}")),
+        ErrorKind::ConditionNotMatch => changed(place),
+        ErrorKind::RateLimited => Failure::Unreachable(said),
+        ErrorKind::PermissionDenied => Failure::Fatal(format!(
+            "{place} cannot be {done}: the store refuses access. {refused}"
+        )),
+        _ if error.is_temporary() => Failure::Unreachable(said),
+        _ => Failure::Fatal(said),
     }
 }
 
@@ -412,20 +414,9 @@ impl Source for Objects {
                     }
                 }
             }
-            let gone = |e: opendal::Error| match e.kind() {
-                ErrorKind::NotFound | ErrorKind::RangeNotSatisfied => changed(&place),
-                _ => inner.failure(&e, &place),
-            };
-            // The bytes that are wanted and no more, as one answer.
-            let reader = asking.await.map_err(gone)?;
-            let stream = reader.into_stream(offset..end).await.map_err(gone)?;
-            let body: Box<dyn Reader> = Box::new(Body {
-                source: self.clone(),
-                stream: Box::pin(stream),
-                here: Buffer::new(),
-                place,
-                left: len,
-            });
+            let reader = asking.await;
+            let body = Body::of(reader, offset..end, place, inner.refused).await?;
+            let body: Box<dyn Reader> = Box::new(body);
             Ok(body)
         })
     }
@@ -433,14 +424,15 @@ impl Source for Objects {
 
 /// The bytes of one object from where it was opened to where it was opened
 /// to, read in order as they arrive.
-struct Body {
-    source: Objects,
+pub(crate) struct Body {
     stream: Pin<Box<dyn Stream<Item = opendal::Result<Buffer>> + Send>>,
     /// What has arrived and not been handed over yet.
     here: Buffer,
     place: String,
     /// How many bytes are left of what it was opened for.
     left: u64,
+    /// What to do when the store refuses access.
+    refused: &'static str,
 }
 
 impl fmt::Debug for Body {
@@ -493,12 +485,42 @@ impl Reader for Body {
 }
 
 impl Body {
+    /// The bytes of `range` of the object `reader` reads, which is written
+    /// as `place`: those that are wanted and no more, as one answer.
+    pub(crate) async fn of(
+        reader: opendal::Result<opendal::Reader>,
+        range: std::ops::Range<u64>,
+        place: String,
+        refused: &'static str,
+    ) -> Result<Self, Failure> {
+        let left = range.end - range.start;
+        let stream = match reader {
+            Ok(reader) => reader.into_stream(range).await,
+            Err(e) => Err(e),
+        };
+        match stream {
+            Ok(stream) => Ok(Self {
+                stream: Box::pin(stream),
+                here: Buffer::new(),
+                place,
+                left,
+                refused,
+            }),
+            Err(e) => Err(lost(&e, &place, refused)),
+        }
+    }
+
     /// What an error in the middle of an answer means for the transfer.
     fn lost(&self, error: &opendal::Error) -> Failure {
-        match error.kind() {
-            // The object was there when it was found.
-            ErrorKind::NotFound | ErrorKind::RangeNotSatisfied => changed(&self.place),
-            _ => self.source.0.failure(error, &self.place),
-        }
+        lost(error, &self.place, self.refused)
+    }
+}
+
+/// What it means that an object which was found cannot be read.
+fn lost(error: &opendal::Error, place: &str, refused: &str) -> Failure {
+    match error.kind() {
+        // The object was there when it was found.
+        ErrorKind::NotFound | ErrorKind::RangeNotSatisfied => changed(place),
+        _ => failure(error, place, "read", refused),
     }
 }

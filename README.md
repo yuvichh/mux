@@ -4,9 +4,9 @@
 </div>
 
 mux is a command-line tool for Linux, macOS and Windows. Send a folder to
-another machine with four words, copy from a server you can `ssh` to, from a
-bucket in cloud storage or from a Google Drive, download from the web, or
-sync a folder. Machines connect directly when possible and can use an
+another machine with four words, copy from and to a server you can `ssh` to
+or a bucket in cloud storage, copy from a Google Drive, download from the
+web, or sync a folder. Machines connect directly when possible and can use an
 encrypted relay connection.
 
 The website and the documentation are at [mux.yuvich.com](https://mux.yuvich.com).
@@ -75,21 +75,23 @@ mux get server:/srv/site
 mux cp ./site server:/srv/
 ```
 
-## Copy from cloud storage
+## Copy from and to cloud storage
 
-Amazon S3 and the stores that speak as it does, Google Cloud Storage, Azure
-Blob Storage and Google Drive are places to copy from. Nothing is set up in
-mux: it reads the keys that `aws`, `gcloud` and `az` read, and a bucket that
-is open to everyone needs none.
+Amazon S3 and the stores that speak as it does, Google Cloud Storage and
+Azure Blob Storage are places to copy from and to, and Google Drive is one
+to copy from. Nothing is set up in mux: it reads the keys that `aws`,
+`gcloud` and `az` read, and a bucket that is open to everyone needs none to
+be read.
 
 ```sh
 mux get s3://my-bucket/datasets/2026
+mux cp ./weights s3://my-bucket/models/
 mux sync gs://my-bucket/site ./site
 ```
 
-The [command reference](docs/commands.md#from-a-bucket-or-a-drive) says what
-each store is told, and what a drive needs. Copying to a bucket is not there
-yet.
+A file is in a bucket whole or not at all, and a second run sends only what
+has changed. The [command reference](docs/commands.md#from-a-bucket-or-a-drive)
+says what each store is told, and what a drive needs.
 
 ## Share with several machines
 

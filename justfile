@@ -172,6 +172,10 @@ delta size_mb="256":
 fetch url streams="8" runs="3":
     MUX_BENCH_URL={{url}} MUX_BENCH_STREAMS={{streams}} MUX_BENCH_RUNS={{runs}} cargo bench --locked --package benches --bench web
 
+# Time a copy to a store of objects kept in memory, next to one to a folder, e.g. `just store 2048`
+store size_mb="512" runs="3":
+    MUX_BENCH_SIZE_MB={{size_mb}} MUX_BENCH_RUNS={{runs}} cargo bench --locked --package benches --bench store
+
 # Run mux from source, e.g. `just run seed ./model.bin`
 run *args:
     cargo run --release -p cli -- {{args}}

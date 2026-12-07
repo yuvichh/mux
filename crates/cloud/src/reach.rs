@@ -11,13 +11,104 @@ use opendal::{HttpTransporter, OperationContext, Operator};
 use opendal_http_transport_reqwest::ReqwestTransport;
 use std::time::Duration;
 
-/// A store that can be asked, and what to say when it refuses.
-pub(crate) struct Reached {
-    pub(crate) store: Operator,
+/// A bucket, a container or a drive that has been reached and can be
+/// asked.
+#[derive(Debug, Clone)]
+pub struct Store {
+    pub(crate) operator: Operator,
+    /// How the store is written, before a path in it: `s3://bucket`.
+    pub(crate) before: String,
     /// What to do when the store refuses access.
     pub(crate) refused: &'static str,
     /// Whether the store is asked as anyone may ask it, with no key.
     pub(crate) unsigned: bool,
+}
+
+impl Store {
+    /// A store that is reached already, as `operator` reaches it, for the
+    /// place `place`. The root of `operator` is the bucket of `place`, or
+    /// what it has for one.
+    pub fn over(operator: Operator, place: &Cloud) -> Self {
+        Self {
+            operator,
+            before: before(place),
+            refused: "",
+            unsigned: false,
+        }
+    }
+
+    /// Reaches the store `place` is in, to write to it, with what the
+    /// environment says of it. Nothing is asked of the store yet.
+    ///
+    /// A request is signed if a key can be had: one that is in sight, or
+    /// one that a cloud gives the machines it runs. A cloud gives a key for
+    /// its own stores and not for another's, and which it is cannot be
+    /// seen: so on a machine in a cloud with no key in sight, the store is
+    /// asked one thing with whatever key can be found, and is spoken to
+    /// that way from then on only if it took the question for a signed
+    /// one. Otherwise it is spoken to as anyone speaks to it, and says
+    /// itself whether that will do.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the environment does not say what the store
+    /// needs to be told.
+    pub async fn reach(place: &Cloud) -> Result<Self, Failure> {
+        let said = from_the_environment;
+        let reached = store(place, &said, Signing::IfAKeyIsSeen).await?;
+        if reached.unsigned && is_in_a_cloud().await {
+            let signed = store(place, &said, Signing::Always).await?;
+            let asked = signed.operator.list_with("/").limit(1).await;
+            if was_signed(asked.as_ref().map(|_| ()).map_err(opendal::Error::kind)) {
+                return Ok(signed);
+            }
+        }
+        Ok(reached)
+    }
+
+    /// Whether anything is below `path` there, which is what makes a
+    /// folder of it: a store has no folders of its own. `path` has no `/`
+    /// at either end.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the store cannot be reached or refuses.
+    pub async fn is_folder(&self, path: &str) -> Result<bool, Failure> {
+        let prefix = format!("{path}/");
+        let below = self.operator.list_with(&prefix).limit(1);
+        match below.await {
+            Ok(found) => Ok(!found.is_empty()),
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok(false),
+            Err(e) => {
+                let place = format!("{}/{path}", self.before);
+                Err(crate::objects::failure(&e, &place, "read", self.refused))
+            }
+        }
+    }
+}
+
+/// Whether a question to a store that was to be signed with whatever key
+/// could be found was signed: the store answered it, or refused what was
+/// asked, which it does to a request it can tell the sender of. Any other
+/// way of failing is taken for there being no key to sign with.
+fn was_signed(asked: Result<(), opendal::ErrorKind>) -> bool {
+    matches!(asked, Ok(()) | Err(opendal::ErrorKind::PermissionDenied))
+}
+
+/// How the store of `place` is written, before a path in it.
+pub(crate) fn before(place: &Cloud) -> String {
+    let store = Cloud {
+        path: String::new(),
+        folder: true,
+        ..place.clone()
+    };
+    store.to_string()
+}
+
+/// What the environment of this process says under `name`, if it says
+/// anything.
+pub(crate) fn from_the_environment(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 /// Whether requests are signed with a key.
@@ -53,7 +144,7 @@ pub(crate) async fn store(
     place: &Cloud,
     said: &Said<'_>,
     signing: Signing,
-) -> Result<Reached, Failure> {
+) -> Result<Store, Failure> {
     let client = web::client(&web::Options::default())?;
     let always = signing == Signing::Always;
     let ((store, unsigned), refused) = match place.scheme.as_str() {
@@ -78,8 +169,9 @@ pub(crate) async fn store(
     // environment.
     let transport = HttpTransporter::new(ReqwestTransport::new(client));
     let context = OperationContext::new().with_http_transport(transport);
-    Ok(Reached {
-        store: store.with_context(context),
+    Ok(Store {
+        operator: store.with_context(context),
+        before: before(place),
         refused,
         unsigned,
     })
@@ -263,4 +355,22 @@ fn drive(said: &Said<'_>) -> Result<Operator, Failure> {
         }
     };
     Operator::new(store).map_err(|e| not_set_up("gdrive", &e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use opendal::ErrorKind;
+
+    /// A machine in a cloud that is not the store's own finds no key for
+    /// it, and the store is then spoken to as anyone speaks to it. A key
+    /// that the store knows and does not let list is still a key.
+    #[test]
+    fn a_store_is_spoken_to_signed_only_if_a_key_was_found() {
+        assert!(was_signed(Ok(())));
+        assert!(was_signed(Err(ErrorKind::PermissionDenied)));
+        // What signing says when there is nothing to sign with.
+        assert!(!was_signed(Err(ErrorKind::Unexpected)));
+        assert!(!was_signed(Err(ErrorKind::ConfigInvalid)));
+    }
 }
