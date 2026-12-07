@@ -4,9 +4,10 @@
 </div>
 
 mux is a command-line tool for Linux, macOS and Windows. Send a folder to
-another machine with four words, copy from a server you can `ssh` to, download
-from the web, or sync a folder. Machines connect directly when possible and
-can use an encrypted relay connection.
+another machine with four words, copy from a server you can `ssh` to, from a
+bucket in cloud storage or from a Google Drive, download from the web, or
+sync a folder. Machines connect directly when possible and can use an
+encrypted relay connection.
 
 The website and the documentation are at [mux.yuvich.com](https://mux.yuvich.com).
 
@@ -74,6 +75,22 @@ mux get server:/srv/site
 mux cp ./site server:/srv/
 ```
 
+## Copy from cloud storage
+
+Amazon S3 and the stores that speak as it does, Google Cloud Storage, Azure
+Blob Storage and Google Drive are places to copy from. Nothing is set up in
+mux: it reads the keys that `aws`, `gcloud` and `az` read, and a bucket that
+is open to everyone needs none.
+
+```sh
+mux get s3://my-bucket/datasets/2026
+mux sync gs://my-bucket/site ./site
+```
+
+The [command reference](docs/commands.md#from-a-bucket-or-a-drive) says what
+each store is told, and what a drive needs. Copying to a bucket is not there
+yet.
+
 ## Share with several machines
 
 `mux send --ticket ./photos` prints a ticket and runs until you stop it.
@@ -113,6 +130,7 @@ go to `.mux-trash` by default.
 | --- | --- |
 | `mux get URL` | Download a file over HTTP or HTTPS. |
 | `mux sync server:/srv/site ./site` | Bring a folder up to date from a machine you can `ssh` to. |
+| `mux probe s3://my-bucket/datasets` | See what is in a bucket, and how large it is, without reading it. |
 | `mux cp SOURCE... FOLDER/` | Copy several things at once, or under another name: `get` and `send` are short for it. |
 | `mux cp ./photos ./archive/` | Copy a local directory with its metadata. |
 | `mux probe 'TICKET'` | Inspect a snapshot and see which peers have it. |

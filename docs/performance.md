@@ -910,6 +910,44 @@ The library used before iroh had the first version of BBR. That one gave
 shallow queue left a curl download a twentieth of the link. Its figures
 are in the history of this page.
 
+## From a bucket
+
+Cloud storage is read through Apache OpenDAL
+([#155](https://github.com/yuvichh/mux/issues/155)). What was measured is
+what it costs to have it, and one real bucket next to `curl`.
+
+**The binary.** 10.71 MiB without the `cloud` feature and 15.68 MiB with
+it, on macOS and Apple silicon. The 5 MiB are the four stores and what
+signs a request to each. The budget went from 12 MiB to 18.
+
+**One object from Amazon S3.** `s3://noaa-ghcn-pds/ghcnd-inventory.txt`,
+34.73 MiB in `us-east-1`, read with no key from a home link on another
+continent, 7 December 2026. `curl` fetched the same object from its web
+address. The three were run one after another, five times over:
+
+| | Runs, in seconds | Median |
+| --- | --- | --- |
+| `mux cp s3://…`, 8 streams | 15.69, 12.22, 15.03, 13.02, 13.03 | 13.03 s |
+| `mux cp s3://… --streams 1` | 12.54, 14.67, 13.40, 14.94, 12.63 | 13.40 s |
+| `curl` | 12.59, 12.77, 17.74, 11.34, 12.43 | 12.59 s |
+
+- The three are level: this link carries 2.7 MiB/s, and one stream fills
+  it. Eight streams add nothing where nothing is lost.
+- Earlier the same evening the link was worse, and three runs of each gave mux
+  15.9, 21.8 and 15.3 s and `curl` 112.4, 35.2 and 29.2 s. Several streams
+  are what help when one of them stalls. Six runs are not enough to put a
+  number on it.
+- Before the first byte mux asks two things `curl` does not: which region
+  the bucket is in, and what the object is. Each is a connection of its
+  own, and a TLS handshake to Amazon took 0.67 s from here. `AWS_REGION`
+  saves the first.
+- Every copy had the bytes `curl` had.
+
+**A locked bucket with no key.** The refusal first took 10 s to arrive: a
+key was looked for at the address a cloud answers its own machines at, and
+on any other machine nothing answers there. That address is now waited for
+one second, and only after a store has refused.
+
 ## The web and machines in one transfer
 
 A ticket can name a web address that holds the same file
@@ -1118,6 +1156,10 @@ limit the transfer.
 - Many machines fetching from one, and one fetching from many, over links
   like real ones.
 - Web downloads over a real network.
+- A bucket over a fast link, and from a machine in the same region.
+- A bucket of many small objects, next to `aws s3 sync` and `rclone`.
+- Google Cloud Storage, Azure and Google Drive: none was read from a real
+  account.
 - The search for moved chunks on files that are not random: text, images of
   disks with long runs of zeros, archives.
 - Where the system time of several web streams goes.
