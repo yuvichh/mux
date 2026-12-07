@@ -72,8 +72,8 @@ $ mux cp <SOURCE>... <DESTINATION>
 Copies each source to the destination. A source is a web address, a file, a
 folder, a place on a machine you can `ssh` to, a place in cloud storage, or
 a ticket for what another machine offers. The destination is a folder, a
-place on a machine you can `ssh` to, or `peer:`, which offers the sources to
-other machines.
+place on a machine you can `ssh` to, a bucket in cloud storage, or `peer:`,
+which offers the sources to other machines.
 
 ```console
 $ mux cp https://example.org/big.iso ./downloads/      # ./downloads/big.iso
@@ -81,6 +81,7 @@ $ mux cp https://example.org/big.iso ./image.iso       # under a name of its own
 $ mux cp ./weights ./notes.txt /mnt/backup/            # a folder and a file
 $ mux cp server:/var/log/app ./logs/                   # from a machine reached by SSH
 $ mux cp s3://my-bucket/datasets/2026 ./data/          # from a bucket
+$ mux cp ./weights s3://my-bucket/models/              # to a bucket
 $ mux cp ./weights peer:                               # offer it, and print a ticket
 $ mux cp 'mux://450b9c6b…' ./models/                   # ./models/weights, from whoever has it
 ```
@@ -260,7 +261,44 @@ is told who you are the way its own tool is, so a machine where `aws`,
   ends the copy with 5. With `--hash`, one object is `verified`.
 - `mux sync s3://my-bucket/site ./site` and `mux probe s3://my-bucket/site`
   take the same places.
-- Copying to a bucket or a drive is not there yet.
+
+### To a bucket
+
+```console
+$ mux cp ./weights s3://my-bucket/models/
+s3://my-bucket/models/weights	31440012	consistent
+```
+
+A destination written with `s3://`, `gs://` or `az://` is a bucket. The
+source is anything `cp` copies from but a ticket: a folder, a web address, a
+machine reached by SSH, or another bucket. The keys are read as they are
+for [copying from one](#from-a-bucket-or-a-drive), and here they have to
+let this machine write.
+
+- The destination is read as `cp` reads one. Written with a `/` at its
+  end, or with something below it in the bucket already, the copy goes
+  inside it under the name the source has. Otherwise it is the name the
+  copy is given: `mux cp ./a.txt s3://my-bucket/notes/b.txt`.
+- **A file is in the bucket whole or not at all.** Each file is made whole
+  in a folder of this machine first, and sent when it is whole and has
+  been checked as far as the copy checks. A large file is sent in parts of
+  8 MiB, four at a time, which the bucket puts together when the last has
+  come.
+- That folder is in the cache of this user, or in the folder
+  `MUX_STAGING` names. It needs room for the files that are on their way:
+  the largest file of the copy, or a few small ones. A file is removed
+  from it as soon as it is in the bucket.
+- A copy that was cut off carries on when the command is run again: what
+  was made ready and not sent is found and sent, and what was half
+  fetched is fetched on.
+- A file that is in the bucket with the same size and time is not sent
+  and not read. The time a file was last changed is kept with its object
+  as `mtime`, where rclone keeps it too, because a bucket's own time is
+  when the object was sent.
+- A bucket has no folders, links or permissions. A link is left out, with
+  a note that says how many. A folder with nothing in it is not made.
+- `mux sync` to a bucket, a ticket as the source, and copying to Google
+  Drive are not there yet.
 
 ### To and from another machine
 
@@ -588,9 +626,9 @@ https   yes   no     a file at a web address
 mux     yes   no     content held by other machines, named by a ticket
 peer    no    yes    this machine, serving what it is given to other machines
 ssh     yes   yes    a file or a folder on a machine reached by SSH, written `host:path`
-s3      yes   no     an object or a folder in Amazon S3, or in a store that speaks as it does
-gs      yes   no     an object or a folder in Google Cloud Storage
-az      yes   no     a blob or a folder in Azure Blob Storage
+s3      yes   yes    an object or a folder in Amazon S3, or in a store that speaks as it does
+gs      yes   yes    an object or a folder in Google Cloud Storage
+az      yes   yes    a blob or a folder in Azure Blob Storage
 gdrive  yes   no     a file or a folder in Google Drive
 ```
 

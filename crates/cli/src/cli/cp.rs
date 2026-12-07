@@ -146,17 +146,25 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
         Location::Remote(remote) => Some(There::reach(remote, &args, &sources).await?),
         _ => None,
     };
+    // And so is a store of objects.
+    #[cfg(feature = "cloud")]
+    let away = match &to {
+        Location::Cloud(place) => Some(Away::reach(place, &args, &sources).await?),
+        _ => None,
+    };
     let written = to.to_string();
     for source in sources {
         let to: &str = match &to {
             Location::Local(to) => to,
             #[cfg(feature = "ssh")]
             Location::Remote(_) => &written,
+            #[cfg(feature = "cloud")]
+            Location::Cloud(_) => &written,
             _ => {
                 return misuse(format!(
                     "`cp` cannot copy from {} to {written}. It copies into a folder, to a \
-                     machine reached by SSH, or to `peer:`, which offers a file or a folder to \
-                     other machines.",
+                     machine reached by SSH, to a bucket, or to `peer:`, which offers a file \
+                     or a folder to other machines.",
                     source.in_a_message()
                 ));
             }
@@ -169,6 +177,8 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
             json,
             #[cfg(feature = "ssh")]
             there: there.as_ref(),
+            #[cfg(feature = "cloud")]
+            away: away.as_ref(),
         };
         let copied = if let Location::Ticket(ticket) = &source {
             // Asked before a node is made: a command that is refused opens
@@ -505,6 +515,110 @@ struct Copy<'a> {
     /// The machine the copy goes to, if it is not this one.
     #[cfg(feature = "ssh")]
     there: Option<&'a There>,
+    /// The store of objects the copy goes to, if it goes to one.
+    #[cfg(feature = "cloud")]
+    away: Option<&'a Away>,
+}
+
+/// A store of objects to copy to, and where in it.
+#[cfg(feature = "cloud")]
+struct Away {
+    store: mux::cloud::Store,
+    place: mux::Cloud,
+    /// The folder of this machine where files are made whole on their way.
+    staging: PathBuf,
+}
+
+/// The files that are on their way to a store at one time, from a source
+/// that gives them one request at a time. A small file is one request to
+/// the store, and it is by having many of them in the air together that a
+/// tree of small files is quick.
+#[cfg(feature = "cloud")]
+const AT_ONCE_AWAY: usize = 32;
+
+#[cfg(feature = "cloud")]
+impl Away {
+    /// Reaches the store `place` is in, if `sources` can be copied to one.
+    async fn reach(place: &mux::Cloud, args: &Args, sources: &[Location]) -> anyhow::Result<Self> {
+        if place.scheme == "gdrive" {
+            return misuse(
+                "copying to a drive is not there yet. A drive is copied from, and a bucket \
+                 (`s3://`, `gs://`, `az://`) is copied to.",
+            );
+        }
+        if sources
+            .iter()
+            .any(|source| matches!(source, Location::Ticket(_)))
+        {
+            return misuse(
+                "what a ticket names is fetched into a folder of this machine. Copying it on to \
+                 a bucket is not there yet: fetch it here, and copy the folder.",
+            );
+        }
+        if args.seed {
+            return misuse(
+                "--seed offers what was copied to this machine, and this copy goes to a bucket",
+            );
+        }
+        let store = mux::cloud::Store::reach(place).await?;
+        Ok(Self {
+            store,
+            staging: staging_for(place),
+            place: place.clone(),
+        })
+    }
+
+    /// Where the copy goes there, as [`destination`] has it for this
+    /// machine: into the path if it is written as a folder or something is
+    /// below it, under the name the source has. And otherwise at the path
+    /// itself, whose last part is then the name the copy is given.
+    async fn destination(&self) -> anyhow::Result<(String, Option<String>)> {
+        let path = self.place.path.as_str();
+        if self.place.folder || self.store.is_folder(path).await? {
+            return Ok((path.to_owned(), None));
+        }
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        Ok((folder.to_owned(), Some(name.to_owned())))
+    }
+
+    /// The folder `dir` there, as it is written before the name of what is
+    /// put in it.
+    fn before(&self, dir: &str) -> String {
+        let folder = mux::Cloud {
+            path: dir.to_owned(),
+            folder: true,
+            ..self.place.clone()
+        };
+        let written = folder.to_string();
+        if written.ends_with('/') {
+            written
+        } else {
+            format!("{written}/")
+        }
+    }
+
+    /// The place for `tree` in the folder `dir` there.
+    fn place_for(&self, tree: &Arc<Tree>, dir: &str) -> mux::cloud::Stored {
+        mux::cloud::Stored::inside(&self.store, tree.clone(), dir, &self.staging)
+    }
+}
+
+/// The folder of this machine where the files that go to `place` are made
+/// whole on their way: one for each place, so that a copy that was cut off
+/// finds what it left. It is in the folder `MUX_STAGING` names, or else
+/// in the cache of this user.
+#[cfg(feature = "cloud")]
+fn staging_for(place: &mux::Cloud) -> PathBuf {
+    let named = std::env::var_os("MUX_STAGING").filter(|folder| !folder.is_empty());
+    let within = named.map_or_else(
+        || {
+            let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
+            cache.join("mux").join("staging")
+        },
+        PathBuf::from,
+    );
+    let of_the_place = mux::artifact::Hash::of(place.to_string().as_bytes()).to_string();
+    within.join(&of_the_place[..16])
 }
 
 /// A machine reached by SSH to copy to, and where on it.
@@ -733,6 +847,22 @@ impl Copy<'_> {
             );
             return Ok(());
         }
+        #[cfg(feature = "cloud")]
+        if let Some(away) = self.away {
+            let (dir, name) = away.destination().await?;
+            let planned = engine::plan(sources, name, DEFAULT_CHUNK_SIZE).await?;
+            let tree = &planned.tree;
+            let is_there = planned.is_in(&Arc::new(away.place_for(tree, &dir))).await?;
+            let checked = checked((!is_there).then(|| planned.verification()));
+            let path = format!("{}{}", away.before(&dir), tree.name());
+            self.say_plan(
+                Path::new(&path),
+                tree.total_size(),
+                planned.files(),
+                checked,
+            );
+            return Ok(());
+        }
         let (folder, name) = destination(self.to);
         let planned = engine::plan(sources, name, DEFAULT_CHUNK_SIZE).await?;
         let tree = &planned.tree;
@@ -785,6 +915,43 @@ impl Copy<'_> {
             if left_out > 0 {
                 eprintln!(
                     "note: left out {} that the other machine's server cannot put in place",
+                    ui::plural(left_out, "link")
+                );
+            }
+            self.say_done(&format!("{before}{}", copied.tree.name()), &copied, started);
+            return Ok(None);
+        }
+        #[cfg(feature = "cloud")]
+        if let Some(away) = self.away {
+            // A file is sent when it is whole, by whichever request brought
+            // its last chunk, and many small files are sent at once.
+            let limits = engine::Options {
+                requests_per_supplier: limits.requests_per_supplier.max(AT_ONCE_AWAY),
+                ..limits
+            };
+            let (dir, name) = away.destination().await?;
+            let before = away.before(&dir);
+            let showing = Shown::there(self.json, self.from, self.to, &before);
+            let made = OnceLock::new();
+            let copied = engine::copy(
+                sources,
+                name,
+                DEFAULT_CHUNK_SIZE,
+                |tree| {
+                    showing.copying(tree);
+                    made.get_or_init(|| Arc::new(away.place_for(tree, &dir)))
+                        .clone()
+                },
+                limits,
+                showing.observer(),
+            )
+            .await;
+            showing.done();
+            let copied = copied?;
+            let left_out = made.get().map_or(0, |place| place.left_out());
+            if left_out > 0 {
+                eprintln!(
+                    "note: left out {}, which a bucket has nothing to hold as",
                     ui::plural(left_out, "link")
                 );
             }
@@ -919,10 +1086,10 @@ impl Shown {
         }))
     }
 
-    /// The same for a copy to another machine, where `before` is what the
-    /// folder it goes into is written as, before the name of what is put
-    /// in it.
-    #[cfg(feature = "ssh")]
+    /// The same for a copy to another machine or to a store, where `before`
+    /// is what the folder it goes into is written as, before the name of
+    /// what is put in it.
+    #[cfg(any(feature = "ssh", feature = "cloud"))]
     pub(super) fn there(json: bool, from: &str, to: &str, before: &str) -> Self {
         let shown = Self::new(json, from, to, Path::new(""));
         match shown {
