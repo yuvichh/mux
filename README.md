@@ -141,17 +141,17 @@ For scripting, `--json` writes one JSON object per line. See the [command
 reference](docs/commands.md) for exit codes, checksum verification, mirrors
 and relay options.
 
-**Upgrading from 0.3?** 0.4 does not talk to 0.3. Install it on every
-machine that takes part, and make tickets again. See the
-[release notes][release].
+**Upgrading?** 0.5 talks to 0.4, so machines can move one at a time. 0.4
+did not talk to 0.3: from there, install it on every machine that takes
+part and make tickets again. See the [release notes][release].
 
 [How it works](docs/how-it-works.md) · [Performance](docs/performance.md) ·
 [Changelog](CHANGELOG.md) · [Working on mux](AGENTS.md) ·
 [MIT license](LICENSE)
 
-[release]: https://github.com/yuvichh/mux/releases/tag/v0.4.0
-[mac-arm]: https://github.com/yuvichh/mux/releases/download/v0.4.0/mux-Darwin-arm64
-[mac-intel]: https://github.com/yuvichh/mux/releases/download/v0.4.0/mux-Darwin-x86_64
-[linux-arm]: https://github.com/yuvichh/mux/releases/download/v0.4.0/mux-Linux-aarch64
-[linux-intel]: https://github.com/yuvichh/mux/releases/download/v0.4.0/mux-Linux-x86_64
-[windows]: https://github.com/yuvichh/mux/releases/download/v0.4.0/mux.exe
+[release]: https://github.com/yuvichh/mux/releases/tag/v0.5.0
+[mac-arm]: https://github.com/yuvichh/mux/releases/download/v0.5.0/mux-Darwin-arm64
+[mac-intel]: https://github.com/yuvichh/mux/releases/download/v0.5.0/mux-Darwin-x86_64
+[linux-arm]: https://github.com/yuvichh/mux/releases/download/v0.5.0/mux-Linux-aarch64
+[linux-intel]: https://github.com/yuvichh/mux/releases/download/v0.5.0/mux-Linux-x86_64
+[windows]: https://github.com/yuvichh/mux/releases/download/v0.5.0/mux.exe
