@@ -3,6 +3,70 @@
 What changed for someone who uses `mux`, release by release. The newest is
 first. Each line names the pull request that made the change.
 
+## 0.5.0
+
+[Release notes and downloads](https://github.com/yuvichh/mux/releases/tag/v0.5.0)
+
+Buckets in Amazon S3, Google Cloud Storage and Azure as places to copy from
+and to, and Google Drive as one to copy from.
+
+### Coming from 0.4.0
+
+- 0.5 talks to 0.4. Machines can be upgraded one at a time, and a ticket
+  or four words made by one are fetched by the other.
+- Without `-v`, mux no longer prints the warnings of the libraries it is
+  built on. A script that read them from standard error reads them with
+  `-v` (#162).
+
+### Added
+
+- **Copy from cloud storage.** `mux cp s3://bucket/path ./`, and the same
+  with `gs://`, `az://` and `gdrive://`, for `cp`, `get`, `sync` and
+  `probe`: Amazon S3 and the stores that speak as it does (MinIO,
+  Cloudflare R2, Backblaze B2, named in `AWS_ENDPOINT_URL`), Google Cloud
+  Storage, Azure Blob Storage and Google Drive. One object is copied as a
+  file, and any other path as the folder of everything below it. There is
+  no file of settings: each store is told who you are by what `aws`,
+  `gcloud` and `az` read, and a bucket that is open to everyone needs no
+  key. An object that changes while it is read ends the copy with 5
+  (#157).
+- **Copy to a bucket.** `mux cp ./weights s3://bucket/models/`, and the
+  same to `gs://` and `az://`, from a folder, a web address, a machine
+  reached by SSH or another bucket. A file is in the bucket whole or not
+  at all, a copy that was cut off carries on without fetching again, and
+  a second run sends only what has changed. Each file is made whole in a
+  folder of this machine first, which needs room for the largest file of
+  the copy: `MUX_STAGING` names the folder (#160).
+- `mux protocols` lists `s3`, `gs`, `az` and `gdrive` (#157, #160).
+- `--hash` is taken for one object in cloud storage (#157).
+
+### Changed
+
+- The released binary is 16 MiB where it was 11: the four stores, and what
+  signs a request to each (#157).
+- Without `-v`, a warning is shown only if mux wrote it, and an error
+  whoever wrote it (#162).
+
+### Fixed
+
+- `ssh://user@[fd00::1]/path`, a user before an IPv6 address, was refused
+  as not a host. `user@[fd00::1]:path` was read all along. The fuzzer
+  found it (#158).
+- Two libraries with known faults were replaced by their fixed versions:
+  `curve25519-dalek` (RUSTSEC-2026-0620) and `serde_json`
+  (RUSTSEC-2026-0649, RUSTSEC-2026-0650) (#152, #154).
+
+### Checked
+
+- The rules of the repository are tests now, and what the command
+  reference, the protocol notes and the README say is held to the code by
+  35 more (#150).
+- A store of objects passes the same conformance suites as a folder and a
+  machine reached by SSH, for reading and for writing. Reading was run
+  against Amazon S3. Writing, and the other three stores, were run against
+  a server of the tests and a store in memory, and against no real
+  account (#157, #160).
+
 ## 0.4.0
 
 [Release notes and downloads](https://github.com/yuvichh/mux/releases/tag/v0.4.0)

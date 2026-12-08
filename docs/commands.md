@@ -1,6 +1,7 @@
 # Commands
 
-This describes the commands of release 0.4. Release 0.3 had `cp`, `sync`
+This describes the commands of release 0.5. Release 0.4 talks to this
+version, and knows nothing of cloud storage. Release 0.3 had `cp`, `sync`
 and `probe`, with tickets that carried no secret, and it does not talk to
 this version: see [who may fetch](#who-may-fetch). Release 0.2.0 had `seed`,
 `get` and `id` only, under the name `p2rent`.
