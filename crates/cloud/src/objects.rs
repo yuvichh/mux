@@ -26,6 +26,7 @@ pub struct Objects(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     store: Operator,
+    drive: Option<Arc<crate::drive::Drive>>,
     /// How the store is written, before a path in it: `s3://bucket`.
     before: String,
     described: Description,
@@ -51,6 +52,10 @@ struct Found {
     /// anything.
     etag: Option<String>,
     modified: Option<Timestamp>,
+    /// Native Drive item ID when backed by [`crate::drive::Drive`].
+    drive_id: Option<String>,
+    /// Provider-supplied digest (e.g. Google Drive `sha256Checksum`).
+    digest: Option<FileDigest>,
 }
 
 impl Found {
@@ -60,6 +65,19 @@ impl Found {
             size: said.content_length(),
             etag: said.etag().map(str::to_owned),
             modified: said.last_modified().map(time),
+            drive_id: None,
+            digest: None,
+        }
+    }
+
+    fn of_drive(path: String, item: &crate::drive::Item, size: u64) -> Self {
+        Self {
+            key: path,
+            size,
+            etag: item.version.clone(),
+            modified: item.modified(),
+            drive_id: Some(item.id.clone()),
+            digest: item.sha256(),
         }
     }
 
@@ -97,6 +115,7 @@ impl Found {
             .concat(),
             (None, None) => Vec::new(),
         };
+        let digest = digest.or(self.digest);
         Foreknown { validator, digest }
     }
 }
@@ -178,6 +197,7 @@ impl Objects {
         let mut looked = Looked {
             inner: Inner {
                 store,
+                drive: None,
                 before,
                 described: Description {
                     name,
@@ -217,6 +237,86 @@ impl Objects {
         Ok(Self(Arc::new(looked.inner)))
     }
 
+    /// List and read a Google Drive path directly through the native Drive v3
+    /// client so `sha256Checksum` and `version` are exposed without downloading
+    /// file bytes.
+    pub(crate) async fn from_drive(
+        store: Operator,
+        drive: Arc<crate::drive::Drive>,
+        place: &Cloud,
+        asked: Asked,
+        selection: &mut Selection,
+    ) -> Result<Self, Failure> {
+        let before = crate::reach::before(place);
+        let written = place.to_string();
+        let name = place
+            .path
+            .rsplit('/')
+            .next()
+            .filter(|n| !n.is_empty())
+            .unwrap_or("gdrive")
+            .to_owned();
+        let mut inner = Inner {
+            store,
+            drive: Some(drive.clone()),
+            before,
+            described: Description {
+                name,
+                entries: Vec::new(),
+                known: Vec::new(),
+            },
+            found: Vec::new(),
+            left_out: 0,
+            conditional: false,
+            refused: asked.refused,
+        };
+        let folder_id = if place.path.is_empty() {
+            if asked.digest.is_some() {
+                return Err(Failure::Fatal(format!(
+                    "{written} is not one object, and a digest can be given of one object only"
+                )));
+            }
+            drive
+                .directory("", false)
+                .await?
+                .ok_or_else(|| Failure::Absent(format!("nothing is at {written}")))?
+        } else {
+            let item = drive
+                .find(&place.path)
+                .await?
+                .ok_or_else(|| Failure::Absent(format!("nothing is at {written}")))?;
+            if !item.folder() {
+                if place.folder {
+                    return Err(Failure::Fatal(format!(
+                        "{written} is a file, not a folder. Remove the trailing `/`."
+                    )));
+                }
+                let size = item.size()?;
+                let found = Found::of_drive(place.path.clone(), &item, size);
+                let file = Entry {
+                    path: String::new(),
+                    kind: EntryKind::File { size },
+                };
+                let recorded = EntryMetadata {
+                    mode: FILE_MODE,
+                    modified: found.modified,
+                };
+                inner.described.entries.push((file, recorded));
+                inner.described.known.push(found.known(asked.digest));
+                inner.found.push(Some(found));
+                return Ok(Self(Arc::new(inner)));
+            }
+            if asked.digest.is_some() {
+                return Err(Failure::Fatal(format!(
+                    "{written} is not one object, and a digest can be given of one object only"
+                )));
+            }
+            item.id
+        };
+        walk_drive_folder(&mut inner, &drive, &place.path, folder_id, selection).await?;
+        Ok(Self(Arc::new(inner)))
+    }
+
     /// How many things were left out: objects whose names no folder on
     /// this machine could hold, a second object of one name, an object
     /// that is in the way of a folder, and what has no bytes of its own to
@@ -224,6 +324,66 @@ impl Objects {
     pub fn left_out(&self) -> usize {
         self.0.left_out
     }
+}
+
+async fn walk_drive_folder(
+    inner: &mut Inner,
+    drive: &crate::drive::Drive,
+    root: &str,
+    folder_id: String,
+    selection: &mut Selection,
+) -> Result<(), Failure> {
+    let mut objects = Vec::new();
+    let mut found = Vec::new();
+    let mut todo = vec![(String::new(), folder_id)];
+    let mut visited = std::collections::HashSet::new();
+    while let Some((dir, id)) = todo.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        for item in drive.children(&id, None).await? {
+            let rel = crate::join(&dir, &item.name);
+            if selection.skip(&rel, item.folder()) {
+                continue;
+            }
+            if item.is_google_doc() {
+                inner.left_out += 1;
+                continue;
+            }
+            if item.folder() {
+                let object = Found::of_drive(crate::join(root, &rel), &item, 0);
+                objects.push(Listed {
+                    path: format!("{rel}/"),
+                    size: 0,
+                    modified: object.modified,
+                });
+                found.push(object);
+                todo.push((rel, item.id));
+            } else {
+                let Ok(size) = item.size() else {
+                    inner.left_out += 1;
+                    continue;
+                };
+                let object = Found::of_drive(crate::join(root, &rel), &item, size);
+                objects.push(Listed {
+                    path: rel,
+                    size,
+                    modified: object.modified,
+                });
+                found.push(object);
+            }
+        }
+    }
+    let made = listing::folder(&objects);
+    inner.left_out += made.left_out;
+    for from in made.from {
+        let object = from.and_then(|index| found.get(index)).cloned();
+        let known = object.as_ref().map(|object| object.known(None));
+        inner.described.known.push(known.unwrap_or_default());
+        inner.found.push(object);
+    }
+    inner.described.entries = made.entries;
+    Ok(())
 }
 
 /// Why a store could not be looked at.
@@ -429,6 +589,20 @@ impl Source for Objects {
                     found.size
                 )));
             };
+            if let (Some(drive), Some(id)) = (&inner.drive, &found.drive_id) {
+                let now = drive.metadata(id).await?;
+                if now.size().ok() != Some(found.size) || now.version != found.etag {
+                    return Err(changed(&place));
+                }
+                let response = drive.download_range(id, offset, len).await?;
+                let body: Box<dyn Reader> = Box::new(DriveBody {
+                    response,
+                    here: bytes::Bytes::new(),
+                    place,
+                    left: len,
+                });
+                return Ok(body);
+            }
             // The object that is read is the one that was found, or the
             // bytes of two versions would be put together.
             let mut asking = inner.store.reader_with(&found.key);
@@ -449,6 +623,105 @@ impl Source for Objects {
             let body = Body::of(reader, offset..end, place, inner.refused).await?;
             let body: Box<dyn Reader> = Box::new(body);
             Ok(body)
+        })
+    }
+}
+
+/// The bytes of one Drive file read directly from the Drive v3 media endpoint.
+struct DriveBody {
+    response: reqwest::Response,
+    here: bytes::Bytes,
+    place: String,
+    left: u64,
+}
+
+impl fmt::Debug for DriveBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DriveBody")
+            .field("place", &self.place)
+            .field("left", &self.left)
+            .finish_non_exhaustive()
+    }
+}
+
+trait ChunkStream {
+    type Chunk: Buf;
+    fn next_chunk(&mut self) -> Pending<'_, Option<Self::Chunk>>;
+}
+
+async fn read_buffered<S: ChunkStream>(
+    stream: &mut S,
+    here: &mut S::Chunk,
+    left: &mut u64,
+    place: &str,
+    len: u32,
+    arrived: &Arrived,
+) -> Result<Vec<u8>, Failure> {
+    if u64::from(len) > *left {
+        return Err(Failure::Fatal(format!(
+            "{place} was opened for fewer bytes than are read from it"
+        )));
+    }
+    let len = len as usize;
+    let mut read = Vec::with_capacity(len);
+    while read.len() < len {
+        if !here.has_remaining() {
+            match stream.next_chunk().await? {
+                Some(more) => *here = more,
+                None => {
+                    return Err(Failure::Unreachable(format!(
+                        "the answer for {place} ended before the bytes that were asked for"
+                    )));
+                }
+            }
+            continue;
+        }
+        let piece = here.chunk();
+        let taken = piece.len().min(len - read.len());
+        read.extend_from_slice(&piece[..taken]);
+        here.advance(taken);
+        arrived.add(taken);
+    }
+    *left -= len as u64;
+    Ok(read)
+}
+
+struct DriveChunks<'a> {
+    response: &'a mut reqwest::Response,
+    place: &'a str,
+}
+
+impl ChunkStream for DriveChunks<'_> {
+    type Chunk = bytes::Bytes;
+    fn next_chunk(&mut self) -> Pending<'_, Option<Self::Chunk>> {
+        Box::pin(async move {
+            self.response.chunk().await.map_err(|e| {
+                Failure::Unreachable(format!(
+                    "{} could not be read: {}",
+                    self.place,
+                    e.without_url()
+                ))
+            })
+        })
+    }
+}
+
+impl Reader for DriveBody {
+    fn read<'a>(&'a mut self, len: u32, arrived: &'a Arrived) -> Pending<'a, Vec<u8>> {
+        Box::pin(async move {
+            let mut chunks = DriveChunks {
+                response: &mut self.response,
+                place: &self.place,
+            };
+            read_buffered(
+                &mut chunks,
+                &mut self.here,
+                &mut self.left,
+                &self.place,
+                len,
+                arrived,
+            )
+            .await
         })
     }
 }
@@ -475,42 +748,42 @@ impl fmt::Debug for Body {
     }
 }
 
+struct ObjectChunks<'a> {
+    stream: &'a mut Pin<Box<dyn Stream<Item = opendal::Result<Buffer>> + Send>>,
+    place: &'a str,
+    refused: &'static str,
+}
+
+impl ChunkStream for ObjectChunks<'_> {
+    type Chunk = Buffer;
+    fn next_chunk(&mut self) -> Pending<'_, Option<Self::Chunk>> {
+        Box::pin(async move {
+            match poll_fn(|cx| self.stream.as_mut().poll_next(cx)).await {
+                Some(Ok(more)) => Ok(Some(more)),
+                Some(Err(e)) => Err(lost(&e, self.place, self.refused)),
+                None => Ok(None),
+            }
+        })
+    }
+}
+
 impl Reader for Body {
     fn read<'a>(&'a mut self, len: u32, arrived: &'a Arrived) -> Pending<'a, Vec<u8>> {
         Box::pin(async move {
-            if u64::from(len) > self.left {
-                return Err(Failure::Fatal(format!(
-                    "{} was opened for fewer bytes than are read from it",
-                    self.place
-                )));
-            }
-            // Each byte is copied once, from where it arrived to where it
-            // is handed over.
-            let len = len as usize;
-            let mut read = Vec::with_capacity(len);
-            while read.len() < len {
-                if !self.here.has_remaining() {
-                    let next = poll_fn(|cx| self.stream.as_mut().poll_next(cx)).await;
-                    self.here = match next {
-                        Some(Ok(more)) => more,
-                        Some(Err(e)) => return Err(self.lost(&e)),
-                        None => {
-                            return Err(Failure::Unreachable(format!(
-                                "the answer for {} ended before the bytes that were asked for",
-                                self.place
-                            )));
-                        }
-                    };
-                    continue;
-                }
-                let piece = self.here.chunk();
-                let taken = piece.len().min(len - read.len());
-                read.extend_from_slice(&piece[..taken]);
-                self.here.advance(taken);
-                arrived.add(taken);
-            }
-            self.left -= len as u64;
-            Ok(read)
+            let mut chunks = ObjectChunks {
+                stream: &mut self.stream,
+                place: &self.place,
+                refused: self.refused,
+            };
+            read_buffered(
+                &mut chunks,
+                &mut self.here,
+                &mut self.left,
+                &self.place,
+                len,
+                arrived,
+            )
+            .await
         })
     }
 }
@@ -539,11 +812,6 @@ impl Body {
             }),
             Err(e) => Err(lost(&e, &place, refused)),
         }
-    }
-
-    /// What an error in the middle of an answer means for the transfer.
-    fn lost(&self, error: &opendal::Error) -> Failure {
-        lost(error, &self.place, self.refused)
     }
 }
 

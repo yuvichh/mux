@@ -1883,3 +1883,136 @@ fn two_way_delete_keeps_excluded_files_and_their_baseline() {
     assert!(later.status.success(), "{later:?}");
     assert!(!root.join("b/cache/keep").exists());
 }
+
+fn set_mtime(path: &std::path::Path, seconds: u64) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+}
+
+#[test]
+fn sync_and_cp_support_checksum_size_only_update_and_ignore_existing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    let (src, dst) = (root.join("src"), root.join("dst"));
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dst).unwrap();
+
+    // Same size & identical mtime, different bytes -> default skips, --checksum replaces.
+    std::fs::write(src.join("same_meta.txt"), b"AAAA").unwrap();
+    std::fs::write(dst.join("same_meta.txt"), b"BBBB").unwrap();
+    set_mtime(&src.join("same_meta.txt"), 1_700_000_100);
+    set_mtime(&dst.join("same_meta.txt"), 1_700_000_100);
+
+    // Same content, different mtime -> --checksum keeps without replacing.
+    std::fs::write(src.join("same_bytes.txt"), b"SAME").unwrap();
+    std::fs::write(dst.join("same_bytes.txt"), b"SAME").unwrap();
+    set_mtime(&src.join("same_bytes.txt"), 1_700_000_100);
+    set_mtime(&dst.join("same_bytes.txt"), 1_700_000_200);
+
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+
+    // check --size-only sees both files as matching sizes; default check sees same_meta differ.
+    assert!(
+        run(&["check", "--size-only", "src", "dst"])
+            .status
+            .success()
+    );
+    assert!(!run(&["check", "src", "dst"]).status.success());
+
+    // sync --size-only keeps both files without overwriting.
+    let size_sync = run(&["sync", "--size-only", "src", "dst"]);
+    assert!(size_sync.status.success(), "{size_sync:?}");
+    assert_eq!(std::fs::read(dst.join("same_meta.txt")).unwrap(), b"BBBB");
+
+    // sync --checksum replaces same_meta.txt despite equal size+mtime, and keeps same_bytes.txt.
+    let chk_sync = run(&["sync", "-c", "--no-trash", "src", "dst"]);
+    assert!(chk_sync.status.success(), "{chk_sync:?}");
+    let out = String::from_utf8_lossy(&chk_sync.stdout);
+    assert!(out.contains("replace\tsame_meta.txt"), "{out}");
+    assert!(!out.contains("same_bytes.txt"), "{out}");
+    assert_eq!(std::fs::read(dst.join("same_meta.txt")).unwrap(), b"AAAA");
+
+    // --update skips a strictly newer destination even with different size, replaces older one.
+    std::fs::write(src.join("newer_dst.txt"), b"old-src").unwrap();
+    std::fs::write(dst.join("newer_dst.txt"), b"newer-destination").unwrap();
+    set_mtime(&src.join("newer_dst.txt"), 1_700_000_100);
+    set_mtime(&dst.join("newer_dst.txt"), 1_700_000_500);
+    let upd = run(&["sync", "-u", "--no-trash", "src", "dst"]);
+    assert!(upd.status.success(), "{upd:?}");
+    assert_eq!(
+        std::fs::read(dst.join("newer_dst.txt")).unwrap(),
+        b"newer-destination"
+    );
+
+    // --ignore-existing skips existing files (even older & smaller) and copies new files.
+    std::fs::write(src.join("existing.txt"), b"brand-new-long-content").unwrap();
+    std::fs::write(dst.join("existing.txt"), b"old").unwrap();
+    std::fs::write(src.join("fresh.txt"), b"hello").unwrap();
+    set_mtime(&src.join("existing.txt"), 1_700_000_900);
+    set_mtime(&dst.join("existing.txt"), 1_700_000_100);
+    let ign = run(&["sync", "--ignore-existing", "--no-trash", "src", "dst"]);
+    assert!(ign.status.success(), "{ign:?}");
+    assert_eq!(std::fs::read(dst.join("existing.txt")).unwrap(), b"old");
+    assert_eq!(std::fs::read(dst.join("fresh.txt")).unwrap(), b"hello");
+
+    // Invalid flag combinations exit with code 2 (misuse).
+    for bad in [
+        &["sync", "--checksum", "--size-only", "src", "dst"][..],
+        &["sync", "--two-way", "--size-only", "src", "dst"][..],
+        &["sync", "--two-way", "--update", "src", "dst"][..],
+        &["sync", "--two-way", "--ignore-existing", "src", "dst"][..],
+        &["cp", "--checksum", "src", "peer:"][..],
+    ] {
+        let failed = run(bad);
+        assert_eq!(failed.status.code(), Some(2), "{bad:?}: {failed:?}");
+    }
+}
+
+#[test]
+fn cp_honors_checksum_size_only_update_and_ignore_existing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+
+    // Same size & mtime, different bytes: default cp skips, cp -c replaces.
+    std::fs::write(root.join("a.bin"), b"1111").unwrap();
+    std::fs::write(root.join("b.bin"), b"2222").unwrap();
+    set_mtime(&root.join("a.bin"), 1_700_000_100);
+    set_mtime(&root.join("b.bin"), 1_700_000_100);
+    assert!(run(&["cp", "a.bin", "b.bin"]).status.success());
+    assert_eq!(std::fs::read(root.join("b.bin")).unwrap(), b"2222");
+    assert!(run(&["cp", "-c", "a.bin", "b.bin"]).status.success());
+    assert_eq!(std::fs::read(root.join("b.bin")).unwrap(), b"1111");
+
+    // --size-only keeps matching size despite newer source mtime.
+    std::fs::write(root.join("a.bin"), b"3333").unwrap();
+    set_mtime(&root.join("a.bin"), 1_700_000_500);
+    assert!(
+        run(&["cp", "--size-only", "a.bin", "b.bin"])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(root.join("b.bin")).unwrap(), b"1111");
+
+    // --update keeps strictly newer destination even with different size.
+    std::fs::write(root.join("b.bin"), b"kept-newer").unwrap();
+    set_mtime(&root.join("b.bin"), 1_700_000_900);
+    assert!(run(&["cp", "-u", "a.bin", "b.bin"]).status.success());
+    assert_eq!(std::fs::read(root.join("b.bin")).unwrap(), b"kept-newer");
+
+    // --ignore-existing keeps older smaller destination.
+    set_mtime(&root.join("b.bin"), 1_700_000_050);
+    assert!(
+        run(&["cp", "--ignore-existing", "a.bin", "b.bin"])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(root.join("b.bin")).unwrap(), b"kept-newer");
+}

@@ -4,11 +4,11 @@
 //! destinations share the planner and transfer engine. In two-way mode
 //! the last successful comparison determines which files can be replaced.
 
-use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Timestamp, Tree};
+use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Hash, Timestamp, Tree};
 use crate::filter::{Rules, Selection};
-use crate::mirror::{self, Plan, Step};
-use crate::place::{Observer, Sink, Source};
-use std::collections::BTreeSet;
+use crate::mirror::{self, Compare, Match, Plan, Step};
+use crate::place::{Failure, Observer, Sink, Source};
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(any(feature = "ssh", feature = "cloud"))]
 mod remote;
 #[cfg(any(feature = "ssh", feature = "cloud"))]
@@ -17,7 +17,7 @@ mod pair;
 use crate::store::{self, Folder, Trash};
 use crate::swarm::{self, Found, Node, Ticket};
 use crate::{engine, engine::Copied};
-pub use pair::{ConflictBatch, Pair};
+pub use pair::{ConflictBatch, Pair, PairState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -33,6 +33,8 @@ pub struct Options {
     /// Go on though more than half of what the destination has would be
     /// removed.
     pub force: bool,
+    /// How to compare files that exist on both sides.
+    pub compare: Compare,
     /// Limits for the copying.
     pub limits: engine::Options,
 }
@@ -99,6 +101,9 @@ pub struct Synced {
     pub copied: Option<Copied>,
     /// Where what was taken away or replaced was put, if anything was.
     pub trash: Option<PathBuf>,
+    /// Provider-returned validators (for example cloud `ETags`) for files
+    /// written in this run, keyed by relative path.
+    pub validators: BTreeMap<String, Vec<u8>>,
 }
 
 /// Why a sync was not carried out.
@@ -220,6 +225,21 @@ impl<'a> Input<'a> {
     ///
     /// Returns an error if either place cannot be examined.
     pub async fn look(&self, destination: &Path, remove: bool) -> Result<Looked, Error> {
+        self.look_with(destination, remove, Compare::default())
+            .await
+    }
+
+    /// Plans a sync into the exact destination under explicit comparison rules.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if either place cannot be examined.
+    pub async fn look_with(
+        &self,
+        destination: &Path,
+        remove: bool,
+        compare: Compare,
+    ) -> Result<Looked, Error> {
         let destination = std::path::absolute(destination).map_err(|source| Error::Change {
             path: destination.to_owned(),
             source,
@@ -239,15 +259,15 @@ impl<'a> Input<'a> {
             .to_owned();
         // A trailing slash makes symlink_metadata follow a directory link on Unix.
         let destination = destination.with_file_name(&name);
-        let wanted = match &self.source {
+        let (wanted, source_plan) = match &self.source {
             SourceOfSync::Places(sources) => {
                 let plan = engine::plan(sources, Some(name), DEFAULT_CHUNK_SIZE)
                     .await
                     .map_err(engine::Error::from)?;
-                store::as_kept(&plan.tree)?
+                (store::as_kept(&plan.tree)?, Some(plan))
             }
             SourceOfSync::Ticket { found, .. } => {
-                store::as_kept_under(found.artifact.tree(), &name)?
+                (store::as_kept_under(found.artifact.tree(), &name)?, None)
             }
         };
         let (was, excluded) = there(destination.clone(), self.protected.clone()).await?;
@@ -265,7 +285,24 @@ impl<'a> Input<'a> {
                 mirror::TRASH
             )));
         }
-        let mut plan = mirror::plan(&wanted, was.as_ref(), remove);
+        let mut plan = mirror::plan_with(&wanted, was.as_ref(), remove, compare);
+        if compare.method == Match::Checksum
+            && let Some(was_tree) = was.as_ref()
+        {
+            let candidates = plan.checksum_candidates(&wanted, Some(was_tree));
+            if !candidates.is_empty() {
+                let dest_folder = Folder::whole(Arc::new(was_tree.clone()), destination.clone());
+                let matched = self
+                    .verify_local_checksums(
+                        source_plan.as_ref(),
+                        &dest_folder,
+                        was_tree,
+                        &candidates,
+                    )
+                    .await?;
+                plan.apply_checksums(&wanted, was_tree, &matched, true);
+            }
+        }
         self.select(&mut plan, &wanted, was.as_ref(), &excluded)
             .await?;
         Ok(Looked {
@@ -276,6 +313,53 @@ impl<'a> Input<'a> {
             destination,
             implicit_directories: false,
         })
+    }
+
+    async fn verify_local_checksums(
+        &self,
+        source_plan: Option<&engine::Plan>,
+        dest: &Folder,
+        was: &Tree,
+        candidates: &[(usize, usize, usize)],
+    ) -> Result<Vec<(usize, bool)>, Error> {
+        let mut matched = Vec::with_capacity(candidates.len());
+        match &self.source {
+            SourceOfSync::Places(sources) => {
+                let source = sources
+                    .first()
+                    .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing source".into())))?;
+                let plan = source_plan
+                    .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing plan".into())))?;
+                for &(step_idx, src_idx, dst_idx) in candidates {
+                    let (ours, theirs) = tokio::try_join!(
+                        engine::inspect::digest(source.as_ref(), &plan.tree, plan.known(), src_idx),
+                        engine::inspect::stream(dest, was, dst_idx, |_| Ok(()))
+                    )
+                    .map_err(engine::Error::from)?;
+                    matched.push((step_idx, ours == theirs));
+                }
+            }
+            SourceOfSync::Ticket { found, .. } => {
+                for &(step_idx, src_idx, dst_idx) in candidates {
+                    let mut same = true;
+                    for chunk_idx in found.artifact.file_chunks(src_idx) {
+                        let Some(at) = found.artifact.locate(chunk_idx) else {
+                            same = false;
+                            break;
+                        };
+                        let bytes = Source::read(dest, dst_idx, at.offset, at.len)
+                            .await
+                            .map_err(engine::Error::from)?;
+                        if Some(Hash::of(&bytes)) != found.artifact.chunk_hash(chunk_idx) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    matched.push((step_idx, same));
+                }
+            }
+        }
+        Ok(matched)
     }
 
     /// Carries out the same plan as a dry run. `copying` receives the selected
@@ -291,7 +375,9 @@ impl<'a> Input<'a> {
         observer: Observer,
         copying: impl FnOnce(&Arc<Tree>),
     ) -> Result<Synced, Error> {
-        let looked = self.look(destination, options.remove).await?;
+        let looked = self
+            .look_with(destination, options.remove, options.compare)
+            .await?;
         if let Some(why) = looked.stopped(options.force) {
             return Err(Error::Stopped(why));
         }
@@ -299,6 +385,7 @@ impl<'a> Input<'a> {
             looked,
             copied: None,
             trash: None,
+            validators: BTreeMap::new(),
         };
         if synced.looked.plan.is_done() {
             return Ok(synced);
@@ -329,7 +416,14 @@ impl<'a> Input<'a> {
                 Arc::new(Folder::replacing(tree.clone(), &parent))
             };
             let copied = self
-                .bring(picked, name, open, options.limits.clone(), observer)
+                .bring(
+                    picked,
+                    name,
+                    open,
+                    options.limits.clone(),
+                    observer,
+                    options.compare.method == Match::Checksum,
+                )
                 .await?;
             synced.copied = Some(copied);
         }
@@ -364,20 +458,29 @@ impl<'a> Input<'a> {
         open: impl FnOnce(&Arc<Tree>) -> Arc<P>,
         limits: engine::Options,
         observer: Observer,
+        force_replace: bool,
     ) -> Result<Copied, Error> {
         let copied = match self.source {
             SourceOfSync::Places(sources) => {
-                let parts = sources
+                let parts: Vec<_> = sources
                     .iter()
-                    .map(|source| engine::part(source.clone(), picked.clone()));
-                engine::copy_selected(
-                    parts.collect(),
+                    .map(|source| engine::part(source.clone(), picked.clone()))
+                    .collect();
+                let mode = if let Some(selected) = self.selected {
+                    engine::CopyMode::Selected(&selected.updates.files)
+                } else if force_replace {
+                    engine::CopyMode::Replacing
+                } else {
+                    engine::CopyMode::Compare(Compare::default())
+                };
+                engine::copy_with(
+                    parts,
                     Some(name),
                     DEFAULT_CHUNK_SIZE,
                     open,
                     limits,
                     observer,
-                    self.selected.map(|selected| &selected.updates.files),
+                    mode,
                 )
                 .await?
             }

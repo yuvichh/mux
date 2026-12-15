@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Add `--checksum` (`-c`), `--size-only`, `--update` (`-u`) and
+  `--ignore-existing` to `mux cp` and `mux sync`, plus `mux check --size-only`.
+  Reuse Google Drive's `sha256Checksum` without downloading bytes, and cache
+  cloud provider ETags across `mux sync --two-way` runs so unchanged cloud
+  objects are not re-downloaded.
 - Propagate deletions in `mux sync --two-way --delete` with trash and
   mass-deletion protection, and resolve two-way conflicts with
   `--conflict` (`stop`, `newer`, `older`, `larger`, `smaller`, `left`,

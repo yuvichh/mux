@@ -2,8 +2,8 @@ use super::io;
 use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Tree};
 use model::assembly::Assembly;
 use model::place::{
-    Arrived, Begun, Capabilities, Description, Expected, Failure, Naming, Pending, Reader, Sink,
-    Source,
+    Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
+    Precision, Reader, Sink, Source,
 };
 use model::search::{ChunkHints, Searched, Wanted};
 use rayon::prelude::*;
@@ -914,6 +914,45 @@ impl Sink for Folder {
 
     fn is_current(&self, file: usize) -> Placed<bool> {
         placed(self.looks_current(file))
+    }
+
+    fn existing(&self, file: usize) -> Placed<Option<Existing>> {
+        let path = self.final_path(file);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Failure::Fatal(e.to_string())),
+        };
+        if !meta.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(Existing {
+            size: meta.len(),
+            modified: io::modified_of(&meta),
+            digest: None,
+            precision: Precision::Seconds,
+        }))
+    }
+
+    fn read_existing(&self, file: usize, offset: u64, len: u32) -> Placed<Vec<u8>> {
+        let path = self.final_path(file);
+        let meta = match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(Failure::Absent(format!("nothing is at {}", path.display())));
+            }
+            Err(e) => return Err(Failure::Fatal(e.to_string())),
+        };
+        if !meta.is_file() {
+            return Err(Failure::Absent(format!(
+                "{} is not a regular file",
+                path.display()
+            )));
+        }
+        let found = placed(File::open(&path))?;
+        let mut buf = vec![0; len as usize];
+        placed(io::read_exact_at(&found, &mut buf, offset))?;
+        Ok(buf)
     }
 
     fn keep(&self, file: usize) -> Placed<()> {

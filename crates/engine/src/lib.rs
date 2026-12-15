@@ -26,7 +26,7 @@ mod store;
 pub mod sync;
 mod transfer;
 
-pub use copy::{Copied, Plan, copy, copy_selected, plan};
+pub use copy::{Copied, CopyMode, Plan, copy, copy_with, plan};
 pub use part::part;
 pub use source::supplier;
 pub use store::{Put, Store};

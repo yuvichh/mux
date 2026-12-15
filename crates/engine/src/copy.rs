@@ -8,10 +8,12 @@
 //! The same files may be held by several sources, and then each chunk
 //! comes from whichever of them is free to send it.
 
-use crate::{Error, Options, Store, supplier, transfer};
+use crate::{Error, Options, Store, inspect, supplier, transfer};
 use model::artifact::{Artifact, FileDigest, Tree};
+use model::mirror::{Compare, Match};
 use model::place::{
-    Description, Event, Failure, Foreknown, Observer, Sink, Source, SupplierId, Verification,
+    Description, Event, Failure, Foreknown, Observer, Precision, Sink, Source, SupplierId,
+    Verification,
 };
 use std::sync::Arc;
 
@@ -68,6 +70,11 @@ impl Plan {
         }
     }
 
+    /// What is known beforehand of each entry in the planned tree.
+    pub fn known(&self) -> &[Foreknown] {
+        &self.known
+    }
+
     /// Whether every file of the tree is already in `place`, as far as
     /// size and time can tell. A tree with no file in it is not: there is
     /// nothing to go by.
@@ -77,6 +84,22 @@ impl Plan {
     /// Returns a failure if the place cannot be looked at.
     pub async fn is_in<P: Sink + 'static>(&self, place: &Arc<P>) -> Result<bool, Failure> {
         Ok(all_of_them(&self.tree, &current(&self.tree, place).await?))
+    }
+
+    /// Whether every file of the tree would be skipped at `place` under
+    /// `compare`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if either place cannot be inspected.
+    pub async fn is_in_with<P: Sink + 'static>(
+        &self,
+        sources: &[Arc<dyn Source>],
+        place: &Arc<P>,
+        compare: Compare,
+    ) -> Result<bool, Failure> {
+        let there = current_with(sources, &self.tree, &self.known, place, compare).await?;
+        Ok(all_of_them(&self.tree, &there))
     }
 }
 
@@ -125,6 +148,17 @@ pub struct Copied {
     pub from: Vec<u64>,
 }
 
+/// How [`copy_with`] decides whether an existing destination file is skipped.
+#[derive(Debug, Clone, Copy)]
+pub enum CopyMode<'a> {
+    /// Inspect destination files according to [`Compare`] rules.
+    Compare(Compare),
+    /// Replace every file unconditionally (used after an explicit checksum plan).
+    Replacing,
+    /// Copy a pre-verified two-way selection with known SHA-256 digests.
+    Selected(&'a model::mirror::pair::Files),
+}
+
 /// Copies what `sources` hold into a place for it, which `open` makes from
 /// the tree they describe. Files are cut into chunks of `chunk_size` to be
 /// fetched. The tree is called what the first source calls it, or `name`
@@ -158,30 +192,38 @@ where
     P: Source + Sink + 'static,
     F: FnOnce(&Arc<Tree>) -> Arc<P>,
 {
-    copy_selected(sources, name, chunk_size, open, options, observer, None).await
+    copy_with(
+        sources,
+        name,
+        chunk_size,
+        open,
+        options,
+        observer,
+        CopyMode::Compare(Compare::default()),
+    )
+    .await
 }
 
-/// Copy a selection whose contents have already been compared. When
-/// supplied, the digests replace the size and time shortcut for all files.
+/// Copies what `sources` hold into a place under an explicit [`CopyMode`].
 ///
 /// # Errors
 ///
-/// As for [`copy`]. A file outside the selection stops the transfer.
-pub async fn copy_selected<P, F>(
+/// As for [`copy`]. A file outside a [`CopyMode::Selected`] set stops the transfer.
+pub async fn copy_with<P, F>(
     sources: Vec<Arc<dyn Source>>,
     name: Option<String>,
     chunk_size: u32,
     open: F,
     options: Options,
     observer: Observer,
-    selected: Option<&model::mirror::pair::Files>,
+    mode: CopyMode<'_>,
 ) -> Result<Copied, Error>
 where
     P: Source + Sink + 'static,
     F: FnOnce(&Arc<Tree>) -> Arc<P>,
 {
     let mut planned = plan(&sources, name, chunk_size).await?;
-    if let Some(files) = selected {
+    if let CopyMode::Selected(files) = mode {
         for (entry, known) in planned.tree.entries().iter().zip(&mut planned.known) {
             if entry.is_file() {
                 let digest = files.get(&entry.path).ok_or_else(|| {
@@ -199,13 +241,11 @@ where
     });
     let place = open(&tree);
 
-    // Each file that is there with the size and the time the source gives
-    // is left alone and not read, whatever the others are: a copy that was
-    // cut off fetches what is missing, as one that never ran fetches all.
-    let there = if selected.is_some() {
-        vec![false; tree.entries().len()]
-    } else {
-        current(&tree, &place).await?
+    let there = match mode {
+        CopyMode::Selected(_) | CopyMode::Replacing => vec![false; tree.entries().len()],
+        CopyMode::Compare(compare) => {
+            current_with(&sources, &tree, &planned.known, &place, compare).await?
+        }
     };
     if all_of_them(&tree, &there) {
         put_the_rest_right(&tree, &place).await?;
@@ -329,6 +369,102 @@ async fn current<P: Sink + 'static>(
             "looking at what is already there was cut short: {stopped}"
         )))
     })
+}
+
+/// For each entry of `tree`, whether it should be kept at `place` under
+/// explicit comparison rules.
+async fn current_with<P: Sink + 'static>(
+    sources: &[Arc<dyn Source>],
+    tree: &Arc<Tree>,
+    known: &[Foreknown],
+    place: &Arc<P>,
+    compare: Compare,
+) -> Result<Vec<bool>, Failure> {
+    if compare.is_default() {
+        return current(tree, place).await;
+    }
+    let (tree_c, place_c) = (tree.clone(), place.clone());
+    let (mut there, candidates) = tokio::task::spawn_blocking(move || {
+        let mut there = vec![false; tree_c.entries().len()];
+        let mut candidates = Vec::new();
+        for (file, entry) in tree_c.entries().iter().enumerate() {
+            if !entry.is_file() {
+                continue;
+            }
+            let Some(dest) = place_c.existing(file)? else {
+                continue;
+            };
+            if compare.ignore_existing {
+                there[file] = true;
+                continue;
+            }
+            if compare.update {
+                let precision = match dest.precision {
+                    Precision::Seconds => None,
+                    Precision::Milliseconds => Some(true),
+                    Precision::Nanoseconds => Some(false),
+                };
+                let src_mod = tree_c.metadata(file).and_then(|m| m.modified);
+                if model::mirror::is_newer(dest.modified, src_mod, precision) {
+                    there[file] = true;
+                    continue;
+                }
+            }
+            match compare.method {
+                Match::SizeOnly => {
+                    there[file] = dest.size == entry.size();
+                }
+                Match::SizeAndTime => {
+                    there[file] = place_c.is_current(file)?;
+                }
+                Match::Checksum if dest.size == entry.size() => {
+                    if entry.size() == 0 {
+                        there[file] = true;
+                    } else {
+                        candidates.push((file, dest));
+                    }
+                }
+                Match::Checksum => {}
+            }
+        }
+        Ok::<_, Failure>((there, candidates))
+    })
+    .await
+    .unwrap_or_else(|stopped| {
+        Err(Failure::Fatal(format!(
+            "looking at what is already there was cut short: {stopped}"
+        )))
+    })?;
+    if !candidates.is_empty() {
+        let source = sources
+            .first()
+            .ok_or_else(|| Failure::Fatal("there is no source to copy from".into()))?;
+        for (file, dest) in candidates {
+            let ours = inspect::digest(source.as_ref(), tree, known, file).await?;
+            let theirs = match dest.digest {
+                Some(d @ FileDigest::Sha256(_)) => d,
+                _ => {
+                    inspect::digest_chunks(dest.size, |offset, len| {
+                        let place = place.clone();
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                place.read_existing(file, offset, len)
+                            })
+                            .await
+                            .unwrap_or_else(|stopped| {
+                                Err(Failure::Fatal(format!(
+                                    "reading destination for --checksum was cut short: {stopped}"
+                                )))
+                            })
+                        }
+                    })
+                    .await?
+                }
+            };
+            there[file] = ours == theirs;
+        }
+    }
+    Ok(there)
 }
 
 /// Finishes a tree whose every file is in `place` already: its folders

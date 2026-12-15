@@ -15,11 +15,41 @@ pub mod step;
 pub use step::{Kind, Pair, Step};
 
 use crate::artifact::path::precedes;
-use crate::artifact::{Entry, EntryKind, EntryMetadata, Tree};
+use crate::artifact::{Entry, EntryKind, EntryMetadata, Timestamp, Tree};
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+/// How file content equality is decided between a source and a destination.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Match {
+    /// Same size and modification time (default, as in rsync and rclone).
+    #[default]
+    SizeAndTime,
+    /// Same byte length only, ignoring modification times.
+    SizeOnly,
+    /// Same SHA-256 content digest.
+    Checksum,
+}
+
+/// Comparison rules for planning a copy or one-way sync.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Compare {
+    /// How to test whether an existing destination file already matches.
+    pub method: Match,
+    /// Skip files where the destination is strictly newer than the source.
+    pub update: bool,
+    /// Skip files that already exist at the destination.
+    pub ignore_existing: bool,
+}
+
+impl Compare {
+    /// Whether this uses the default size-and-time comparison with no guards.
+    pub fn is_default(self) -> bool {
+        self == Self::default()
+    }
+}
 
 /// The name of the folder, inside a destination, where a sync puts what it
 /// takes away. A sync does not read it, compare it or remove it.
@@ -119,6 +149,57 @@ impl Plan {
     pub fn is_done(&self) -> bool {
         self.steps.iter().all(|planned| planned.step == Step::Keep)
     }
+
+    /// Pairs `(step_index, source_entry, dest_entry)` of matching-size
+    /// non-empty regular files whose digests must be compared under
+    /// [`Match::Checksum`].
+    pub fn checksum_candidates(
+        &self,
+        source: &Tree,
+        destination: Option<&Tree>,
+    ) -> Vec<(usize, usize, usize)> {
+        let Some(destination) = destination else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (idx, planned) in self.steps.iter().enumerate() {
+            if planned.step != Step::Replace {
+                continue;
+            }
+            let (Some(a), Some(b)) = (planned.source, planned.destination) else {
+                continue;
+            };
+            let (src, dst) = (&source.entries()[a], &destination.entries()[b]);
+            if src.is_file() && dst.is_file() && src.size() == dst.size() && src.size() > 0 {
+                out.push((idx, a, b));
+            }
+        }
+        out
+    }
+
+    /// Update candidate steps after comparing their SHA-256 digests.
+    pub fn apply_checksums(
+        &mut self,
+        source: &Tree,
+        destination: &Tree,
+        matched: &[(usize, bool)],
+        local_manner: bool,
+    ) {
+        let (of_ours, of_theirs) = (source.recorded(), destination.recorded());
+        for &(step_index, same) in matched {
+            if !same {
+                continue;
+            }
+            let Some(planned) = self.steps.get_mut(step_index) else {
+                continue;
+            };
+            let (Some(a), Some(b)) = (planned.source, planned.destination) else {
+                continue;
+            };
+            let manner_ok = !local_manner || of_ours[a].mode == of_theirs[b].mode;
+            planned.step = if manner_ok { Step::Keep } else { Step::Touch };
+        }
+    }
 }
 
 // Also run this check on both two-way snapshots before the first write.
@@ -160,20 +241,47 @@ fn protected_parents(
 /// With `remove` unset, nothing that the destination has and the source has
 /// not is taken away.
 pub fn plan(source: &Tree, destination: Option<&Tree>, remove: bool) -> Plan {
-    plan_for(source, destination, remove, Target::Local)
+    plan_with(source, destination, remove, Compare::default())
+}
+
+/// Plans a local sync under explicit [`Compare`] rules.
+pub fn plan_with(src: &Tree, dst: Option<&Tree>, remove: bool, compare: Compare) -> Plan {
+    plan_for(src, dst, remove, Target::Local, compare)
 }
 
 /// Compares only the information a cloud destination can keep. A bucket
 /// has implicit directories and keeps full modification times. Drive has
 /// real directories and keeps milliseconds. Neither keeps permissions.
 pub fn for_store(source: &Tree, destination: Option<&Tree>, remove: bool, drive: bool) -> Plan {
-    plan_for(source, destination, remove, Target::Store { drive })
+    for_store_with(source, destination, remove, drive, Compare::default())
+}
+
+/// Plans a cloud sync under explicit [`Compare`] rules.
+pub fn for_store_with(
+    source: &Tree,
+    destination: Option<&Tree>,
+    remove: bool,
+    drive: bool,
+    compare: Compare,
+) -> Plan {
+    plan_for(
+        source,
+        destination,
+        remove,
+        Target::Store { drive },
+        compare,
+    )
 }
 
 /// SFTP exposes modification times to the second. Only regular file
 /// content and directory membership participate in the comparison.
 pub fn for_ssh(source: &Tree, destination: Option<&Tree>, remove: bool) -> Plan {
-    plan_for(source, destination, remove, Target::Ssh)
+    for_ssh_with(source, destination, remove, Compare::default())
+}
+
+/// Plans an SSH sync under explicit [`Compare`] rules.
+pub fn for_ssh_with(src: &Tree, dst: Option<&Tree>, remove: bool, compare: Compare) -> Plan {
+    plan_for(src, dst, remove, Target::Ssh, compare)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,7 +291,40 @@ enum Target {
     Ssh,
 }
 
-fn plan_for(source: &Tree, destination: Option<&Tree>, remove: bool, target: Target) -> Plan {
+impl Target {
+    fn precision(self) -> Option<bool> {
+        match self {
+            Self::Store { drive } => Some(drive),
+            Self::Local | Self::Ssh => None,
+        }
+    }
+}
+
+/// Whether `destination` has a strictly newer modification time than `source`,
+/// compared at the precision kept by the target (`None` = seconds,
+/// `Some(true)` = milliseconds for Drive, `Some(false)` = nanoseconds for buckets).
+pub fn is_newer(
+    destination: Option<Timestamp>,
+    source: Option<Timestamp>,
+    drive: Option<bool>,
+) -> bool {
+    let (Some(dst), Some(src)) = (destination, source) else {
+        return false;
+    };
+    match drive {
+        None => dst.seconds > src.seconds,
+        Some(true) => (dst.seconds, dst.nanos / 1_000_000) > (src.seconds, src.nanos / 1_000_000),
+        Some(false) => (dst.seconds, dst.nanos) > (src.seconds, src.nanos),
+    }
+}
+
+fn plan_for(
+    source: &Tree,
+    destination: Option<&Tree>,
+    remove: bool,
+    target: Target,
+    compare: Compare,
+) -> Plan {
     let (ours, of_ours) = (source.entries(), source.recorded());
     let theirs = destination.map_or(&[][..], Tree::entries);
     let of_theirs = destination.map_or(&[][..], Tree::recorded);
@@ -203,25 +344,59 @@ fn plan_for(source: &Tree, destination: Option<&Tree>, remove: bool, target: Tar
             (Some(_), None) => (Some(at), None),
             (None, _) => (None, Some(there)),
         };
-        let found = match pair {
-            (Some(a), Some(b)) => Pair::Both {
-                source: kind_of(&ours[a]),
-                destination: kind_of(&theirs[b]),
-                same_content: match target {
-                    Target::Store { drive } if ours[a].is_file() => {
-                        ours[a].size() == theirs[b].size()
-                            && (ours[a].size() == 0
-                                || same_time(of_ours[a].modified, of_theirs[b].modified, drive))
+        let mut step = match pair {
+            (Some(a), Some(b))
+                if ours[a].is_file()
+                    && theirs[b].is_file()
+                    && (compare.ignore_existing
+                        || (compare.update
+                            && is_newer(
+                                of_theirs[b].modified,
+                                of_ours[a].modified,
+                                target.precision(),
+                            ))) =>
+            {
+                Step::Keep
+            }
+            (Some(a), Some(b)) => {
+                let both_files = ours[a].is_file() && theirs[b].is_file();
+                let same_content = if both_files {
+                    match compare.method {
+                        Match::SizeOnly => ours[a].size() == theirs[b].size(),
+                        // Matching-size non-empty files are verified by digest in apply_checksums.
+                        Match::Checksum => ours[a].size() == 0 && theirs[b].size() == 0,
+                        Match::SizeAndTime => match target {
+                            Target::Store { drive } => {
+                                ours[a].size() == theirs[b].size()
+                                    && (ours[a].size() == 0
+                                        || same_time(
+                                            of_ours[a].modified,
+                                            of_theirs[b].modified,
+                                            drive,
+                                        ))
+                            }
+                            _ => same_content((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b])),
+                        },
                     }
-                    _ => same_content((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b])),
-                },
-                same_manner: target != Target::Local
-                    || same_manner((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b])),
-            },
-            (Some(_), None) => Pair::OnlySource,
-            (None, _) => Pair::OnlyDestination,
+                } else {
+                    same_content((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b]))
+                };
+                let same_manner = target != Target::Local
+                    || (both_files && compare.method == Match::SizeOnly)
+                    || same_manner((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b]));
+                step::decide(
+                    Pair::Both {
+                        source: kind_of(&ours[a]),
+                        destination: kind_of(&theirs[b]),
+                        same_content,
+                        same_manner,
+                    },
+                    remove,
+                )
+            }
+            (Some(_), None) => step::decide(Pair::OnlySource, remove),
+            (None, _) => step::decide(Pair::OnlyDestination, remove),
         };
-        let mut step = step::decide(found, remove);
         if matches!(target, Target::Store { drive: false })
             && matches!(step, Step::Add | Step::Remove)
             && (pair.0.is_some_and(|i| ours[i].kind == EntryKind::Directory)

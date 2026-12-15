@@ -12,6 +12,7 @@ pub struct Inventory {
     machine: Machine,
     root: String,
     tree: Option<Tree>,
+    remote: Option<Remote>,
 }
 
 impl Machine {
@@ -55,8 +56,8 @@ impl Machine {
                 "Give a named SSH destination without parent traversal.".into(),
             ));
         }
-        let tree = match self.lstat(root).await? {
-            None => None,
+        let (tree, remote) = match self.lstat(root).await? {
+            None => (None, None),
             Some(attrs) if matches!(attrs.kind(), Kind::Directory | Kind::File) => {
                 let remote =
                     Remote::over_filtered(self.session.clone(), &self.host, root, selection)
@@ -67,11 +68,11 @@ impl Machine {
                     ));
                 }
                 let description = remote.describe().await?;
-                Some(
+                let tree =
                     Tree::new(name, DEFAULT_CHUNK_SIZE, description.entries).map_err(|_| {
                         Failure::Fatal("Check the names in the SSH destination and retry.".into())
-                    })?,
-                )
+                    })?;
+                (Some(tree), Some(remote))
             }
             Some(_) => {
                 return Err(Failure::Fatal(
@@ -84,6 +85,7 @@ impl Machine {
             machine: self.clone(),
             root: root.to_owned(),
             tree,
+            remote,
         })
     }
 }
@@ -92,6 +94,11 @@ impl Inventory {
     /// The exact file or directory, if present.
     pub fn tree(&self) -> Option<&Tree> {
         self.tree.as_ref()
+    }
+
+    /// Readable source over the same snapshot, for checksum verification.
+    pub fn source(&self) -> Option<&dyn Source> {
+        self.remote.as_ref().map(|r| r as &dyn Source)
     }
 
     /// Recheck the entry against the listing before linking or removing it.

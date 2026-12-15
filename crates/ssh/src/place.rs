@@ -18,8 +18,8 @@ use crate::wire::{self, Attrs, Kind, Reply, Request, status};
 use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Tree};
 use model::assembly::Assembly;
 use model::place::{
-    Arrived, Begun, Capabilities, Description, Expected, Failure, Naming, Pending, Reader, Sink,
-    Source,
+    Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
+    Precision, Reader, Sink, Source,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -413,6 +413,10 @@ impl RemoteFolder {
             }
             return self.read_from(&*self.part(file)?, offset, len, &path);
         }
+        self.read_final_at(file, offset, len)
+    }
+
+    fn read_final_at(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
         let path = self.final_path(file);
         let place = self.named(&path);
         let handle = match self.ask(&Request::Open(path.as_bytes()))? {
@@ -1039,6 +1043,32 @@ impl Sink for RemoteFolder {
 
     fn is_current(&self, file: usize) -> Result<bool, Failure> {
         self.looks_current(file)
+    }
+
+    fn existing(&self, file: usize) -> Result<Option<Existing>, Failure> {
+        let seen = self.seen()?;
+        let Some(there) = seen.get(file).and_then(|s| s.there) else {
+            return Ok(None);
+        };
+        if there.kind() != Kind::File {
+            return Ok(None);
+        }
+        let Some(size) = there.size else {
+            return Ok(None);
+        };
+        Ok(Some(Existing {
+            size,
+            modified: there.modified.map(|secs| model::artifact::Timestamp {
+                seconds: i64::from(secs),
+                nanos: 0,
+            }),
+            digest: None,
+            precision: Precision::Seconds,
+        }))
+    }
+
+    fn read_existing(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
+        self.read_final_at(file, offset, len)
     }
 
     fn keep(&self, file: usize) -> Result<(), Failure> {

@@ -13,8 +13,8 @@ use model::artifact::{
     Artifact, Bitfield, Entry, EntryKind, EntryMetadata, Hash, MIN_CHUNK_SIZE, Manifest, Tree,
 };
 use model::place::{
-    Arrived, Begun, Capabilities, Description, Expected, Failure, Naming, Pending, Reader, Sink,
-    Source,
+    Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
+    Precision, Reader, Sink, Source,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -379,6 +379,25 @@ impl Sink for Memory {
         self.slot(file, |slot| {
             let committed = slot.committed.as_ref().map(|bytes| bytes.len() as u64);
             Ok(timed && committed.is_some() && committed == size)
+        })
+    }
+
+    fn existing(&self, file: usize) -> Result<Option<Existing>, Failure> {
+        let modified = self.tree.metadata(file).and_then(|m| m.modified);
+        self.slot(file, |slot| {
+            Ok(slot.committed.as_ref().map(|bytes| Existing {
+                size: bytes.len() as u64,
+                modified,
+                digest: None,
+                precision: Precision::Seconds,
+            }))
+        })
+    }
+
+    fn read_existing(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
+        self.slot(file, |slot| {
+            range_of(slot.committed.as_ref(), offset, len)
+                .ok_or_else(|| Failure::Absent(format!("file {file} is not committed that far")))
         })
     }
 

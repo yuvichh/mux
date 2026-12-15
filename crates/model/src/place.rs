@@ -12,7 +12,7 @@
 //! A place is opened for one tree: the entries of one artifact. A file is
 //! named by its position among those entries.
 
-use crate::artifact::{Bitfield, Entry, EntryMetadata, FileDigest, Hash, Tree};
+use crate::artifact::{Bitfield, Entry, EntryMetadata, FileDigest, Hash, Timestamp, Tree};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -205,6 +205,30 @@ pub enum Naming {
     HeldBack,
 }
 
+/// Resolution at which a destination keeps modification times.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Precision {
+    /// Whole seconds (local sync and SFTP).
+    Seconds,
+    /// Milliseconds (Google Drive).
+    Milliseconds,
+    /// Nanoseconds (object-store user metadata).
+    Nanoseconds,
+}
+
+/// What already sits at a destination file path before a copy writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Existing {
+    /// Byte length of the existing regular file.
+    pub size: u64,
+    /// When the existing file was last modified, if known.
+    pub modified: Option<Timestamp>,
+    /// Whole-file digest if the destination already knows it without reading bytes.
+    pub digest: Option<FileDigest>,
+    /// Precision of modification times kept by this destination.
+    pub precision: Precision,
+}
+
 /// A place data can be written to.
 ///
 /// A file being written is kept apart from the file under its final name
@@ -341,6 +365,32 @@ pub trait Sink: fmt::Debug + Send + Sync {
     ///
     /// Returns a failure if the place cannot be looked at.
     fn is_current(&self, file: usize) -> Result<bool, Failure>;
+
+    /// Metadata of an existing regular file at `file`, if one is already
+    /// committed there. Used for comparison modes such as `--size-only`,
+    /// `--update`, `--ignore-existing` and `--checksum`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the place cannot be inspected.
+    fn existing(&self, file: usize) -> Result<Option<Existing>, Failure> {
+        let _ = file;
+        Ok(None)
+    }
+
+    /// Read `len` bytes starting at `offset` from an already-committed file at
+    /// `file` (as reported by [`Sink::existing`]). Used by the engine when
+    /// comparing by checksum so backends never implement hashing of their own.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the existing file cannot be read.
+    fn read_existing(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
+        let _ = (file, offset, len);
+        Err(Failure::Fatal(
+            "this destination cannot be read back for --checksum".into(),
+        ))
+    }
 
     /// Takes what is committed for `file` as the file, as it is and without
     /// reading it. It is asked only of a file that [`Sink::is_current`] has
