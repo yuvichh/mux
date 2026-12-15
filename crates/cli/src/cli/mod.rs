@@ -179,6 +179,14 @@ enum Command {
     Hash { place: String },
     /// Compare two files or trees by content
     Check { left: String, right: String },
+    /// Mount a folder read-only on Linux or macOS until interrupted
+    Mount {
+        place: String,
+        folder: PathBuf,
+        /// Allow other local users to read the mount, required by macFUSE on macOS before 27
+        #[arg(long)]
+        allow_other: bool,
+    },
     /// Say what is at a place, without copying it
     Probe(probe::Args),
     /// Offer files or folders under a ticket: `send --ticket` under its
@@ -234,6 +242,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Cat { place } => files::cat(&place, cli.json).await,
         Command::Hash { place } => files::hash(&place, cli.json).await,
         Command::Check { left, right } => files::check(&left, &right, cli.json).await,
+        Command::Mount {
+            place,
+            folder,
+            allow_other,
+        } => files::mount(&place, &folder, allow_other, cli.json).await,
         Command::Cp(args) => cp::run(args, cli.json, cli.key.as_deref()).await,
         Command::Probe(args) => probe::run(&args, cli.json, cli.key.as_deref()).await,
         Command::Sync(args) => sync::run(&args, cli.json, cli.key.as_deref()).await,

@@ -6,6 +6,12 @@
 // The bucket: shared with the tests of the cloud crate.
 #[path = "../../cloud/src/tests/bucket.rs"]
 mod bucket;
+#[cfg(target_os = "linux")]
+#[allow(
+    dead_code,
+    reason = "only the guard for a child process is needed here"
+)]
+mod kills;
 
 use bucket::Bucket;
 use std::path::{Path, PathBuf};
@@ -38,10 +44,8 @@ impl Trial {
         self.tmp.path().join(name)
     }
 
-    /// Runs `mux` with `args` in the trial's folder, away from the thread
-    /// that serves. It is told where the bucket is and `more`, and nothing
-    /// of the keys of whoever runs the tests.
-    async fn mux(&self, args: &[&str], more: &[(&str, &str)]) -> Output {
+    /// Point mux at the trial's bucket and keep the user's keys out of it.
+    fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(BIN);
         command
             .args(args)
@@ -68,6 +72,12 @@ impl Trial {
         ] {
             command.env_remove(name);
         }
+        command
+    }
+
+    /// Run the command away from the thread that serves the bucket.
+    async fn mux(&self, args: &[&str], more: &[(&str, &str)]) -> Output {
+        let mut command = self.command(args);
         command.envs(more.iter().copied());
         tokio::task::spawn_blocking(move || command.output().unwrap())
             .await
@@ -594,6 +604,18 @@ async fn inspect_and_compare_objects_without_copying_to_a_folder() {
     );
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mount_never_hides_existing_files() {
+    let trial = Trial::new().await;
+    let local = trial.with_a_site_here();
+    let failed = trial.mux(&["mount", "s3://box/site", "site"], &[]).await;
+    assert!(!failed.status.success());
+    assert!(said(&failed).contains("empty directory"));
+    assert_eq!(read(&local.join("index.html")), b"<h1>mux</h1>\n");
+    assert_eq!(trial.reads_of(""), 0);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_way_sync_detects_changes_in_both_directions_and_stops_on_conflict() {
     let trial = Trial::new().await;
@@ -706,4 +728,109 @@ async fn implicit_directories_cannot_hide_a_mass_deletion() {
         trial.bucket.object("deep/nested/folder/only").unwrap(),
         b"important"
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn mount_rejects_a_bad_target_before_contacting_the_source() {
+    let trial = Trial::new().await;
+    std::fs::create_dir(trial.path("empty")).unwrap();
+    std::os::unix::fs::symlink(trial.path("empty"), trial.path("alias")).unwrap();
+    std::fs::write(trial.path("file"), b"preserve").unwrap();
+    for path in ["absent", "file", "alias", "alias/"] {
+        let failed = trial
+            .mux(&["mount", "s3://box/site", path, "--json"], &[])
+            .await;
+        assert!(!failed.status.success(), "{path}");
+        let error: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+        assert_eq!(error["event"], "error");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("empty directory"),
+            "{path} {error}"
+        );
+        assert!(trial.bucket.asked().is_empty(), "{path}");
+    }
+    assert_eq!(read(&trial.path("file")), b"preserve");
+    assert!(
+        std::fs::read_dir(trial.path("empty"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+/// Run with `cargo test -p cli --test cloud live_mount -- --ignored`
+/// on a Linux host whose user can mount FUSE volumes.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs /dev/fuse and permission to mount"]
+async fn live_mount_reads_a_bucket_on_demand_and_unmounts() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::fs::FileExt;
+    use std::time::{Duration, Instant};
+    let trial = Trial::new().await;
+    let target = trial.path("view");
+    std::fs::create_dir(&target).unwrap();
+    let mut child = kills::KillOnDrop(
+        trial
+            .command(&["mount", "s3://box/site", "view", "--json"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stdout = child.0.stdout.take().unwrap();
+    let ready = tokio::task::spawn_blocking(move || {
+        let mut line = String::new();
+        BufReader::new(stdout).read_line(&mut line).unwrap();
+        line
+    });
+    let line = tokio::time::timeout(Duration::from_secs(20), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    let event: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(event["event"], "mounted");
+    assert_eq!(event["read_only"], true);
+    assert_eq!(event["allow_other"], false);
+    let path = target.join("css/main.css");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 1_100_000);
+    assert_eq!(trial.reads_of(""), 0);
+    let read = path.clone();
+    let bytes = tokio::task::spawn_blocking(move || {
+        let mut buf = [0; 256];
+        std::fs::File::open(read)
+            .unwrap()
+            .read_exact_at(&mut buf, 1_048_500)
+            .unwrap();
+        buf
+    })
+    .await
+    .unwrap();
+    assert_eq!(bytes, styles()[1_048_500..1_048_756]);
+    assert!(trial.reads_of("css/main.css") > 0);
+    assert_eq!(trial.reads_of("index.html"), 0);
+    assert!(std::fs::write(&path, b"denied").is_err());
+    assert!(std::fs::remove_file(&path).is_err());
+    assert_eq!(trial.sent_since(0), 0);
+    assert!(
+        Command::new("kill")
+            .arg("-TERM")
+            .arg(child.0.id().to_string())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        if let Some(status) = child.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "mux did not unmount");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(status.success(), "{status}");
+    assert!(std::fs::read_dir(target).unwrap().next().is_none());
 }

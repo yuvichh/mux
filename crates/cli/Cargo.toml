@@ -37,7 +37,7 @@ cloud = ["dep:cloud"]
 [dependencies]
 model.workspace = true
 engine.workspace = true
-fs.workspace = true
+fs = { workspace = true, features = ["mount"] }
 peer.workspace = true
 web = { workspace = true, optional = true }
 ssh = { workspace = true, optional = true }

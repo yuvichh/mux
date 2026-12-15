@@ -13,6 +13,8 @@ mod error;
 mod folder;
 mod index;
 mod io;
+#[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+pub mod mount;
 mod trash;
 
 pub use error::{Error, Result};

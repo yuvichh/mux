@@ -1,7 +1,7 @@
 # Commands
 
 This describes the commands of release 0.5.
-Drive uploads, remote sync, two-way sync and file inspection
+Drive uploads, remote sync, two-way sync, file inspection and mounts
 are available in the source tree after 0.5.0. Release 0.4 talks to this
 version, and knows nothing of cloud storage. Release 0.3 had `cp`, `sync`
 and `probe`, with tickets that carried no secret, and it does not talk to
@@ -550,13 +550,15 @@ each other too. There is a `holder` line for each machine the ticket names:
 that did not answer. If the ticket names web addresses, each has an
 `origin` line that says whether a copy would read from it, and if not, why.
 
-## Inspect files
+## Inspect files and mount folders
 
 ```sh
 mux ls gdrive://Projects
 mux cat s3://my-bucket/site/index.html > index.html
 mux hash ./photos
 mux check ./photos gdrive://Archive/Photos
+mkdir -p ./mnt
+mux mount gdrive://Projects ./mnt
 ```
 
 - `mux ls PLACE` lists kind, bytes and relative path recursively.
@@ -570,6 +572,18 @@ mux check ./photos gdrive://Archive/Photos
   file contents. It reads matching-size files on both sides and ignores
   timestamps, permissions and sync trash. Differences give exit code 1.
   A comparison stops if the listing is incomplete.
+- `mux mount PLACE FOLDER` shows a folder read-only through an existing
+  empty directory outside the source. Mux lists the tree once and reads
+  file ranges on demand. Press Ctrl-C to unmount. Mount again to refresh
+  the listing. Mux refuses link chains that leave the mount, loop or
+  exceed 40 links. Use `--allow-other` only to share with other local users.
+  - On Linux, check access to `/dev/fuse` and install `fusermount3` for
+    unprivileged mounts.
+  - On macOS 27 or later, install macFUSE 5.5 or later and enable its
+    FSKit extension in System Settings. Mount inside a private directory
+    to keep other users out. FSKit can answer from cache without checking
+    who asked. Older macOS versions lack caller IDs and are unsupported.
+    The driver refuses mounts there unless you specify `--allow-other`.
 
 These commands read local, SSH and cloud places. A web address can stand
 for a file. Fetch a ticket first with `mux get`.
@@ -774,6 +788,7 @@ field away or changes what one means.
 | `data` | A piece of a file from `mux cat`. | `base64` |
 | `hash` | A digest from `mux hash`. | `path`, `digest` |
 | `comparison` | A path compared by `mux check`. | `path`, `equal` |
+| `mounted` | The filesystem is ready. | `place`, `path`, `read_only`, `allow_other` |
 | `error` | The command failed. It is the last line. | `code`, the exit code; `kind`, the same in a word; `message`; `hint`, or `null` |
 
 `checked` is `verified`, `consistent` or `already there`, as on standard

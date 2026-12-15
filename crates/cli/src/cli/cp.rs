@@ -399,6 +399,8 @@ pub(super) enum Listing {
     Available,
     Complete,
     Resuming,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    Mount,
 }
 
 impl Listing {
@@ -406,7 +408,7 @@ impl Listing {
         match self {
             Self::Available => false,
             Self::Complete => skipped > 0,
-            Self::Resuming => skipped > unfinished,
+            _ => skipped > unfinished,
         }
     }
 }
@@ -437,7 +439,7 @@ pub(super) async fn sync_sources(
     Ok(visible)
 }
 
-async fn read_sources(
+pub(super) async fn read_sources(
     location: &Location,
     to: Option<&str>,
     hash: Option<FileDigest>,
@@ -478,7 +480,7 @@ async fn on_another_machine(
     if found.skipped() > 0 {
         if mode.refuses(found.skipped(), found.unfinished()) {
             return misuse(
-                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
+                "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
             );
         }
         eprintln!(
@@ -507,7 +509,7 @@ async fn in_a_store(
     if found.left_out() > 0 {
         if mode.refuses(found.left_out(), 0) {
             return misuse(
-                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
+                "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
             );
         }
         eprintln!(
@@ -561,7 +563,7 @@ async fn in_a_folder(
     if scanned.skipped > 0 {
         if mode.refuses(scanned.skipped, scanned.unfinished) {
             return misuse(
-                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
+                "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
             );
         }
         eprintln!(
@@ -569,7 +571,12 @@ async fn in_a_folder(
             ui::plural(scanned.skipped, "thing")
         );
     }
-    let folder = Folder::whole(Arc::new(scanned.tree), scanned.root);
+    let tree = Arc::new(scanned.tree);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if mode == Listing::Mount {
+        return Ok(vec![Arc::new(Folder::for_mount(tree, scanned.root)?)]);
+    }
+    let folder = Folder::whole(tree, scanned.root);
     Ok(vec![Arc::new(folder)])
 }
 
