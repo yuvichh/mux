@@ -169,7 +169,8 @@ for byte.
 
 ## Manifest
 
-This is manifest format version 1.
+This is manifest format version 1. It remains the default when no hard
+links are recorded. Version 2 extends only the metadata.
 
 ```
 Manifest { content: Content, metadata: Metadata }
@@ -206,6 +207,21 @@ A receiver refuses a manifest whose first byte is a version it does not
 know, and says which version it was. It refuses bytes that are cut short and
 bytes with anything left over.
 
+### Hard links (version 2)
+
+Set byte 0 to `2`. After the version 1 metadata, append a nonempty
+postcard sequence of `(alias: u32, target: u32)` pairs. Both numbers are
+zero-based entry indices. For example, `02 02 01 04 01` makes entries 2
+and 4 additional names for entry 1. No device or inode numbers travel
+between machines.
+
+Aliases must be strictly increasing. Each target must be greater than zero,
+less than its alias, and not itself an alias. Both entries must be regular
+files with the same size, permission bits, modification time and sequence
+of chunk digests. The receiver rejects the entire manifest on any mismatch.
+Both files still have their own chunk indices in the content, so a node
+that holds the bytes in separate files can serve the same swarm.
+
 ### Identifiers
 
 Both are BLAKE3 in key-derivation mode. Each context names the format, so an
@@ -215,6 +231,7 @@ identifier of one kind or one format cannot be taken for another.
 | --- | --- | --- |
 | content id | the encoded content | `mux 2026 content v1` |
 | artifact id | the byte `1`, then the content id, then the encoded metadata | `mux 2026 manifest v1` |
+| artifact id (version 2) | the byte `2`, then the content id, then the encoded metadata including the hard-link table | `mux 2026 manifest v2` |
 
 A ticket carries the artifact id, so it pins the metadata as well as the
 content. Changing only a name, a permission or a time changes the artifact

@@ -1,6 +1,6 @@
 use super::Hash;
 use super::layout::{ChunkLocation, Layout};
-use super::path;
+use super::{hard_link, path, to_usize};
 use crate::error::{Error, Result};
 use alloc::collections::BTreeSet;
 use alloc::format;
@@ -21,10 +21,20 @@ pub const DEFAULT_CHUNK_SIZE: u32 = 1024 * 1024;
 /// artifacts of roughly two petabytes.
 pub const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 
-/// The manifest format this build writes and reads. It is the first byte of
-/// every encoded manifest, and part of how each id is derived, so a manifest
-/// in a format this build does not know is refused instead of misread.
+/// Default manifest format. Trees without hard links keep their original encoding.
 pub const FORMAT_VERSION: u8 = 1;
+/// Manifest format with a nonempty hard-link table appended to the metadata.
+pub const HARD_LINK_VERSION: u8 = 2;
+
+/// One additional name for an earlier file. Both indices refer to entries
+/// in this manifest, never paths supplied separately by a peer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HardLink {
+    /// Index of the additional name, strictly increasing through the table.
+    pub alias: u32,
+    /// Index of the first file in the group, never itself an alias.
+    pub target: u32,
+}
 
 /// What is added to a file's name while it is being written. No name in a
 /// manifest may end with it, in any letter case, so a part file can never be
@@ -194,6 +204,40 @@ impl Manifest {
         }
         Ok(layout)
     }
+
+    fn check_links(&self, layout: &Layout, links: &[HardLink]) -> Result<()> {
+        let entries = &self.content.entries;
+        let size = |entry: &Entry| entry.is_file().then(|| entry.size());
+        let chunks = |file| {
+            let (start, end) = layout.file_chunks(file);
+            &self.content.chunks[to_usize(start)..to_usize(end)]
+        };
+        let mut previous = 0;
+        for (i, link) in links.iter().enumerate() {
+            let (alias, target) = (link.alias as usize, link.target as usize);
+            if !hard_link::indices(previous, alias, target, entries.len()) {
+                return Err(invalid(format!("invalid hard-link indices at row {i}")));
+            }
+            // Only earlier rows have been checked. Never binary search an
+            // unvalidated suffix or compare digests for a repeated alias.
+            let indirect = links[..i]
+                .binary_search_by_key(&link.target, |row| row.alias)
+                .is_ok();
+            if !hard_link::compatible(
+                size(&entries[alias]),
+                size(&entries[target]),
+                indirect,
+                self.metadata.entries[alias] == self.metadata.entries[target],
+                chunks(alias) == chunks(target),
+            ) {
+                return Err(invalid(format!(
+                    "incompatible hard-link entries {alias} and {target}"
+                )));
+            }
+            previous = alias;
+        }
+        Ok(())
+    }
 }
 
 /// Checks everything about a tree that the rest of the program relies on,
@@ -314,6 +358,7 @@ pub struct Tree {
     chunk_size: u32,
     entries: Vec<Entry>,
     metadata: Vec<EntryMetadata>,
+    hard_links: Vec<HardLink>,
     layout: Layout,
 }
 
@@ -338,6 +383,7 @@ impl Tree {
             chunk_size,
             entries,
             metadata,
+            hard_links: Vec::new(),
             layout,
         })
     }
@@ -355,12 +401,20 @@ impl Tree {
             .iter()
             .cloned()
             .zip(self.metadata.iter().copied());
-        Artifact::new(Manifest::new(
-            self.name.clone(),
-            self.chunk_size,
-            entries.collect(),
-            chunks,
-        ))
+        Artifact::with_hard_links(
+            Manifest::new(
+                self.name.clone(),
+                self.chunk_size,
+                entries.collect(),
+                chunks,
+            ),
+            self.hard_links.clone(),
+        )
+    }
+
+    /// Additional names of regular files, in increasing alias order.
+    pub fn hard_links(&self) -> &[HardLink] {
+        &self.hard_links
     }
 
     /// The name the root is stored under.
@@ -446,6 +500,7 @@ impl Deref for Artifact {
 // Each id is derived under a context that names the format, so an id of one
 // kind or one format can never be taken for another.
 const ID_CONTEXT: &str = "mux 2026 manifest v1";
+const LINK_ID_CONTEXT: &str = "mux 2026 manifest v2";
 const CONTENT_CONTEXT: &str = "mux 2026 content v1";
 
 /// The bytes of an encoded manifest before the content: the format version,
@@ -459,22 +514,44 @@ impl Artifact {
     ///
     /// Returns [`Error::InvalidManifest`] if the manifest is invalid or too large to encode.
     pub fn new(manifest: Manifest) -> Result<Self> {
+        Self::with_hard_links(manifest, Vec::new())
+    }
+
+    /// Pin hard links in the metadata, retaining version 1 for an empty table.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::new`]. Also rejects unordered or duplicate aliases,
+    /// chains, and pairs that do not describe the same regular file.
+    pub fn with_hard_links(manifest: Manifest, links: Vec<HardLink>) -> Result<Self> {
         let layout = manifest.checked_layout()?;
+        manifest.check_links(&layout, &links)?;
+        let version = if links.is_empty() {
+            FORMAT_VERSION
+        } else {
+            HARD_LINK_VERSION
+        };
         let cannot_encode = |e| invalid(format!("cannot encode: {e}"));
         let content = postcard::to_allocvec(&manifest.content).map_err(cannot_encode)?;
 
         let mut encoded = Vec::with_capacity(HEADER_BYTES + content.len());
-        encoded.push(FORMAT_VERSION);
+        encoded.push(version);
         encoded.extend_from_slice(&(content.len() as u64).to_le_bytes());
         encoded.extend_from_slice(&content);
-        let encoded = postcard::to_extend(&manifest.metadata, encoded).map_err(cannot_encode)?;
+        let mut encoded =
+            postcard::to_extend(&manifest.metadata, encoded).map_err(cannot_encode)?;
+        if !links.is_empty() {
+            encoded = postcard::to_extend(&links, encoded).map_err(cannot_encode)?;
+        }
         if encoded.len() > MAX_MANIFEST_BYTES {
             return Err(invalid(
                 "artifact has too many chunks; use a larger chunk size",
             ));
         }
-        let (content_id, id) = ids(&content, &encoded[HEADER_BYTES + content.len()..]);
-        Ok(Self::assembled(id, content_id, manifest, layout, encoded))
+        let (content_id, id) = ids(version, &content, &encoded[HEADER_BYTES + content.len()..]);
+        Ok(Self::assembled(
+            id, content_id, manifest, layout, links, encoded,
+        ))
     }
 
     fn assembled(
@@ -482,6 +559,7 @@ impl Artifact {
         content_id: Hash,
         manifest: Manifest,
         layout: Layout,
+        hard_links: Vec<HardLink>,
         encoded: Vec<u8>,
     ) -> Self {
         let Content {
@@ -501,6 +579,7 @@ impl Artifact {
                 chunk_size,
                 entries,
                 metadata,
+                hard_links,
                 layout,
             }),
             chunks,
@@ -520,16 +599,16 @@ impl Artifact {
         if encoded.len() > MAX_MANIFEST_BYTES {
             return Err(invalid("manifest exceeds the size limit"));
         }
-        match encoded.first() {
-            Some(&FORMAT_VERSION) => {}
+        let version = match encoded.first() {
+            Some(&v @ (FORMAT_VERSION | HARD_LINK_VERSION)) => v,
             Some(&version) => {
                 return Err(invalid(format!(
-                    "format version {version} is not supported: this build reads version \
-                     {FORMAT_VERSION}"
+                    "format version {version} is not supported: this build reads versions \
+                     {FORMAT_VERSION} and {HARD_LINK_VERSION}"
                 )));
             }
             None => return Err(invalid("manifest is empty")),
-        }
+        };
         let (content, metadata) = encoded
             .get(1..HEADER_BYTES)
             .and_then(|length| length.try_into().ok())
@@ -539,17 +618,38 @@ impl Artifact {
 
         // Nothing is decoded until the bytes are known to be the ones asked
         // for.
-        let (content_id, id) = ids(content, metadata);
+        let (content_id, id) = ids(version, content, metadata);
         if id != expected {
             return Err(invalid("manifest does not match the artifact id"));
         }
         let cannot_decode = |e| invalid(format!("cannot decode: {e}"));
+        let (base, extension) = postcard::take_from_bytes(metadata).map_err(cannot_decode)?;
         let manifest = Manifest {
             content: whole(postcard::take_from_bytes(content).map_err(cannot_decode)?)?,
-            metadata: whole(postcard::take_from_bytes(metadata).map_err(cannot_decode)?)?,
+            metadata: base,
         };
         let layout = manifest.checked_layout()?;
-        Ok(Self::assembled(id, content_id, manifest, layout, encoded))
+        let links = if version == HARD_LINK_VERSION {
+            // A table needs a root and at least one non-alias file. Bound
+            // the sequence length before allocating from a peer's count.
+            let (count, rest) =
+                postcard::take_from_bytes::<usize>(extension).map_err(cannot_decode)?;
+            if count == 0
+                || count > manifest.content.entries.len().saturating_sub(2)
+                || count > rest.len() / 2
+            {
+                return Err(invalid("invalid hard-link table length"));
+            }
+            let links: Vec<HardLink> =
+                whole(postcard::take_from_bytes(extension).map_err(cannot_decode)?)?;
+            manifest.check_links(&layout, &links)?;
+            links
+        } else {
+            whole((Vec::new(), extension))?
+        };
+        Ok(Self::assembled(
+            id, content_id, manifest, layout, links, encoded,
+        ))
     }
 
     /// The artifact id: the hash of the content id and the metadata. A
@@ -559,7 +659,7 @@ impl Artifact {
     }
 
     /// The content id: the hash of the content alone. It names the swarm.
-    /// Two artifacts that differ only in names, permissions or times share
+    /// Two artifacts that differ only in names, permissions, times or hard links share
     /// it, and so share their chunks.
     pub fn content_id(&self) -> Hash {
         self.content_id
@@ -596,13 +696,18 @@ pub fn is_safe_component(component: &str) -> bool {
 /// The content id and the artifact id of a manifest, from its two encoded
 /// halves. The artifact id is taken over the content id, not over the content
 /// again, so the content is hashed once.
-fn ids(content: &[u8], metadata: &[u8]) -> (Hash, Hash) {
+fn ids(version: u8, content: &[u8], metadata: &[u8]) -> (Hash, Hash) {
     let content_id = Hash::derive(CONTENT_CONTEXT, content);
     let mut named = Vec::with_capacity(1 + content_id.as_bytes().len() + metadata.len());
-    named.push(FORMAT_VERSION);
+    named.push(version);
     named.extend_from_slice(content_id.as_bytes());
     named.extend_from_slice(metadata);
-    (content_id, Hash::derive(ID_CONTEXT, &named))
+    let domain = if version == HARD_LINK_VERSION {
+        LINK_ID_CONTEXT
+    } else {
+        ID_CONTEXT
+    };
+    (content_id, Hash::derive(domain, &named))
 }
 
 /// A decoded value, if decoding it used every byte.
@@ -970,12 +1075,12 @@ mod tests {
         let mut bytes = artifact.encoded().to_vec();
         assert_eq!(bytes[0], FORMAT_VERSION);
 
-        bytes[0] = 2;
+        bytes[0] = 3;
         let error = Artifact::decode(artifact.id(), bytes)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("format version 2 is not supported"),
+            error.contains("format version 3 is not supported"),
             "{error}"
         );
 
@@ -998,7 +1103,7 @@ mod tests {
         assert_eq!(bytes[9..9 + content.len()], content);
         assert_eq!(bytes[9 + content.len()..], metadata);
         assert_eq!(
-            ids(&content, &metadata),
+            ids(FORMAT_VERSION, &content, &metadata),
             (artifact.content_id(), artifact.id())
         );
 
@@ -1018,7 +1123,7 @@ mod tests {
         let mut padded = bytes.clone();
         padded.push(0);
         assert!(refusal(padded.clone(), artifact.id()).contains("does not match"));
-        let own = ids(&content, &padded[9 + content.len()..]).1;
+        let own = ids(FORMAT_VERSION, &content, &padded[9 + content.len()..]).1;
         assert!(refusal(padded, own).contains("left over"));
     }
 

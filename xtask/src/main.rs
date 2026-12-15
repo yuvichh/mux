@@ -29,6 +29,7 @@ const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 /// the translator accepts: loops and indexing, no iterators or closures.
 const PROVEN_MODULES: &[&str] = &[
     "crate::artifact::bitfield",
+    "crate::artifact::hard_link",
     "crate::artifact::layout",
     "crate::artifact::path",
     "crate::assembly",
