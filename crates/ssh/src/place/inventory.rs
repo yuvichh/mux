@@ -1,0 +1,190 @@
+//! SFTP operations on a previously listed sync destination.
+use super::{Machine, done, refused};
+use crate::Remote;
+use crate::wire::{Attrs, Kind, Reply, Request, status};
+use model::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree, is_safe_component};
+use model::place::{Failure, Source};
+
+/// A snapshot of the destination, with the connection used to inspect it.
+#[derive(Debug)]
+pub struct Inventory {
+    machine: Machine,
+    root: String,
+    tree: Option<Tree>,
+}
+
+impl Machine {
+    async fn lstat(&self, path: &str) -> Result<Option<Attrs>, Failure> {
+        match self
+            .session
+            .ask(&Request::Lstat(path.as_bytes()))
+            .answer()
+            .await?
+        {
+            Reply::Attrs(found) => Ok(Some(found)),
+            Reply::Status { code, .. } if code == status::NO_SUCH_FILE => Ok(None),
+            other => Err(refused(&other, "inspect", &format!("{}:{path}", self.host))),
+        }
+    }
+
+    /// Inspect an exact destination without following a final symbolic link.
+    ///
+    /// # Errors
+    ///
+    /// Rejects incomplete listings, a link at the root, or unsupported files.
+    pub async fn inventory(&self, path: &str) -> Result<Inventory, Failure> {
+        let root = path.trim_end_matches('/');
+        let name = root.rsplit('/').next().unwrap_or_default();
+        if !is_safe_component(name) || root.split('/').any(|p| p == "..") {
+            return Err(Failure::Fatal(
+                "Give a named SSH destination without parent traversal.".into(),
+            ));
+        }
+        let tree = match self.lstat(root).await? {
+            None => None,
+            Some(attrs) if matches!(attrs.kind(), Kind::Directory | Kind::File) => {
+                let remote = Remote::over(self.session.clone(), &self.host, root).await?;
+                if remote.skipped() != remote.unfinished() {
+                    return Err(Failure::Fatal(
+                        "The SSH destination contains unsupported entries. Resolve them before syncing.".into(),
+                    ));
+                }
+                let description = remote.describe().await?;
+                Some(
+                    Tree::new(name, DEFAULT_CHUNK_SIZE, description.entries).map_err(|_| {
+                        Failure::Fatal("Check the names in the SSH destination and retry.".into())
+                    })?,
+                )
+            }
+            Some(_) => {
+                return Err(Failure::Fatal(
+                    "Name a regular file or directory as SSH destination. Links are refused."
+                        .into(),
+                ));
+            }
+        };
+        Ok(Inventory {
+            machine: self.clone(),
+            root: root.to_owned(),
+            tree,
+        })
+    }
+}
+
+impl Inventory {
+    /// The exact file or directory, if present.
+    pub fn tree(&self) -> Option<&Tree> {
+        self.tree.as_ref()
+    }
+
+    /// Recheck the entry against the listing before linking or removing it.
+    async fn checked(&self, path: &str) -> Result<(String, bool), Failure> {
+        let changed = || {
+            Failure::Changed(format!(
+                "SSH destination {path:?} changed. Check it and retry."
+            ))
+        };
+        let tree = self.tree.as_ref().ok_or_else(changed)?;
+        let i = tree
+            .entries()
+            .binary_search_by(|entry| entry.path.as_str().cmp(path))
+            .map_err(|_| changed())?;
+        let entry = &tree.entries()[i];
+        let target = if path.is_empty() {
+            self.root.clone()
+        } else {
+            format!("{}/{path}", self.root)
+        };
+        let now = self.machine.lstat(&target).await?.ok_or_else(changed)?;
+        let directory = match (entry.kind.clone(), now.kind()) {
+            (EntryKind::Directory, Kind::Directory) => true,
+            (EntryKind::File { size }, Kind::File)
+                if now.size == Some(size)
+                    && now.modified.map(i64::from)
+                        == tree.metadata(i).and_then(|m| m.modified).map(|t| t.seconds) =>
+            {
+                false
+            }
+            _ => return Err(changed()),
+        };
+        Ok((target, directory))
+    }
+
+    /// Link the old file into the trash before replacing it. Verify that
+    /// each component below the trash root is a real directory.
+    ///
+    /// # Errors
+    ///
+    /// Refuses links, changed files and servers lacking hard links.
+    pub async fn backup(&self, path: &str, to: &str) -> Result<(), Failure> {
+        let (from, directory) = self.checked(path).await?;
+        let (dir, _) = to
+            .rsplit_once('/')
+            .ok_or_else(|| Failure::Fatal("Missing SSH trash directory.".into()))?;
+        if directory || !dir.split('/').any(|n| n == model::mirror::TRASH) {
+            return Err(Failure::Fatal(
+                "Choose a regular file and a sync trash path.".into(),
+            ));
+        }
+        let mut part = String::new();
+        for (i, name) in dir.split('/').enumerate() {
+            if i != 0 {
+                part.push('/');
+            }
+            part.push_str(name);
+            if name.is_empty() || name == "." {
+                continue;
+            }
+            match self.machine.lstat(&part).await? {
+                Some(attrs) if attrs.kind() == Kind::Directory => {}
+                None => {
+                    let reply = self
+                        .machine
+                        .session
+                        .ask(&Request::Mkdir(part.as_bytes()))
+                        .answer()
+                        .await?;
+                    done(&reply, "create trash directory", &part)?;
+                }
+                Some(_) => {
+                    return Err(Failure::Fatal(format!(
+                        "SSH trash path {part:?} is not a directory. Move it aside and retry."
+                    )));
+                }
+            }
+        }
+        let result = self
+            .machine
+            .session
+            .ask(&Request::Hardlink {
+                from: from.as_bytes(),
+                to: to.as_bytes(),
+            })
+            .answer()
+            .await?;
+        done(&result, "save in trash", to).map_err(|why| Failure::Fatal(format!(
+            "{why}. Check permissions and hard-link support on the server. Use --no-trash only if no backup is needed."
+        )))
+    }
+
+    /// Remove exactly one previously listed entry, never a whole subtree.
+    ///
+    /// # Errors
+    ///
+    /// Refuses changed files and nonempty directories.
+    pub async fn remove(&self, path: &str) -> Result<(), Failure> {
+        if path.is_empty() {
+            return Err(Failure::Fatal(
+                "Cannot remove the sync root. Choose a path inside it.".into(),
+            ));
+        }
+        let (target, directory) = self.checked(path).await?;
+        let request = if directory {
+            Request::Rmdir(target.as_bytes())
+        } else {
+            Request::Remove(target.as_bytes())
+        };
+        let reply = self.machine.session.ask(&request).answer().await?;
+        done(&reply, "remove", &target)
+    }
+}

@@ -9,6 +9,9 @@
 //! What makes it quick is that many requests are on their way at once: all
 //! the pieces of a chunk, and everything that names a file.
 
+mod inventory;
+pub use inventory::Inventory;
+
 use crate::remote::{Options, reach};
 use crate::session::{Asked, Session};
 use crate::wire::{self, Attrs, Kind, Reply, Request, status};

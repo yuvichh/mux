@@ -335,5 +335,29 @@ impl Drive {
     }
 }
 
+impl Drive {
+    pub(crate) async fn backup(&self, id: &str, to: &str) -> Result<(), Failure> {
+        let (dir, name) = to.rsplit_once('/').ok_or_else(invalid)?;
+        let parent = self.directory(dir, true).await?.ok_or_else(invalid)?;
+        let request = self
+            .client
+            .post(format!("{}/{id}/copy", self.files()))
+            .json(&json!({"name":name,"parents":[parent]}));
+        checked(self.request(request).await?)?;
+        Ok(())
+    }
+
+    pub(crate) async fn remove(&self, id: &str, trash: bool) -> Result<(), Failure> {
+        let url = format!("{}/{id}", self.files());
+        let request = if trash {
+            self.client.patch(url).json(&json!({"trashed":true}))
+        } else {
+            self.client.delete(url)
+        };
+        checked(self.request(request).await?)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,334 @@
+//! A destination listing with the identities needed to keep an old file
+//! or remove an extra one. Never delete recursively by prefix.
+
+use crate::objects::failure;
+use crate::{Store, join, prefix};
+use model::artifact::{
+    DEFAULT_CHUNK_SIZE, Entry, EntryKind, EntryMetadata, Timestamp, Tree, is_safe_component,
+};
+use model::listing::{self, Listed};
+use model::mirror;
+use model::place::Failure;
+use opendal::{ErrorKind, Metadata};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Version {
+    Bucket {
+        tag: Option<String>,
+        size: u64,
+        time: Option<Timestamp>,
+    },
+    Drive {
+        id: String,
+        version: Option<String>,
+    },
+}
+
+impl Version {
+    fn bucket(meta: &Metadata) -> Self {
+        Self::Bucket {
+            tag: meta.etag().map(str::to_owned),
+            size: meta.content_length(),
+            time: meta.last_modified().map(crate::objects::time),
+        }
+    }
+    fn drive(item: &crate::drive::Item) -> Self {
+        Self::Drive {
+            id: item.id.clone(),
+            version: item.version.clone(),
+        }
+    }
+}
+
+/// What a store held at the start of a sync. Paths are relative to the
+/// requested destination, except when used in a request to the provider.
+#[derive(Debug)]
+pub struct Inventory {
+    store: Store,
+    root: String,
+    versions: HashMap<String, Version>,
+    tree: Option<Tree>,
+}
+
+fn unsafe_listing() -> Failure {
+    Failure::Fatal("The destination has ambiguous or unsupported names. Rename the conflicting items before syncing.".into())
+}
+
+fn mtime(meta: &Metadata) -> Option<Timestamp> {
+    let kept = meta.user_metadata()?;
+    let (s, ns) = kept.get(crate::stored::TIME)?.split_once('.')?;
+    if ns.len() != 9 {
+        return None;
+    }
+    Some(Timestamp {
+        seconds: s.parse().ok()?,
+        nanos: ns.parse().ok()?,
+    })
+}
+
+impl Store {
+    async fn stat(&self, key: &str) -> Result<Option<Metadata>, Failure> {
+        match self.operator.stat(key).await {
+            Ok(meta) if meta.is_file() => Ok(Some(meta)),
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(failure(&e, &self.named(key), "read", self.refused)),
+        }
+    }
+
+    /// Looks up an exact destination, without creating it. A missing
+    /// destination is distinct from an unreadable one.
+    ///
+    /// # Errors
+    ///
+    /// Refuses incomplete or ambiguous listings.
+    pub async fn inventory(&self, root: &str, name: &str) -> Result<Inventory, Failure> {
+        let mut inventory = Inventory {
+            store: self.clone(),
+            root: root.to_owned(),
+            versions: HashMap::new(),
+            tree: None,
+        };
+        let mut listed = Vec::new();
+        let mut exists = root.is_empty();
+        if let Some(drive) = &self.drive {
+            let id = if root.is_empty() {
+                drive
+                    .directory("", false)
+                    .await?
+                    .ok_or_else(unsafe_listing)?
+            } else {
+                let Some(item) = drive.find(root).await? else {
+                    return Ok(inventory);
+                };
+                if !item.folder() {
+                    inventory.single(name, item.size()?, item.modified(), Version::drive(&item))?;
+                    return Ok(inventory);
+                }
+                item.id
+            };
+            exists = true;
+            inventory.list_drive(drive, id, &mut listed).await?;
+        } else {
+            let one = if root.is_empty() {
+                None
+            } else {
+                self.stat(root).await?
+            };
+            let below = prefix(root);
+            let children = self
+                .operator
+                .list_with(&below)
+                .recursive(true)
+                .await
+                .map_err(|e| failure(&e, &self.named(root), "listed", self.refused))?;
+            if let Some(file) = one {
+                if !children.is_empty() {
+                    return Err(unsafe_listing());
+                }
+                inventory.single(
+                    name,
+                    file.content_length(),
+                    mtime(&file),
+                    Version::bucket(&file),
+                )?;
+                return Ok(inventory);
+            }
+            for entry in children {
+                let path = entry
+                    .path()
+                    .strip_prefix(&below)
+                    .ok_or_else(unsafe_listing)?;
+                if path.is_empty() || mirror::in_trash(path) {
+                    continue;
+                }
+                if !entry.metadata().is_file() {
+                    if entry.metadata().is_dir() {
+                        continue;
+                    }
+                    return Err(unsafe_listing());
+                }
+                let meta = self.stat(entry.path()).await?.ok_or_else(unsafe_listing)?;
+                inventory
+                    .versions
+                    .insert(path.to_owned(), Version::bucket(&meta));
+                listed.push(Listed {
+                    path: path.to_owned(),
+                    size: meta.content_length(),
+                    modified: mtime(&meta),
+                });
+            }
+        }
+        if exists || !listed.is_empty() {
+            let made = listing::folder(&listed);
+            if made.left_out > 0 {
+                return Err(unsafe_listing());
+            }
+            inventory.tree = Some(
+                Tree::new(name, DEFAULT_CHUNK_SIZE, made.entries).map_err(|_| unsafe_listing())?,
+            );
+        }
+        Ok(inventory)
+    }
+}
+
+impl Inventory {
+    async fn list_drive(
+        &mut self,
+        drive: &crate::drive::Drive,
+        id: String,
+        listed: &mut Vec<Listed>,
+    ) -> Result<(), Failure> {
+        let mut todo = vec![(String::new(), id)];
+        let mut visited = HashSet::new();
+        while let Some((dir, id)) = todo.pop() {
+            if !visited.insert(id.clone()) {
+                return Err(unsafe_listing());
+            }
+            for item in drive.children(&id, None).await? {
+                if !is_safe_component(&item.name) {
+                    return Err(unsafe_listing());
+                }
+                let path = join(&dir, &item.name);
+                if path.eq_ignore_ascii_case(mirror::TRASH) {
+                    if path == mirror::TRASH && item.folder() {
+                        continue;
+                    }
+                    return Err(unsafe_listing());
+                }
+                if self
+                    .versions
+                    .insert(path.clone(), Version::drive(&item))
+                    .is_some()
+                {
+                    return Err(unsafe_listing());
+                }
+                if item.folder() {
+                    listed.push(Listed {
+                        path: prefix(&path),
+                        size: 0,
+                        modified: None,
+                    });
+                    todo.push((path, item.id));
+                } else {
+                    listed.push(Listed {
+                        path,
+                        size: item.size()?,
+                        modified: item.modified(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn single(
+        &mut self,
+        name: &str,
+        size: u64,
+        modified: Option<Timestamp>,
+        version: Version,
+    ) -> Result<(), Failure> {
+        let file = Entry {
+            path: String::new(),
+            kind: EntryKind::File { size },
+        };
+        let recorded = EntryMetadata {
+            mode: listing::FILE_MODE,
+            modified,
+        };
+        self.versions.insert(String::new(), version);
+        self.tree = Some(
+            Tree::new(name, DEFAULT_CHUNK_SIZE, vec![(file, recorded)])
+                .map_err(|_| unsafe_listing())?,
+        );
+        Ok(())
+    }
+
+    /// A tree for the sync planner. Folders implied by object names are
+    /// included. An absent path has no tree.
+    pub fn tree(&self) -> Option<&Tree> {
+        self.tree.as_ref()
+    }
+
+    /// Whether the store has real directories.
+    pub fn directories(&self) -> bool {
+        self.store.drive.is_some()
+    }
+
+    /// Checks the item against the listing before a destructive operation.
+    async fn unchanged(&self, path: &str) -> Result<String, Failure> {
+        let key = join(&self.root, path);
+        let current = if let Some(drive) = &self.store.drive {
+            drive.find(&key).await?.as_ref().map(Version::drive)
+        } else {
+            self.store.stat(&key).await?.as_ref().map(Version::bucket)
+        };
+        if current.is_none() || current.as_ref() != self.versions.get(path) {
+            return Err(Failure::Changed(format!(
+                "{} changed during sync. Inspect it and run again.",
+                self.store.named(&key)
+            )));
+        }
+        Ok(key)
+    }
+
+    /// Keeps an old file under a different key, in the same store.
+    ///
+    /// # Errors
+    ///
+    /// Stops on a changed file or a failed server-side copy.
+    pub async fn backup(&self, path: &str, to: &str) -> Result<(), Failure> {
+        let key = self.unchanged(path).await?;
+        if let Some(drive) = &self.store.drive {
+            let Some(Version::Drive { id, .. }) = self.versions.get(path) else {
+                return Err(unsafe_listing());
+            };
+            return drive.backup(id, to).await;
+        }
+        self.store.operator.copy(&key, to).await.map_err(|e| {
+            failure(
+                &e,
+                &self.store.named(&key),
+                "saved in trash",
+                self.store.refused,
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Removes just the listed object, or an empty Drive directory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file changed or a directory has acquired a child.
+    pub async fn remove(&self, path: &str, directory: bool, trash: bool) -> Result<(), Failure> {
+        if directory && self.store.drive.is_none() {
+            return Ok(());
+        }
+        if let Some(drive) = &self.store.drive {
+            let Some(Version::Drive { id, .. }) = self.versions.get(path) else {
+                return Err(unsafe_listing());
+            };
+            if directory {
+                let item = drive
+                    .find(&join(&self.root, path))
+                    .await?
+                    .ok_or_else(unsafe_listing)?;
+                if item.id != *id || !item.folder() || !drive.children(id, None).await?.is_empty() {
+                    return Err(unsafe_listing());
+                }
+            } else {
+                self.unchanged(path).await?;
+            }
+            return drive.remove(id, trash).await;
+        }
+        let key = self.unchanged(path).await?;
+        self.store
+            .operator
+            .delete(&key)
+            .await
+            .map_err(|e| failure(&e, &self.store.named(&key), "removed", self.store.refused))
+    }
+}

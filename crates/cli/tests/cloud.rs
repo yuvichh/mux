@@ -450,3 +450,156 @@ async fn a_copy_to_a_bucket_that_was_cut_off_sends_what_it_had_made_ready() {
     let told = said(&again);
     assert!(told.contains("that was already there"), "{told}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forced_delete_still_requires_a_complete_source_listing() {
+    let trial = Trial::new().await;
+    std::fs::create_dir(trial.path("unfinished")).unwrap();
+    std::fs::write(trial.path("unfinished/file.mux-part"), b"partial").unwrap();
+    let before = trial.bucket.keys();
+    let out = trial
+        .mux(
+            &[
+                "sync",
+                "unfinished",
+                "s3://box/site",
+                "--delete",
+                "--force",
+                "--no-trash",
+            ],
+            &[],
+        )
+        .await;
+    assert!(!out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("source entries"), "{}", said(&out));
+    assert_eq!(trial.bucket.keys(), before);
+    assert_eq!(trial.sent_since(0), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_to_a_bucket_updates_the_exact_prefix_and_keeps_a_backup() {
+    let trial = Trial::new().await;
+    let site = trial.with_a_site_here();
+    std::fs::write(site.join("index.html"), b"new").unwrap();
+    trial.bucket.put("site/extra", b"safe");
+    let sync = ["sync", "site", "s3://box/site/", "--delete", "--json"];
+    let before = trial.bucket.keys();
+    let plan = trial.mux(&[&sync[..], &["--dry-run"]].concat(), &[]).await;
+    assert!(plan.status.success(), "{}", said(&plan));
+    assert!(String::from_utf8_lossy(&plan.stdout).contains("\"event\":\"sync_plan\""));
+    assert_eq!(before, trial.bucket.keys());
+    assert_eq!(trial.sent_since(0), 0);
+    let done = trial.mux(&sync, &[]).await;
+    assert!(done.status.success(), "{}", said(&done));
+    assert_eq!(trial.bucket.object("site/index.html").unwrap(), b"new");
+    assert_eq!(trial.bucket.object("site/extra"), None);
+    assert_eq!(trial.bucket.object("site-old/index.html").unwrap(), b"old");
+    let keys = trial.bucket.keys();
+    for (file, old) in [
+        ("index.html", b"<h1>mux</h1>\n".as_slice()),
+        ("extra", b"safe"),
+    ] {
+        let saved = keys
+            .iter()
+            .find(|k| k.starts_with("site/.mux-trash/") && k.ends_with(file))
+            .unwrap();
+        assert_eq!(trial.bucket.object(saved).unwrap(), old);
+    }
+    let start = trial.bucket.asked().len();
+    let again = trial.mux(&sync, &[]).await;
+    assert!(again.status.success(), "{}", said(&again));
+    assert!(String::from_utf8_lossy(&again.stdout).contains("\"bytes\":0"));
+    assert_eq!(trial.sent_since(start), 0);
+    assert_eq!(trial.bucket.keys(), keys);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_delete_requires_a_complete_transfer_and_explicit_consent() {
+    let trial = Trial::new().await;
+    let site = trial.with_a_site_here();
+    let to = "s3://box/new";
+    trial.bucket.put("new/extra", b"not yet");
+    let sync = ["sync", "site", to, "--delete", "--no-trash"];
+    let stopped = trial.mux(&sync, &[]).await;
+    assert!(said(&stopped).contains("--force"), "{}", said(&stopped));
+    assert_eq!(trial.bucket.object("new/extra").unwrap(), b"not yet");
+    trial.bucket.fill(true);
+    let forced = [&sync[..], &["--force"]].concat();
+    let failed = trial.mux(&forced, &[]).await;
+    assert!(!failed.status.success());
+    assert_eq!(trial.bucket.object("new/extra").unwrap(), b"not yet");
+    trial.bucket.fill(false);
+    let copied = trial.mux(&["sync", "site", to], &[]).await;
+    assert!(copied.status.success(), "{}", said(&copied));
+    assert_eq!(trial.bucket.object("new/extra").unwrap(), b"not yet");
+    let removed = trial.mux(&sync, &[]).await;
+    assert!(removed.status.success(), "{}", said(&removed));
+    assert_eq!(trial.bucket.object("new/extra"), None);
+    assert_eq!(
+        trial.bucket.object("new/index.html").unwrap(),
+        read(&site.join("index.html"))
+    );
+    assert!(!trial.bucket.keys().iter().any(|k| k.contains(".mux-trash")));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn syncing_back_excludes_trash_and_refuses_overlapping_prefixes() {
+    let trial = Trial::new().await;
+    trial.bucket.put("site/.mux-trash/1/old", b"trash");
+    let overlap = trial
+        .mux(
+            &["sync", "s3://box/site", "s3://box/site/sub", "--delete"],
+            &[],
+        )
+        .await;
+    assert!(!overlap.status.success());
+    assert!(trial.bucket.asked().is_empty());
+    let copied = trial.mux(&["sync", "s3://box/site", "local"], &[]).await;
+    assert!(copied.status.success(), "{}", said(&copied));
+    assert!(!trial.path("local/.mux-trash").exists());
+    let file = trial
+        .mux(&["sync", "local/index.html", "s3://box/exact"], &[])
+        .await;
+    assert!(file.status.success(), "{}", said(&file));
+    assert_eq!(trial.bucket.object("exact").unwrap(), b"<h1>mux</h1>\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implicit_directories_cannot_hide_a_mass_deletion() {
+    let trial = Trial::new().await;
+    std::fs::create_dir(trial.path("empty")).unwrap();
+    trial.bucket.put("deep/nested/folder/only", b"important");
+    let plan = trial
+        .mux(
+            &[
+                "sync",
+                "empty",
+                "s3://box/deep",
+                "--delete",
+                "--dry-run",
+                "--json",
+            ],
+            &[],
+        )
+        .await;
+    assert!(plan.status.success());
+    let output = String::from_utf8_lossy(&plan.stdout);
+    let summary: serde_json::Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+    assert!(
+        summary["stopped"]
+            .as_str()
+            .is_some_and(|s| s.contains("--force")),
+        "{output}"
+    );
+    let stopped = trial
+        .mux(
+            &["sync", "empty", "s3://box/deep", "--delete", "--no-trash"],
+            &[],
+        )
+        .await;
+    assert!(said(&stopped).contains("--force"), "{}", said(&stopped));
+    assert_eq!(
+        trial.bucket.object("deep/nested/folder/only").unwrap(),
+        b"important"
+    );
+}

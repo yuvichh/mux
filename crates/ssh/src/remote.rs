@@ -50,6 +50,7 @@ struct Inner {
     /// recorded of it.
     found: Vec<Found>,
     skipped: usize,
+    unfinished: usize,
 }
 
 /// One entry as it was found.
@@ -164,6 +165,7 @@ impl Remote {
             described,
             found,
             skipped: listed.skipped,
+            unfinished: listed.unfinished,
         })))
     }
 
@@ -172,6 +174,11 @@ impl Remote {
     /// finished.
     pub fn skipped(&self) -> usize {
         self.0.skipped
+    }
+
+    /// How many skipped entries were regular part files left by mux.
+    pub fn unfinished(&self) -> usize {
+        self.0.unfinished
     }
 
     /// The place on the other machine that entry `file` is, for what is
@@ -293,6 +300,7 @@ struct Listing {
     /// Each entry: its path in the tree, what it is, and where it is.
     entries: Vec<(String, EntryKind, Found)>,
     skipped: usize,
+    unfinished: usize,
 }
 
 /// A directory still to be listed: its path in the tree, and where it is.
@@ -323,6 +331,7 @@ impl Listing {
             let listed =
                 listed.map_err(|e| Failure::Fatal(format!("listing was cut short: {e}")))??;
             self.skipped += listed.skipped;
+            self.unfinished += listed.unfinished;
             for (path, kind, found) in listed.entries {
                 if kind == EntryKind::Directory {
                     waiting.push((path.clone(), found.path.clone()));
@@ -373,6 +382,7 @@ async fn list(session: &Session, path: &str, at: &str, host: &str) -> Result<Lis
         // name one.
         if is_part_name(&name) {
             listed.skipped += 1;
+            listed.unfinished += usize::from(attrs.kind() == Kind::File);
             continue;
         }
         let inside = if path.is_empty() {

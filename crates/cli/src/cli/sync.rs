@@ -81,31 +81,71 @@ enum Told<'a> {
 
 pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::Result<()> {
     let source = mux::locate(&args.source)?;
-    let Location::Local(to) = mux::locate(&args.destination)? else {
+    let destination = mux::locate(&args.destination)?;
+    if let (Location::Cloud(from), Location::Cloud(to)) = (&source, &destination)
+        && from.scheme == to.scheme
+        && from.bucket == to.bucket
+        && mux::mirror::overlap(&from.path, &to.path)
+    {
+        return misuse(
+            "Cloud sync requires separate source and destination paths. Choose a non-overlapping folder.",
+        );
+    }
+    if let (Location::Remote(from), Location::Remote(to)) = (&source, &destination)
+        && from.host == to.host
+        && from.port == to.port
+    {
+        return misuse("For sync on a single SSH host, run mux there with two local paths.");
+    }
+    if !matches!(
+        destination,
+        Location::Local(_) | Location::Remote(_) | Location::Cloud(_)
+    ) {
         return misuse(format!(
-            "{} is not a folder on this machine",
+            "{} is not a folder on this machine or a writable remote",
             args.destination
         ));
-    };
-    let to = Path::new(&to);
+    }
     if let Location::Ticket(ticket) = &source {
         let node = super::node(key, &args.reach).await?;
         let result = async {
             let input = Input::ticket(&node, ticket).await?;
-            run_from(args, json, to, input).await
+            direction(args, json, &destination, input).await
         }
         .await;
         super::leave(&node).await;
         return result;
     }
-    // The destination is what is made to match, not a folder to put a
-    // copy in: so it is written here as a folder, for the check that it
-    // does not lie inside the source.
-    let inside = format!("{}/", to.display());
-    let sources = cp::sources(&source, Some(&inside), None, &[])
+    let inside = match &destination {
+        Location::Local(path) => Some(format!("{path}/")),
+        _ => None,
+    };
+    let listing = if args.delete {
+        cp::Listing::Complete
+    } else {
+        cp::Listing::Available
+    };
+    let sources = cp::sync_sources(&source, inside.as_deref(), listing)
         .await
         .with_context(|| format!("cannot look at {source}"))?;
-    run_from(args, json, to, Input::places(&sources)).await
+    direction(args, json, &destination, Input::places(&sources)).await
+}
+
+async fn direction(args: &Args, json: bool, to: &Location, input: Input<'_>) -> anyhow::Result<()> {
+    match to {
+        Location::Local(path) => run_from(args, json, Path::new(path), input).await,
+        #[cfg(feature = "cloud")]
+        Location::Cloud(path) => {
+            let target = mux::sync::Destination::cloud(path, cp::staging_for(path)).await?;
+            to_remote(args, json, &target, input).await
+        }
+        #[cfg(feature = "ssh")]
+        Location::Remote(path) => {
+            let target = mux::sync::Destination::ssh(path, &cp::how_to_reach()).await?;
+            to_remote(args, json, &target, input).await
+        }
+        _ => misuse("Choose a local, SSH or cloud destination."),
+    }
 }
 
 async fn run_from(args: &Args, json: bool, to: &Path, input: Input<'_>) -> anyhow::Result<()> {
@@ -118,16 +158,7 @@ async fn run_from(args: &Args, json: bool, to: &Path, input: Input<'_>) -> anyho
         return Ok(());
     }
 
-    let options = Options {
-        remove: args.delete,
-        trash: !args.care.no_trash,
-        force: args.care.force,
-        limits: engine::Options {
-            requests_per_supplier: args.streams.max(1),
-            stall_timeout: Duration::from_secs(args.stall_timeout),
-            ..engine::Options::default()
-        },
-    };
+    let options = options(args);
     let folder = to.parent().unwrap_or(Path::new("."));
     let showing = Shown::new(json, &args.source, &args.destination, folder);
     let synced = input
@@ -136,8 +167,52 @@ async fn run_from(args: &Args, json: bool, to: &Path, input: Input<'_>) -> anyho
         })
         .await;
     showing.done();
-    let synced = synced?;
+    report(args, json, &synced?)
+}
 
+fn options(args: &Args) -> Options {
+    Options {
+        remove: args.delete,
+        trash: !args.care.no_trash,
+        force: args.care.force,
+        limits: engine::Options {
+            requests_per_supplier: args.streams.max(1),
+            stall_timeout: Duration::from_secs(args.stall_timeout),
+            ..engine::Options::default()
+        },
+    }
+}
+
+#[cfg(any(feature = "cloud", feature = "ssh"))]
+async fn to_remote(
+    args: &Args,
+    json: bool,
+    to: &mux::sync::Destination,
+    input: Input<'_>,
+) -> anyhow::Result<()> {
+    let showing = Shown::exact(json, &args.source, &args.destination);
+    let result = input
+        .to_remote(
+            to,
+            &options(args),
+            args.dry_run,
+            showing.observer(),
+            |tree| showing.copying(tree),
+        )
+        .await;
+    showing.done();
+    let synced = result?;
+    if args.dry_run {
+        say(args, json, &synced.looked, Told::Planned);
+        if let Some(why) = synced.looked.stopped(args.care.force) {
+            eprintln!("note: a sync would stop here: {why}");
+        }
+        return Ok(());
+    }
+    report(args, json, &synced)
+}
+
+fn report(args: &Args, json: bool, synced: &mux::sync::Synced) -> anyhow::Result<()> {
     let trash = synced.trash.as_deref().map(Path::to_string_lossy);
     let trash = trash.as_deref();
     let (fetched, kept) = synced
@@ -241,6 +316,7 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
                 keep,
                 blocked,
                 bytes,
+                stopped: looked.stopped(args.care.force),
             },
         });
         return;

@@ -51,6 +51,7 @@ pub(crate) mod kind {
     pub(crate) const READDIR: u8 = 12;
     pub(crate) const REMOVE: u8 = 13;
     pub(crate) const MKDIR: u8 = 14;
+    pub(crate) const RMDIR: u8 = 15;
     pub(crate) const REALPATH: u8 = 16;
     pub(crate) const STAT: u8 = 17;
     pub(crate) const RENAME: u8 = 18;
@@ -157,6 +158,15 @@ pub enum Request<'a> {
     Mkdir(&'a [u8]),
     /// Remove the file at a path.
     Remove(&'a [u8]),
+    /// Remove an empty directory. A nonempty directory is never removed.
+    Rmdir(&'a [u8]),
+    /// Make a hard link to a file using the OpenSSH extension.
+    Hardlink {
+        /// The existing name.
+        from: &'a [u8],
+        /// A new name that must be free.
+        to: &'a [u8],
+    },
     /// Give what is at one path another. Refused if something is there.
     Rename {
         /// The path it has.
@@ -183,16 +193,9 @@ pub enum Request<'a> {
 }
 
 impl Request<'_> {
-    /// The packet for this request, with its length before it. `id` comes
-    /// back with the answer. [`Request::Init`] carries none.
-    pub fn encode(&self, id: u32) -> Vec<u8> {
-        let mut packet = vec![0; 4];
-        let kind = match self {
-            Self::Init => {
-                packet.push(kind::INIT);
-                packet.extend(VERSION.to_be_bytes());
-                return framed(packet);
-            }
+    fn kind(&self) -> u8 {
+        match self {
+            Self::Init => kind::INIT,
             Self::Open(_) | Self::Create(_) => kind::OPEN,
             Self::Close(_) => kind::CLOSE,
             Self::Read { .. } => kind::READ,
@@ -205,14 +208,25 @@ impl Request<'_> {
             Self::Opendir(_) => kind::OPENDIR,
             Self::Readdir(_) => kind::READDIR,
             Self::Remove(_) => kind::REMOVE,
+            Self::Rmdir(_) => kind::RMDIR,
             Self::Mkdir(_) => kind::MKDIR,
             Self::Realpath(_) => kind::REALPATH,
             Self::Rename { .. } => kind::RENAME,
             Self::Readlink(_) => kind::READLINK,
             Self::Symlink { .. } => kind::SYMLINK,
-            Self::Replace { .. } => kind::EXTENDED,
-        };
-        packet.push(kind);
+            Self::Replace { .. } | Self::Hardlink { .. } => kind::EXTENDED,
+        }
+    }
+
+    /// The packet for this request, with its length before it. `id` comes
+    /// back with the answer. [`Request::Init`] carries none.
+    pub fn encode(&self, id: u32) -> Vec<u8> {
+        let mut packet = vec![0; 4];
+        packet.push(self.kind());
+        if matches!(self, Self::Init) {
+            packet.extend(VERSION.to_be_bytes());
+            return framed(packet);
+        }
         packet.extend(id.to_be_bytes());
         match *self {
             Self::Init => {}
@@ -224,6 +238,7 @@ impl Request<'_> {
             | Self::Readdir(text)
             | Self::Realpath(text)
             | Self::Readlink(text)
+            | Self::Rmdir(text)
             | Self::Remove(text) => put_bytes(&mut packet, text),
             Self::Open(path) => {
                 put_bytes(&mut packet, path);
@@ -266,18 +281,23 @@ impl Request<'_> {
                 put_bytes(&mut packet, path);
                 put_attrs(&mut packet, &Attrs::of_mode(NEW_DIRECTORY));
             }
-            Self::Rename { from, to } => {
+            Self::Rename { from, to }
+            | Self::Symlink {
+                target: from,
+                link: to,
+            } => {
                 put_bytes(&mut packet, from);
                 put_bytes(&mut packet, to);
             }
-            Self::Replace { from, to } => {
-                put_bytes(&mut packet, REPLACE.as_bytes());
+            Self::Replace { from, to } | Self::Hardlink { from, to } => {
+                let request = if matches!(self, Self::Replace { .. }) {
+                    REPLACE
+                } else {
+                    "hardlink@openssh.com"
+                };
+                put_bytes(&mut packet, request.as_bytes());
                 put_bytes(&mut packet, from);
                 put_bytes(&mut packet, to);
-            }
-            Self::Symlink { target, link } => {
-                put_bytes(&mut packet, target);
-                put_bytes(&mut packet, link);
             }
         }
         framed(packet)
