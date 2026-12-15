@@ -2,6 +2,7 @@
 
 use crate::store::Hasher;
 use model::artifact::{DEFAULT_CHUNK_SIZE, FileDigest, Tree};
+use model::mirror;
 use model::place::{Arrived, Failure, Source};
 
 /// Reads a file in bounded pieces and returns its SHA-256.
@@ -39,4 +40,39 @@ pub async fn stream(
         }
     }
     Ok(digest.finish())
+}
+
+/// Compares paths, entry kinds, link targets and whole-file digests.
+/// A timestamp is never sufficient for this check.
+///
+/// # Errors
+///
+/// Stops on a read failure, a changed source or an error reporting a path.
+pub async fn compare(
+    left: (&dyn Source, &Tree),
+    right: (&dyn Source, &Tree),
+    mut report: impl FnMut(&str, bool) -> Result<(), Failure>,
+) -> Result<bool, Failure> {
+    let plan = mirror::plan(left.1, Some(right.1), true);
+    let mut equal = true;
+    for pair in plan.steps {
+        let first = pair.source.map(|i| (i, &left.1.entries()[i]));
+        let second = pair.destination.map(|i| (i, &right.1.entries()[i]));
+        let matched = match (first, second) {
+            (Some((i, entry)), Some((j, other))) if entry.kind == other.kind && entry.is_file() => {
+                let (ours, theirs) = tokio::try_join!(
+                    stream(left.0, left.1, i, |_| Ok(())),
+                    stream(right.0, right.1, j, |_| Ok(()))
+                )?;
+                ours == theirs
+            }
+            (Some((_, entry)), Some((_, other))) => entry.kind == other.kind,
+            _ => false,
+        };
+        if let Some((_, entry)) = first.or(second) {
+            report(&entry.path, matched)?;
+        }
+        equal &= matched;
+    }
+    Ok(equal)
 }

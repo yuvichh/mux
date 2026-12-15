@@ -68,6 +68,127 @@ fn payload() -> Vec<u8> {
         .collect()
 }
 
+#[test]
+fn inspection_streams_binary_and_base64_chunks_without_a_key() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let tmp = tempfile::tempdir().unwrap();
+    let key = tmp.path().join("no-key");
+    let bytes = payload();
+    std::fs::write(tmp.path().join("sample.bin"), &bytes).unwrap();
+    let run = |args: &[&str]| {
+        mux(&key)
+            .current_dir(tmp.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let raw = run(&["cat", "sample.bin"]);
+    assert!(raw.status.success());
+    assert_eq!(raw.stdout, bytes);
+    let data = run(&["cat", "sample.bin", "--json"]);
+    assert!(data.status.success());
+    let mut decoded = Vec::new();
+    let mut pieces = 0;
+    for line in std::str::from_utf8(&data.stdout).unwrap().lines() {
+        let chunk: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(chunk["v"], 1);
+        assert_eq!(chunk["event"], "data");
+        let part = STANDARD.decode(chunk["base64"].as_str().unwrap()).unwrap();
+        assert!(part.len() <= mux::artifact::DEFAULT_CHUNK_SIZE as usize);
+        decoded.extend(part);
+        pieces += 1;
+    }
+    assert!(pieces > 1);
+    assert_eq!(decoded, bytes);
+    std::fs::write(tmp.path().join("empty"), []).unwrap();
+    let empty = run(&["cat", "empty"]);
+    assert!(empty.status.success() && empty.stdout.is_empty());
+    let refused = run(&["--json", "cat", "."]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert_eq!(failure(&refused.stdout)["event"], "error");
+    assert!(!key.exists());
+}
+
+#[test]
+fn inspection_checks_the_whole_tree_and_refuses_a_partial_listing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+    for name in ["a", "b"] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(dir.join("nested")).unwrap();
+        std::fs::write(dir.join("nested/file"), b"abc").unwrap();
+    }
+    let hash = run(&["hash", "a", "--json"]);
+    assert!(hash.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&hash.stdout).unwrap();
+    assert_eq!(value["event"], "hash");
+    assert_eq!(value["path"], "nested/file");
+    assert_eq!(
+        value["digest"],
+        "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let check = ["check", "a", "b", "--json"];
+    assert!(run(&check).status.success());
+    std::fs::write(root.join("b/not-ready.mux-part"), b"unfinished").unwrap();
+    let incomplete = run(&check);
+    assert!(!incomplete.status.success());
+    assert_eq!(failure(&incomplete.stdout)["event"], "error");
+    std::fs::remove_file(root.join("b/not-ready.mux-part")).unwrap();
+    std::fs::create_dir(root.join("a/conflict")).unwrap();
+    std::fs::write(root.join("b/conflict"), []).unwrap();
+    std::fs::write(root.join("a/only-here"), []).unwrap();
+    std::fs::write(root.join("b/only-there"), []).unwrap();
+    let different = run(&check);
+    assert_eq!(different.status.code(), Some(1));
+    let rows: Vec<serde_json::Value> = std::str::from_utf8(&different.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let paths: Vec<_> = rows
+        .iter()
+        .filter(|row| row["equal"] == false)
+        .map(|row| row["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["conflict", "only-here", "only-there"]);
+    assert_eq!(rows.last().unwrap()["event"], "error");
+    assert!(!key.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn inspection_does_not_panic_when_a_pipe_closes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("sample"), payload()).unwrap();
+    for args in [
+        &["ls", "sample"][..],
+        &["hash", "sample"],
+        &["cat", "sample"],
+        &["check", "sample", "sample"],
+    ] {
+        for json in [false, true] {
+            let mut command = mux(&root.join("no-key"));
+            if json {
+                command.arg("--json");
+            }
+            let mut child = command
+                .current_dir(root)
+                .args(args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            drop(child.stdout.take());
+            let out = child.wait_with_output().unwrap();
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(!err.contains("panicked"), "{args:?} json={json} {err}");
+        }
+    }
+}
+
 /// Seeds `source` from a new process and returns it with its ticket.
 fn seed(key: &Path, source: &Path) -> (KillOnDrop, String) {
     ticket_from(mux(key).args(["seed", "--chunk-size", "64K"]).arg(source))

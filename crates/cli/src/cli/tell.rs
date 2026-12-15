@@ -24,9 +24,14 @@ pub(super) enum Line<'a> {
         files: u64,
     },
     /// So many of the bytes are at the destination.
-    Progress { bytes: u64, of: u64 },
+    Progress {
+        bytes: u64,
+        of: u64,
+    },
     /// A file is whole and has its final name.
-    File { path: &'a str },
+    File {
+        path: &'a str,
+    },
     /// A copy is finished.
     Done {
         path: &'a str,
@@ -78,9 +83,15 @@ pub(super) enum Line<'a> {
     },
     /// What was offered to one machine has arrived there whole, and the
     /// command ends.
-    Sent { bytes: u64, machines: u64 },
+    Sent {
+        bytes: u64,
+        machines: u64,
+    },
     /// One thing a sync does, or with a dry run, would do.
-    Step { step: &'a str, path: &'a str },
+    Step {
+        step: &'a str,
+        path: &'a str,
+    },
     /// Everything a sync did, after its steps.
     Synced {
         source: &'a str,
@@ -108,6 +119,22 @@ pub(super) enum Line<'a> {
         blocked: usize,
         bytes: u64,
         stopped: Option<String>,
+    },
+    Entry {
+        path: &'a str,
+        kind: &'a str,
+        bytes: u64,
+    },
+    Data {
+        base64: &'a str,
+    },
+    Hash {
+        path: &'a str,
+        digest: &'a str,
+    },
+    Comparison {
+        path: &'a str,
+        equal: bool,
     },
     /// The command failed. This is its last line.
     Error {
@@ -161,6 +188,11 @@ pub(super) fn json(line: &Line<'_>) -> String {
     // Every field is a number, a string, or a list of them, which cannot
     // fail to be written.
     serde_json::to_string(&line).unwrap_or_default()
+}
+
+/// A fallible write for commands that stream to another program.
+pub(super) fn write(output: &mut impl std::io::Write, line: &Line<'_>) -> std::io::Result<()> {
+    writeln!(output, "{}", json(line))
 }
 
 /// Writes the line to standard output.
@@ -309,6 +341,17 @@ mod tests {
                 bytes: 7,
                 stopped: None,
             },
+            Line::Entry {
+                path,
+                kind: "file",
+                bytes: 7,
+            },
+            Line::Data { base64: "YQ==" },
+            Line::Hash {
+                path,
+                digest: "sha256:00",
+            },
+            Line::Comparison { path, equal: true },
             Line::Error {
                 code: 4,
                 kind: "unreachable",
@@ -334,7 +377,11 @@ mod tests {
             Line::Step { .. } => 8,
             Line::Synced { .. } => 9,
             Line::SyncPlan { .. } => 10,
-            Line::Error { .. } => 11,
+            Line::Entry { .. } => 11,
+            Line::Data { .. } => 12,
+            Line::Hash { .. } => 13,
+            Line::Comparison { .. } => 14,
+            Line::Error { .. } => 15,
         }
     }
 
@@ -388,7 +435,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=11).collect::<Vec<_>>(),
+            (0..=15).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

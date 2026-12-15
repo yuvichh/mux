@@ -11,6 +11,7 @@ first. Each line names the pull request that made the change.
   additions, replacements and optional deletions with `--dry-run`.
 - Merge two existing local, SSH or cloud folders using `mux sync --two-way`.
   Conflicts stop both directions. A missing file is restored.
+- Inspect files with `mux ls`, `cat`, `hash` and `check`.
 
 ## 0.5.0
 

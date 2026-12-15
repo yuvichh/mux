@@ -565,6 +565,36 @@ async fn syncing_back_excludes_trash_and_refuses_overlapping_prefixes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn inspect_and_compare_objects_without_copying_to_a_folder() {
+    let trial = Trial::new().await;
+    let listed = trial.mux(&["--json", "ls", "s3://box/site"], &[]).await;
+    assert!(listed.status.success(), "{}", said(&listed));
+    let lines = String::from_utf8(listed.stdout).unwrap();
+    assert_eq!(lines.lines().count(), 4);
+    assert!(lines.contains("css/main.css"));
+    assert_eq!(trial.reads_of(""), 0);
+    let bytes = trial.mux(&["cat", "s3://box/site/css/main.css"], &[]).await;
+    assert!(bytes.status.success(), "{}", said(&bytes));
+    assert_eq!(bytes.stdout, styles());
+    let digest = trial.mux(&["hash", "s3://box/site/empty"], &[]).await;
+    assert!(digest.status.success(), "{}", said(&digest));
+    assert_eq!(
+        result(&digest)[0],
+        "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    let local = trial.with_a_site_here();
+    let check = ["check", "site", "s3://box/site", "--json"];
+    let matched = trial.mux(&check, &[]).await;
+    assert!(matched.status.success(), "{}", said(&matched));
+    std::fs::write(local.join("index.html"), b"<h1>bad</h1>\n").unwrap();
+    let different = trial.mux(&check, &[]).await;
+    assert_eq!(different.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&different.stdout).contains(r#""path":"index.html","equal":false"#)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_way_sync_detects_changes_in_both_directions_and_stops_on_conflict() {
     let trial = Trial::new().await;
     let site = trial.with_a_site_here();

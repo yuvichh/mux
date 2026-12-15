@@ -3,6 +3,7 @@
 
 mod cp;
 mod exit;
+mod files;
 mod get;
 #[cfg(test)]
 mod page;
@@ -170,6 +171,14 @@ enum Command {
     Cp(cp::Args),
     /// Make a folder hold what a place holds
     Sync(sync::Args),
+    /// List paths and sizes recursively
+    Ls { place: String },
+    /// Stream one file to standard output
+    Cat { place: String },
+    /// Compute the SHA-256 of each file
+    Hash { place: String },
+    /// Compare two files or trees by content
+    Check { left: String, right: String },
     /// Say what is at a place, without copying it
     Probe(probe::Args),
     /// Offer files or folders under a ticket: `send --ticket` under its
@@ -203,12 +212,16 @@ pub(crate) fn main() -> ExitCode {
                 eprintln!("hint: {hint}");
             }
             if json {
-                tell::say(&tell::Line::Error {
-                    code: exit as u8,
-                    kind: exit.kind(),
-                    message: &message,
-                    hint: exit.hint(),
-                });
+                // A closed output pipe may itself be the error being reported.
+                let _ = tell::write(
+                    &mut std::io::stdout().lock(),
+                    &tell::Line::Error {
+                        code: exit as u8,
+                        kind: exit.kind(),
+                        message: &message,
+                        hint: exit.hint(),
+                    },
+                );
             }
             exit.into()
         }
@@ -217,6 +230,10 @@ pub(crate) fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
+        Command::Ls { place } => files::list(&place, cli.json).await,
+        Command::Cat { place } => files::cat(&place, cli.json).await,
+        Command::Hash { place } => files::hash(&place, cli.json).await,
+        Command::Check { left, right } => files::check(&left, &right, cli.json).await,
         Command::Cp(args) => cp::run(args, cli.json, cli.key.as_deref()).await,
         Command::Probe(args) => probe::run(&args, cli.json, cli.key.as_deref()).await,
         Command::Sync(args) => sync::run(&args, cli.json, cli.key.as_deref()).await,
