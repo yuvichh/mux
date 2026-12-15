@@ -398,13 +398,15 @@ pub(super) async fn sources(
 pub(super) enum Listing {
     Available,
     Complete,
+    Resuming,
 }
 
 impl Listing {
-    fn refuses(self, skipped: usize) -> bool {
+    fn refuses(self, skipped: usize, unfinished: usize) -> bool {
         match self {
             Self::Available => false,
             Self::Complete => skipped > 0,
+            Self::Resuming => skipped > unfinished,
         }
     }
 }
@@ -474,7 +476,7 @@ async fn on_another_machine(
     let how = how_to_reach();
     let found = mux::ssh::Remote::find(&remote.host, remote.port, &remote.path, &how).await?;
     if found.skipped() > 0 {
-        if mode.refuses(found.skipped()) {
+        if mode.refuses(found.skipped(), found.unfinished()) {
             return misuse(
                 "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
             );
@@ -503,7 +505,7 @@ async fn in_a_store(
     }
     let found = mux::cloud::Objects::find(place, digest).await?;
     if found.left_out() > 0 {
-        if mode.refuses(found.left_out()) {
+        if mode.refuses(found.left_out(), 0) {
             return misuse(
                 "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
             );
@@ -557,7 +559,7 @@ async fn in_a_folder(
         ));
     }
     if scanned.skipped > 0 {
-        if mode.refuses(scanned.skipped) {
+        if mode.refuses(scanned.skipped, scanned.unfinished) {
             return misuse(
                 "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
             );

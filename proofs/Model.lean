@@ -11,6 +11,7 @@ public import Model.Path
 public import Model.Assembly
 public import Model.Listing
 public import Model.Mirror
+public import Model.Reconcile
 public import Model.Object
 public import Model.Rolling
 public import Model.Schedule

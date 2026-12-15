@@ -64,6 +64,7 @@ impl Trial {
         let ran = Command::new(BIN)
             .args(args)
             .env("MUX_SSH", self.tmp.path().join("ssh"))
+            .env("MUX_STAGING", self.tmp.path().join("staging"))
             .current_dir(self.tmp.path())
             .output();
         ran.unwrap()
@@ -475,4 +476,35 @@ fn sync_to_ssh_preserves_replacements_and_removes_only_after_copy() {
     let again = trial.mux(&["sync", "from", &to, "--delete"]);
     assert!(again.status.success(), "{}", text(&again.stderr));
     assert_eq!(again.stdout, b"");
+}
+
+#[test]
+fn two_way_ssh_merges_independent_edits_and_refuses_a_trash_link() {
+    let Some(trial) = Trial::new() else {
+        return;
+    };
+    for root in ["left", "right", "elsewhere"] {
+        std::fs::create_dir(trial.path(root)).unwrap();
+    }
+    std::fs::write(trial.path("left/a"), b"a").unwrap();
+    std::fs::write(trial.path("right/b"), b"b").unwrap();
+    let to = format!("server:{}", trial.path("right").display());
+    std::fs::write(trial.path("left/b.mux-part"), b"interrupted").unwrap();
+    std::fs::write(trial.path("right/a.mux-part"), b"interrupted").unwrap();
+    let args = ["sync", "left", &to, "--two-way"];
+    let first = trial.mux(&args);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    assert_eq!(std::fs::read(trial.path("right/a")).unwrap(), b"a");
+    assert_eq!(std::fs::read(trial.path("left/b")).unwrap(), b"b");
+    std::fs::write(trial.path("left/a"), b"c").unwrap();
+    std::os::unix::fs::symlink(trial.path("elsewhere"), trial.path("right/.mux-trash")).unwrap();
+    let refused = trial.mux(&args);
+    assert!(!refused.status.success());
+    assert_eq!(std::fs::read(trial.path("right/a")).unwrap(), b"a");
+    assert!(
+        std::fs::read_dir(trial.path("elsewhere"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
 }

@@ -1,18 +1,21 @@
 //! Making a folder hold what a source holds.
 //!
 //! [`mirror`] decides what to do at each path. Local and remote
-//! destinations share the planner and transfer engine.
+//! destinations share the planner and transfer engine. In two-way mode
+//! the last successful comparison determines which files can be replaced.
 
 use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Timestamp, Tree};
 use crate::mirror::{self, Plan, Step};
 use crate::place::{Observer, Sink, Source};
 #[cfg(any(feature = "ssh", feature = "cloud"))]
 mod remote;
+#[cfg(any(feature = "ssh", feature = "cloud"))]
+pub use remote::Destination;
+mod pair;
 use crate::store::{self, Folder, Trash};
 use crate::swarm::{self, Found, Node, Ticket};
 use crate::{engine, engine::Copied};
-#[cfg(any(feature = "ssh", feature = "cloud"))]
-pub use remote::Destination;
+pub use pair::Pair;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -156,7 +159,7 @@ pub async fn sync(
 
 /// A source of a one-way sync, with the verified snapshot for a ticket.
 #[derive(Debug)]
-pub struct Input<'a>(SourceOfSync<'a>);
+pub struct Input<'a>(SourceOfSync<'a>, Option<pair::Selection<'a>>);
 
 #[derive(Debug)]
 enum SourceOfSync<'a> {
@@ -171,7 +174,7 @@ enum SourceOfSync<'a> {
 impl<'a> Input<'a> {
     /// Reads from one or more ordinary sources that hold the same files.
     pub fn places(sources: &'a [Arc<dyn Source>]) -> Self {
-        Self(SourceOfSync::Places(sources))
+        Self(SourceOfSync::Places(sources), None)
     }
 
     /// Finds the snapshot a ticket identifies and verifies its manifest.
@@ -181,11 +184,14 @@ impl<'a> Input<'a> {
     /// Returns an error if no peer can supply that manifest.
     pub async fn ticket(node: &'a Arc<Node>, ticket: &'a Ticket) -> crate::Result<Self> {
         let found = swarm::find(node, ticket).await?;
-        Ok(Self(SourceOfSync::Ticket {
-            node,
-            ticket,
-            found,
-        }))
+        Ok(Self(
+            SourceOfSync::Ticket {
+                node,
+                ticket,
+                found,
+            },
+            None,
+        ))
     }
 
     /// Plans a sync into the exact destination without changing its contents.
@@ -239,7 +245,8 @@ impl<'a> Input<'a> {
                 mirror::TRASH
             )));
         }
-        let plan = mirror::plan(&wanted, was.as_ref(), remove);
+        let mut plan = mirror::plan(&wanted, was.as_ref(), remove);
+        self.select(&mut plan, &wanted, was.as_ref()).await?;
         Ok(Looked {
             plan,
             wanted,
@@ -308,6 +315,23 @@ impl<'a> Input<'a> {
         Ok(synced)
     }
 
+    async fn select(
+        &self,
+        plan: &mut Plan,
+        source: &Tree,
+        destination: Option<&Tree>,
+    ) -> Result<(), Error> {
+        if let Some(selected) = &self.1
+            && (!selected.updates.select(plan, source, destination)
+                || !selected.unchanged(destination).await?)
+        {
+            return Err(Error::Stopped(
+                "The folders changed during sync. Check the paths and run sync again.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     async fn bring<P: Source + Sink + 'static>(
         self,
         picked: Vec<usize>,
@@ -321,13 +345,14 @@ impl<'a> Input<'a> {
                 let parts = sources
                     .iter()
                     .map(|source| engine::part(source.clone(), picked.clone()));
-                engine::copy(
+                engine::copy_selected(
                     parts.collect(),
                     Some(name),
                     DEFAULT_CHUNK_SIZE,
                     open,
                     limits,
                     observer,
+                    self.1.map(|selected| &selected.updates.files),
                 )
                 .await?
             }

@@ -8,6 +8,8 @@
 //!
 //! Nothing here touches a disk. A plan is carried out elsewhere.
 
+pub mod pair;
+pub mod reconcile;
 pub mod step;
 
 pub use step::{Kind, Pair, Step};

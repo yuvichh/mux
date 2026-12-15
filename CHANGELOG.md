@@ -9,6 +9,8 @@ first. Each line names the pull request that made the change.
   interrupted uploads to resume. Mux checks Drive's SHA-256 on completion.
 - Sync to SSH, S3, Google Cloud Storage, Azure Blob Storage and Drive. Preview
   additions, replacements and optional deletions with `--dry-run`.
+- Merge two existing local, SSH or cloud folders using `mux sync --two-way`.
+  Conflicts stop both directions. A missing file is restored.
 
 ## 0.5.0
 

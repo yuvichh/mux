@@ -565,6 +565,80 @@ async fn syncing_back_excludes_trash_and_refuses_overlapping_prefixes() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_way_sync_detects_changes_in_both_directions_and_stops_on_conflict() {
+    let trial = Trial::new().await;
+    let site = trial.with_a_site_here();
+    let pair = ["sync", "site", "s3://box/site", "--two-way", "--json"];
+    let first = trial.mux(&pair, &[]).await;
+    assert!(first.status.success(), "{}", said(&first));
+
+    std::fs::write(site.join("index.html"), b"<h1>new</h1>\n").unwrap();
+    trial.bucket.put("site/empty", b"now full");
+    trial.bucket.put("site/another", b"new");
+    let dry = trial.mux(&[&pair[..], &["--dry-run"]].concat(), &[]).await;
+    assert!(dry.status.success(), "{}", said(&dry));
+    assert_eq!(
+        String::from_utf8_lossy(&dry.stdout)
+            .matches("sync_plan")
+            .count(),
+        2
+    );
+    assert_eq!(
+        trial.bucket.object("site/index.html").unwrap(),
+        b"<h1>mux</h1>\n"
+    );
+    assert!(!site.join("another").exists());
+    let reverse = ["sync", "--two-way", "s3://box/site/", "./site"];
+    let done = trial.mux(&reverse, &[]).await;
+    assert!(done.status.success(), "{}", said(&done));
+    assert_eq!(
+        trial.bucket.object("site/index.html").unwrap(),
+        b"<h1>new</h1>\n"
+    );
+    assert_eq!(read(&site.join("empty")), b"now full");
+    assert_eq!(read(&site.join("another")), b"new");
+
+    trial.bucket.put("site/another", b"one");
+    std::fs::write(site.join("another"), b"two").unwrap();
+    std::fs::write(site.join("unsent"), b"three").unwrap();
+    trial.bucket.put("site/unfetched", b"four");
+    let conflict = trial.mux(&pair, &[]).await;
+    assert!(!conflict.status.success());
+    let text = String::from_utf8_lossy(&conflict.stdout);
+    assert!(
+        text.contains("conflict") && text.contains("another"),
+        "{text} {}",
+        said(&conflict)
+    );
+    assert_eq!(trial.bucket.object("site/another").unwrap(), b"one");
+    assert_eq!(read(&site.join("another")), b"two");
+    assert!(trial.bucket.object("site/unsent").is_none());
+    assert!(!site.join("unfetched").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_way_sync_never_guesses_the_winner_or_overwrites_an_unknown_file() {
+    let trial = Trial::new().await;
+    let site = trial.with_a_site_here();
+    let pair = ["sync", "site", "s3://box/site", "--two-way"];
+    let dry = trial.mux(&[&pair[..], &["--dry-run"]].concat(), &[]).await;
+    assert!(dry.status.success(), "{}", said(&dry));
+    trial.bucket.put("site/empty", b"other");
+    let conflict = trial.mux(&pair, &[]).await;
+    assert!(!conflict.status.success());
+    assert!(said(&conflict).contains("empty"));
+    assert_eq!(read(&site.join("empty")), b"");
+    std::fs::remove_file(site.join("empty")).unwrap();
+    let restored = trial.mux(&pair, &[]).await;
+    assert!(restored.status.success(), "{}", said(&restored));
+    assert_eq!(read(&site.join("empty")), b"other");
+    std::fs::remove_file(site.join("empty")).unwrap();
+    let restored = trial.mux(&pair, &[]).await;
+    assert!(restored.status.success(), "{}", said(&restored));
+    assert_eq!(read(&site.join("empty")), b"other");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn implicit_directories_cannot_hide_a_mass_deletion() {
     let trial = Trial::new().await;
     std::fs::create_dir(trial.path("empty")).unwrap();
