@@ -1,7 +1,7 @@
 # Commands
 
 This describes the commands of release 0.5.
-Drive uploads and remote sync
+Drive uploads, remote sync and two-way sync
 are available in the source tree after 0.5.0. Release 0.4 talks to this
 version, and knows nothing of cloud storage. Release 0.3 had `cp`, `sync`
 and `probe`, with tickets that carried no secret, and it does not talk to
@@ -600,6 +600,7 @@ with a tab between the step and the path. `.` is the destination itself.
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Say what would be done, and do none of it. |
+| `--two-way` | Merge files in two existing folders and stop if their edits conflict. |
 | `--delete` | Take away what the destination has and the source has not. Without it nothing is ever removed. |
 | `--force` | Go on though more than half of what the destination has would be removed. |
 | `--no-trash` | Keep nothing of what is replaced or removed. |
@@ -629,6 +630,34 @@ allow copying old files into `.mux-trash`. Mux removes destination-only
 files only after the new transfers succeed and only with `--delete`.
 Drive also moves removed items to its bin. With `--no-trash`, removal
 is permanent. Use a dry run before requesting deletions.
+
+### Two-way sync
+
+```sh
+mux sync ./projects gdrive://Projects --two-way --dry-run
+mux sync ./projects gdrive://Projects --two-way
+```
+
+Use two existing local, SSH or cloud folders. Use local paths for
+two folders on the same SSH server. Mux hashes every file on both
+sides with SHA-256, including during a dry run. This can download the
+entire remote folder. Mux reads files selected for replacement again
+before each direction to check for late edits. A new file is copied to
+the other folder. An edit replaces the other copy only when it still
+matches the last successful sync. Differing copies on the first run
+and conflicting edits stop both directions before writing. Resolve the
+differences and run again.
+
+Missing files are restored. Two-way mode rejects `--delete`, `--force`,
+links, overlapping roots and ambiguous names. Keep both folders idle
+while syncing. Each direction has its own report. If the second fails,
+the first may already have copied files. Run the command again.
+
+Mux saves only the common file hashes and relative paths locally under
+`MUX_STAGING/pairs` or in the user's mux staging cache. Keep that folder
+private and outside both roots. Each Drive account has its own comparison.
+Swapping the arguments keeps the same comparison. A dry run or failed
+sync leaves the last comparison unchanged.
 
 ### What keeps a sync from losing files
 

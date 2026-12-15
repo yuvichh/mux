@@ -71,7 +71,7 @@ impl Source {
 /// a name that a manifest cannot hold, such as one that is not UTF-8.
 pub fn index(path: &Path, chunk_size: u32, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<Indexed> {
     let (root, name) = named(path)?;
-    let (sources, skipped) = walk(&root)?;
+    let (sources, skipped, _) = walk(&root)?;
 
     let per_file: Vec<Vec<Hash>> = sources
         .par_iter()
@@ -106,6 +106,8 @@ pub struct Scanned {
     pub root: PathBuf,
     /// Entries that were left out, as [`Indexed::skipped`] counts them.
     pub skipped: usize,
+    /// How many of those were regular mux part files.
+    pub unfinished: usize,
 }
 
 /// Looks at what is at `path` and reads none of it: the files, directories
@@ -117,7 +119,7 @@ pub struct Scanned {
 /// As for [`index`].
 pub fn scan(path: &Path, chunk_size: u32) -> Result<Scanned> {
     let (root, name) = named(path)?;
-    let (sources, skipped) = walk(&root)?;
+    let (sources, skipped, unfinished) = walk(&root)?;
     let entries = sources
         .into_iter()
         .map(|source| (source.entry, source.metadata))
@@ -126,6 +128,7 @@ pub fn scan(path: &Path, chunk_size: u32) -> Result<Scanned> {
         tree: Tree::new(name, chunk_size, entries)?,
         root,
         skipped,
+        unfinished,
     })
 }
 
@@ -177,13 +180,13 @@ fn named(path: &Path) -> Result<(PathBuf, String)> {
 ///
 /// Returns an error if the path, or anything under it, cannot be read.
 pub fn measure(path: &Path) -> Result<u64> {
-    let (sources, _) = walk(&path.canonicalize()?)?;
+    let (sources, _, _) = walk(&path.canonicalize()?)?;
     Ok(sources.iter().map(|source| source.entry.size()).sum())
 }
 
 /// Everything at and under `root` that a manifest records, the root first
 /// and the rest in path order, and the number of things left out.
-fn walk(root: &Path) -> Result<(Vec<Source>, usize)> {
+fn walk(root: &Path) -> Result<(Vec<Source>, usize, usize)> {
     let found = std::fs::metadata(root)?;
     let kind = if found.is_dir() {
         EntryKind::Directory
@@ -194,8 +197,9 @@ fn walk(root: &Path) -> Result<(Vec<Source>, usize)> {
     };
     let mut sources = vec![Source::new(root.to_owned(), String::new(), kind, &found)];
     let mut skipped = 0;
+    let mut unfinished = 0;
     if !found.is_dir() {
-        return Ok((sources, skipped));
+        return Ok((sources, skipped, unfinished));
     }
 
     let mut entries = WalkDir::new(root).min_depth(1).into_iter();
@@ -214,6 +218,7 @@ fn walk(root: &Path) -> Result<(Vec<Source>, usize)> {
         // may name one.
         if entry.file_name().to_str().is_some_and(is_part_name) {
             skipped += 1;
+            unfinished += usize::from(file_type.is_file());
             if file_type.is_dir() {
                 entries.skip_current_dir();
             }
@@ -249,7 +254,7 @@ fn walk(root: &Path) -> Result<(Vec<Source>, usize)> {
         sources.push(Source::new(entry.path().to_owned(), path, kind, &found));
     }
     sources[1..].sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
-    Ok((sources, skipped))
+    Ok((sources, skipped, unfinished))
 }
 
 /// Where the link at `on_disk` points, if it is a link whose target stays

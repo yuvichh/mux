@@ -83,6 +83,10 @@ or `mux sync ./site server:/srv/site --dry-run`.
 The [command reference](docs/commands.md#to-google-drive) covers
 credentials, staging space and resuming an interrupted upload.
 
+[Two-way sync](docs/commands.md#two-way-sync) reads both existing folders
+in full, stops on conflicting edits and restores missing files.
+Preview with `mux sync ./photos gdrive://Photos --two-way --dry-run`.
+
 ## Copy from and to cloud storage in 0.5.0
 
 Amazon S3 and the stores that speak as it does, Google Cloud Storage and

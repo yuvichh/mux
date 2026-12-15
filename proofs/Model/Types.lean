@@ -65,6 +65,25 @@ inductive listing.fate.Fate where
 | Twice : listing.fate.Fate
 | InTheWay : listing.fate.Fate
 
+/-- [model::mirror::reconcile::State]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 6:0-13:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mirror.reconcile.State where
+| Missing : mirror.reconcile.State
+| Original : mirror.reconcile.State
+| Changed : mirror.reconcile.State
+
+/-- [model::mirror::reconcile::Action]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:0-26:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mirror.reconcile.Action where
+| Keep : mirror.reconcile.Action
+| ToLeft : mirror.reconcile.Action
+| ToRight : mirror.reconcile.Action
+| Conflict : mirror.reconcile.Action
+
 /-- [model::mirror::step::Kind]
     Source: 'crates/model/src/mirror/step.rs', lines 11:0-18:1
     Visibility: public -/

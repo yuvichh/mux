@@ -1257,3 +1257,128 @@ fn send_gives_a_ticket_when_it_is_asked_for_one() {
     assert!(why.contains("go with --ticket"), "{why}");
     assert!(!unused.exists());
 }
+
+#[test]
+fn local_two_way_sync_uses_content_even_if_size_and_time_are_identical() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    for folder in ["a", "b"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("file"), b"one").unwrap();
+    }
+    let sync = |from: &str, to: &str| {
+        mux(&key)
+            .current_dir(root)
+            .env("MUX_STAGING", root.join("stage"))
+            .args(["sync", "--two-way", from, to])
+            .output()
+            .unwrap()
+    };
+    let first = sync("a", "b");
+    assert!(first.status.success(), "{first:?}");
+    let time = std::fs::metadata(root.join("b/file"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::fs::write(root.join("a/file"), b"two").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(root.join("a/file"))
+        .unwrap()
+        .set_modified(time)
+        .unwrap();
+    let updated = sync("a", "b");
+    assert!(updated.status.success(), "{updated:?}");
+    assert_eq!(std::fs::read(root.join("b/file")).unwrap(), b"two");
+    assert!(!key.exists());
+    std::fs::create_dir(root.join("a/inside")).unwrap();
+    assert!(!sync("a", "a/inside").status.success());
+    assert!(!sync("a/inside", "a").status.success());
+    std::fs::create_dir(root.join("a/clash")).unwrap();
+    std::fs::write(root.join("b/clash"), b"safe").unwrap();
+    assert!(!sync("a", "b").status.success());
+    assert_eq!(std::fs::read(root.join("b/clash")).unwrap(), b"safe");
+}
+
+#[test]
+fn two_way_sync_keeps_the_state_directory_out_of_both_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for folder in ["left", "stage/pairs"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("left/unsent"), b"keep here").unwrap();
+    let run = |to: &str| {
+        mux(&root.join("no-key"))
+            .current_dir(root)
+            .env("MUX_STAGING", root.join("stage"))
+            .args(["sync", "left", to, "--two-way"])
+            .output()
+            .unwrap()
+    };
+    let refused = run("stage/pairs");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("MUX_STAGING"));
+    assert_eq!(
+        std::fs::read_dir(root.join("stage/pairs")).unwrap().count(),
+        0
+    );
+    #[cfg(unix)]
+    {
+        std::fs::rename(root.join("stage/pairs"), root.join("right")).unwrap();
+        std::os::unix::fs::symlink(root.join("right"), root.join("stage/pairs")).unwrap();
+        let linked = run("right");
+        assert!(!linked.status.success(), "{linked:?}");
+        assert_eq!(std::fs::read_dir(root.join("right")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn failed_second_direction_preserves_the_last_common_digests_for_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for folder in ["a", "b"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+        std::fs::write(root.join(folder).join("file"), b"old").unwrap();
+    }
+    let sync = |flags: &[&str]| {
+        mux(&root.join("no-key"))
+            .current_dir(root)
+            .env("MUX_STAGING", root.join("stage"))
+            .args(["sync", "a", "b", "--two-way"])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    for flag in ["--delete", "--force"] {
+        assert_eq!(sync(&[flag]).status.code(), Some(2));
+    }
+    assert!(!root.join("stage").exists());
+    let first = sync(&[]);
+    assert!(first.status.success(), "{first:?}");
+    let state = std::fs::read_dir(root.join("stage/pairs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let baseline = std::fs::read(&state).unwrap();
+    std::fs::write(root.join("a/only"), b"send").unwrap();
+    std::fs::write(root.join("b/file"), b"edit").unwrap();
+    // Block the backup needed only by the second direction.
+    std::fs::write(root.join("a/.mux-trash"), b"occupied").unwrap();
+    let failed = sync(&[]);
+    assert!(!failed.status.success(), "{failed:?}");
+    assert_eq!(std::fs::read(root.join("b/only")).unwrap(), b"send");
+    assert_eq!(std::fs::read(root.join("a/file")).unwrap(), b"old");
+    assert_eq!(std::fs::read(&state).unwrap(), baseline);
+    std::fs::remove_file(root.join("a/.mux-trash")).unwrap();
+    let retry = sync(&[]);
+    assert!(retry.status.success(), "{retry:?}");
+    assert_eq!(std::fs::read(root.join("a/file")).unwrap(), b"edit");
+    assert_ne!(std::fs::read(&state).unwrap(), baseline);
+    let again = sync(&[]);
+    assert!(again.status.success(), "{again:?}");
+    assert!(again.stdout.is_empty(), "{again:?}");
+}

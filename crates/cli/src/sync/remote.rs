@@ -183,7 +183,8 @@ impl Input<'_> {
             SourceOfSync::Ticket { found, .. } => found.artifact.tree().as_ref().clone(),
         };
         check_source(to, &wanted)?;
-        let (was, plan, implicit_directories) = to.plan(&wanted, options.remove);
+        let (was, mut plan, implicit_directories) = to.plan(&wanted, options.remove);
+        self.select(&mut plan, &wanted, was.as_ref()).await?;
         let looked = Looked {
             plan,
             wanted,

@@ -68,7 +68,7 @@ impl From<Congestion> for mux::net::Congestion {
 }
 
 /// How this machine and others reach each other.
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct Reach {
     /// Address to listen on [default: every address, at a port the system picks]
     #[arg(long, value_name = "ADDR")]

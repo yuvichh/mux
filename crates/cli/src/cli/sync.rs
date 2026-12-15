@@ -17,7 +17,7 @@ use mux::sync::{Input, Looked, Options};
 use std::path::Path;
 use std::time::Duration;
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 pub(super) struct Args {
     /// The place to match: a ticket, web address, file or folder
     #[arg(value_name = "SOURCE")]
@@ -30,6 +30,10 @@ pub(super) struct Args {
     /// Take away what the destination has and the source has not
     #[arg(long)]
     delete: bool,
+
+    /// Merge additions and edits in both folders. Stop on conflicts and restore missing files.
+    #[arg(long, conflicts_with_all = ["delete", "force"])]
+    two_way: bool,
 
     /// Say what would be done, and do none of it
     #[arg(long)]
@@ -52,7 +56,7 @@ pub(super) struct Args {
 
 /// The two rules that keep a sync from losing what a person would want
 /// back, and how to set each aside.
-#[derive(clap::Args)]
+#[derive(clap::Args, Clone)]
 struct Care {
     /// Keep nothing of what is taken away or replaced. Without this it is
     /// moved to a folder named `.mux-trash` inside the destination.
@@ -96,6 +100,9 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         && from.port == to.port
     {
         return misuse("For sync on a single SSH host, run mux there with two local paths.");
+    }
+    if args.two_way {
+        return two_way(args, json, &source, &destination).await;
     }
     if !matches!(
         destination,
@@ -146,6 +153,28 @@ async fn direction(args: &Args, json: bool, to: &Location, input: Input<'_>) -> 
         }
         _ => misuse("Choose a local, SSH or cloud destination."),
     }
+}
+
+async fn two_way(args: &Args, json: bool, left: &Location, right: &Location) -> anyhow::Result<()> {
+    let state = mux::sync::Pair::state(left, right).await?;
+    let first = cp::sync_sources(left, None, cp::Listing::Resuming).await?;
+    let second = cp::sync_sources(right, None, cp::Listing::Resuming).await?;
+    let pair = mux::sync::Pair::compare(state, &first, &second).await?;
+    let mut reverse = args.clone();
+    std::mem::swap(&mut reverse.source, &mut reverse.destination);
+    for (args, to, input) in [
+        (args, right, pair.to_right()),
+        (&reverse, left, pair.to_left()),
+    ] {
+        if !json {
+            eprintln!("{} → {}", args.source, args.destination);
+        }
+        direction(args, json, to, input).await?;
+    }
+    if !args.dry_run {
+        pair.save().context("Could not record the common file hashes. Check the space and permissions in MUX_STAGING.")?;
+    }
+    Ok(())
 }
 
 async fn run_from(args: &Args, json: bool, to: &Path, input: Input<'_>) -> anyhow::Result<()> {

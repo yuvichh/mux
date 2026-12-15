@@ -158,7 +158,40 @@ where
     P: Source + Sink + 'static,
     F: FnOnce(&Arc<Tree>) -> Arc<P>,
 {
-    let planned = plan(&sources, name, chunk_size).await?;
+    copy_selected(sources, name, chunk_size, open, options, observer, None).await
+}
+
+/// Copy a selection whose contents have already been compared. When
+/// supplied, the digests replace the size and time shortcut for all files.
+///
+/// # Errors
+///
+/// As for [`copy`]. A file outside the selection stops the transfer.
+pub async fn copy_selected<P, F>(
+    sources: Vec<Arc<dyn Source>>,
+    name: Option<String>,
+    chunk_size: u32,
+    open: F,
+    options: Options,
+    observer: Observer,
+    selected: Option<&model::mirror::pair::Files>,
+) -> Result<Copied, Error>
+where
+    P: Source + Sink + 'static,
+    F: FnOnce(&Arc<Tree>) -> Arc<P>,
+{
+    let mut planned = plan(&sources, name, chunk_size).await?;
+    if let Some(files) = selected {
+        for (entry, known) in planned.tree.entries().iter().zip(&mut planned.known) {
+            if entry.is_file() {
+                let digest = files.get(&entry.path).ok_or_else(|| {
+                    Error::Changed("The file selection changed. Run sync again.".into())
+                })?;
+                known.digest = Some(*digest);
+                known.validator = digest.to_string().into_bytes();
+            }
+        }
+    }
     let tree = planned.tree.clone();
     observer(Event::Planned {
         bytes: tree.total_size(),
@@ -169,7 +202,11 @@ where
     // Each file that is there with the size and the time the source gives
     // is left alone and not read, whatever the others are: a copy that was
     // cut off fetches what is missing, as one that never ran fetches all.
-    let there = current(&tree, &place).await?;
+    let there = if selected.is_some() {
+        vec![false; tree.entries().len()]
+    } else {
+        current(&tree, &place).await?
+    };
     if all_of_them(&tree, &there) {
         put_the_rest_right(&tree, &place).await?;
         observer(Event::Kept {

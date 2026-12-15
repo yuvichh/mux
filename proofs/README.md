@@ -14,7 +14,13 @@ nothing else, such as which file, offset and length each chunk has, or which
 names a manifest may use.
 
 The theorems are in `Model/`, one file per module, each beginning with a
-plain statement of what it proves.
+plain statement of what it proves. `Model/Reconcile.lean` proves exactly
+when two-way sync keeps both copies, copies in each direction or reports
+a conflict. For each path, swapping the arguments reverses the decision,
+an edit survives, and a successful step brings both copies into agreement
+so the next step does nothing. These results assume accurate digest
+comparisons and faithful reads and writes. They cover the decision for
+a single file. They do not cover filesystem operations or crash recovery.
 
 `Model/Types.lean` and `Model/Funs.lean` are generated from the Rust, by
 [Charon](https://github.com/AeneasVerif/charon) and
@@ -110,7 +116,7 @@ A proof is only as good as what it rests on. Here that is:
 
 - Lean's kernel, and the Rust compiler.
 - Charon and Aeneas: that the Lean they produce means the same as the Rust.
-- What a decision is told. `mirror::step`, `listing::fate` and `object`
+- What a decision is told. `mirror::step`, `mirror::reconcile`, `listing::fate` and `object`
   are each shown one thing and told the rest: whether two files hold the
   same, whether a path was listed before, how much of a file this machine
   holds. The theorems are about a decision that is told the truth. That

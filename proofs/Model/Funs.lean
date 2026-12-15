@@ -1537,6 +1537,200 @@ def listing.fate.is_left_out (fate : listing.fate.Fate) : Result Bool := do
   | listing.fate.Fate.Twice => ok true
   | listing.fate.Fate.InTheWay => ok true
 
+/-- [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::State}::clone]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:9-5:14
+    Visibility: public -/
+def mirror.reconcile.State.Insts.CoreCloneClone.clone
+  (self : mirror.reconcile.State) : Result mirror.reconcile.State := do
+  ok self
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::State}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:9-5:14 -/
+@[reducible]
+def mirror.reconcile.State.Insts.CoreCloneClone : core.clone.Clone
+  mirror.reconcile.State := {
+  clone := mirror.reconcile.State.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::Copy for model::mirror::reconcile::State}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:16-5:20 -/
+@[reducible]
+def mirror.reconcile.State.Insts.CoreMarkerCopy : core.marker.Copy
+  mirror.reconcile.State := {
+  cloneInst := mirror.reconcile.State.Insts.CoreCloneClone
+}
+
+/-- [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::State}::fmt]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:22-5:27
+    Visibility: public -/
+def mirror.reconcile.State.Insts.CoreFmtDebug.fmt
+  (self : mirror.reconcile.State) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mirror.reconcile.State.Missing =>
+    core.fmt.Formatter.write_str f (toStr "Missing")
+  | mirror.reconcile.State.Original =>
+    core.fmt.Formatter.write_str f (toStr "Original")
+  | mirror.reconcile.State.Changed =>
+    core.fmt.Formatter.write_str f (toStr "Changed")
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::State}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:22-5:27 -/
+@[reducible]
+def mirror.reconcile.State.Insts.CoreFmtDebug : core.fmt.Debug
+  mirror.reconcile.State := {
+  fmt := mirror.reconcile.State.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::StructuralPartialEq for model::mirror::reconcile::State}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:29-5:38 -/
+@[reducible]
+def mirror.reconcile.State.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mirror.reconcile.State := {
+}
+
+/-- [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::State> for model::mirror::reconcile::State}::eq]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:29-5:38
+    Visibility: public -/
+def mirror.reconcile.State.Insts.CoreCmpPartialEqState.eq
+  (self : mirror.reconcile.State) (other : mirror.reconcile.State) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::State> for model::mirror::reconcile::State}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:29-5:38 -/
+@[reducible]
+def mirror.reconcile.State.Insts.CoreCmpPartialEqState : core.cmp.PartialEq
+  mirror.reconcile.State mirror.reconcile.State := {
+  eq := mirror.reconcile.State.Insts.CoreCmpPartialEqState.eq
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::Eq for model::mirror::reconcile::State}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:40-5:42 -/
+@[reducible]
+impl_def mirror.reconcile.State.Insts.CoreCmpEq : core.cmp.Eq
+  mirror.reconcile.State := {
+  partialEqInst := mirror.reconcile.State.Insts.CoreCmpPartialEqState
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    mirror.reconcile.State.Insts.CoreCmpEq
+}
+
+/-- [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Action}::clone]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:9-16:14
+    Visibility: public -/
+def mirror.reconcile.Action.Insts.CoreCloneClone.clone
+  (self : mirror.reconcile.Action) : Result mirror.reconcile.Action := do
+  ok self
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Action}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:9-16:14 -/
+@[reducible]
+def mirror.reconcile.Action.Insts.CoreCloneClone : core.clone.Clone
+  mirror.reconcile.Action := {
+  clone := mirror.reconcile.Action.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::Copy for model::mirror::reconcile::Action}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:16-16:20 -/
+@[reducible]
+def mirror.reconcile.Action.Insts.CoreMarkerCopy : core.marker.Copy
+  mirror.reconcile.Action := {
+  cloneInst := mirror.reconcile.Action.Insts.CoreCloneClone
+}
+
+/-- [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Action}::fmt]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:22-16:27
+    Visibility: public -/
+def mirror.reconcile.Action.Insts.CoreFmtDebug.fmt
+  (self : mirror.reconcile.Action) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mirror.reconcile.Action.Keep =>
+    core.fmt.Formatter.write_str f (toStr "Keep")
+  | mirror.reconcile.Action.ToLeft =>
+    core.fmt.Formatter.write_str f (toStr "ToLeft")
+  | mirror.reconcile.Action.ToRight =>
+    core.fmt.Formatter.write_str f (toStr "ToRight")
+  | mirror.reconcile.Action.Conflict =>
+    core.fmt.Formatter.write_str f (toStr "Conflict")
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Action}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:22-16:27 -/
+@[reducible]
+def mirror.reconcile.Action.Insts.CoreFmtDebug : core.fmt.Debug
+  mirror.reconcile.Action := {
+  fmt := mirror.reconcile.Action.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::StructuralPartialEq for model::mirror::reconcile::Action}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:29-16:38 -/
+@[reducible]
+def mirror.reconcile.Action.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mirror.reconcile.Action := {
+}
+
+/-- [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Action> for model::mirror::reconcile::Action}::eq]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:29-16:38
+    Visibility: public -/
+def mirror.reconcile.Action.Insts.CoreCmpPartialEqAction.eq
+  (self : mirror.reconcile.Action) (other : mirror.reconcile.Action) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Action> for model::mirror::reconcile::Action}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:29-16:38 -/
+@[reducible]
+def mirror.reconcile.Action.Insts.CoreCmpPartialEqAction : core.cmp.PartialEq
+  mirror.reconcile.Action mirror.reconcile.Action := {
+  eq := mirror.reconcile.Action.Insts.CoreCmpPartialEqAction.eq
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::Eq for model::mirror::reconcile::Action}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:40-16:42 -/
+@[reducible]
+impl_def mirror.reconcile.Action.Insts.CoreCmpEq : core.cmp.Eq
+  mirror.reconcile.Action := {
+  partialEqInst := mirror.reconcile.Action.Insts.CoreCmpPartialEqAction
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    mirror.reconcile.Action.Insts.CoreCmpEq
+}
+
+/-- [model::mirror::reconcile::decide]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 29:0-43:1
+    Visibility: public -/
+def mirror.reconcile.decide
+  (left : mirror.reconcile.State) (right : mirror.reconcile.State)
+  (equal : Bool) :
+  Result mirror.reconcile.Action
+  := do
+  if equal
+  then ok mirror.reconcile.Action.Keep
+  else
+    match left with
+    | mirror.reconcile.State.Missing =>
+      match right with
+      | mirror.reconcile.State.Missing => ok mirror.reconcile.Action.Keep
+      | mirror.reconcile.State.Original => ok mirror.reconcile.Action.ToLeft
+      | mirror.reconcile.State.Changed => ok mirror.reconcile.Action.ToLeft
+    | mirror.reconcile.State.Original =>
+      match right with
+      | mirror.reconcile.State.Missing => ok mirror.reconcile.Action.ToRight
+      | mirror.reconcile.State.Original => ok mirror.reconcile.Action.Conflict
+      | mirror.reconcile.State.Changed => ok mirror.reconcile.Action.ToLeft
+    | mirror.reconcile.State.Changed =>
+      match right with
+      | mirror.reconcile.State.Missing => ok mirror.reconcile.Action.ToRight
+      | mirror.reconcile.State.Original => ok mirror.reconcile.Action.ToRight
+      | mirror.reconcile.State.Changed => ok mirror.reconcile.Action.Conflict
+
 /-- [model::mirror::step::{impl core::clone::Clone for model::mirror::step::Kind}::clone]:
     Source: 'crates/model/src/mirror/step.rs', lines 10:9-10:14
     Visibility: public -/

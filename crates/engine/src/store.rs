@@ -672,13 +672,13 @@ fn slot_of(digests: &mut [Option<Hash>], index: u64) -> Option<&mut Option<Hash>
 }
 
 /// Computes a digest of the kind that was given, over a whole file.
-enum Hasher {
+pub(crate) enum Hasher {
     Blake3(Box<blake3::Hasher>),
     Sha256(Box<ring::digest::Context>),
 }
 
 impl Hasher {
-    fn new(kind: &FileDigest) -> Self {
+    pub(crate) fn new(kind: &FileDigest) -> Self {
         match kind {
             FileDigest::Blake3(_) => Self::Blake3(Box::default()),
             FileDigest::Sha256(_) => {
@@ -688,7 +688,7 @@ impl Hasher {
         }
     }
 
-    fn update(&mut self, bytes: &[u8]) {
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
         match self {
             Self::Blake3(hasher) => {
                 hasher.update(bytes);
@@ -697,7 +697,7 @@ impl Hasher {
         }
     }
 
-    fn finish(self) -> FileDigest {
+    pub(crate) fn finish(self) -> FileDigest {
         match self {
             Self::Blake3(hasher) => {
                 FileDigest::Blake3(Hash::from_bytes(*hasher.finalize().as_bytes()))

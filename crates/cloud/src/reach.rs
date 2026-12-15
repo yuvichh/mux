@@ -26,6 +26,34 @@ pub struct Store {
 }
 
 impl Store {
+    /// A local identifier for the namespace in which a URL is resolved.
+    /// Bind the last successful sync to the Drive root, custom endpoint
+    /// or storage account, even if two URLs are written identically.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if Drive cannot identify the account root.
+    pub async fn namespace(place: &Cloud) -> Result<model::artifact::Hash, Failure> {
+        let said = from_the_environment;
+        let id = match place.scheme.as_str() {
+            "gdrive" => Some(
+                crate::drive::Drive::new(&said)?
+                    .directory("", false)
+                    .await?
+                    .ok_or_else(|| {
+                        Failure::Fatal("Check access to the root of Google Drive.".into())
+                    })?,
+            ),
+            "s3" => said("AWS_ENDPOINT_URL_S3").or_else(|| said("AWS_ENDPOINT_URL")),
+            "gs" => said("STORAGE_EMULATOR_HOST"),
+            "az" => {
+                said("AZURE_STORAGE_CONNECTION_STRING").or_else(|| said("AZURE_STORAGE_ACCOUNT"))
+            }
+            _ => None,
+        };
+        Ok(model::artifact::Hash::of(id.unwrap_or_default().as_bytes()))
+    }
+
     pub(crate) fn named(&self, key: &str) -> String {
         if self.before.ends_with('/') {
             format!("{}{key}", self.before)
