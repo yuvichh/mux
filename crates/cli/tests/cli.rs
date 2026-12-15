@@ -1590,3 +1590,39 @@ fn failed_second_direction_preserves_the_last_common_digests_for_retry() {
     assert!(again.status.success(), "{again:?}");
     assert!(again.stdout.is_empty(), "{again:?}");
 }
+
+#[test]
+fn filters_leave_excluded_content_out_of_each_offered_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tmp.path().join("tree");
+    std::fs::create_dir_all(tree.join("cache")).unwrap();
+    std::fs::write(tree.join("keep"), b"yes").unwrap();
+    std::fs::write(tree.join("cache/keep"), b"private").unwrap();
+    std::fs::write(tree.join("scratch.tmp"), b"excluded").unwrap();
+    for cmd in ["cp", "seed", "send"] {
+        let mut command = mux(&tmp.path().join("sender.key"));
+        command.arg(cmd).arg(&tree);
+        match cmd {
+            "cp" => {
+                command.arg("peer:");
+            }
+            "send" => {
+                command.arg("--ticket");
+            }
+            _ => {}
+        }
+        let (sender, ticket) =
+            ticket_from(command.args(["--once", "--exclude", "cache/", "--exclude", "*.tmp"]));
+        let out = tmp.path().join(cmd);
+        let received = get(&tmp.path().join("reader.key"), &ticket, &out)
+            .output()
+            .unwrap();
+        assert!(received.status.success());
+        assert!(ended(sender).success());
+        assert_eq!(
+            files_under(&out),
+            BTreeMap::from([("tree/keep".into(), b"yes".to_vec())])
+        );
+        assert!(!out.join("tree/cache").exists());
+    }
+}

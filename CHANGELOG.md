@@ -5,6 +5,8 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Filter copies, syncs and offers with `--include`, `--exclude` and
+  `--exclude-from`. Sync protects excluded files from deletion by default.
 - Upload binary files and folders to Google Drive with `mux cp`. Rerun
   interrupted uploads to resume. Mux checks Drive's SHA-256 on completion.
 - Copy a peer ticket directly to a cloud folder or an SSH server.

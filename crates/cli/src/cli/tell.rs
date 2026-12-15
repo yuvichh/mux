@@ -18,6 +18,11 @@ const VERSION: u8 = 1;
 #[derive(Debug, Serialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub(super) enum Line<'a> {
+    /// One excluded file or entire excluded directory.
+    Excluded {
+        place: &'a str,
+        path: &'a str,
+    },
     /// A copy begins, and this is what there is to copy.
     Start {
         source: &'a str,
@@ -399,7 +404,7 @@ mod tests {
         lines
     }
 
-    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 8] {
+    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 9] {
         [
             Line::Entry {
                 path,
@@ -431,6 +436,10 @@ mod tests {
                 message: "it said no",
                 hint: Some("run it again"),
             },
+            Line::Excluded {
+                place: source,
+                path,
+            },
         ]
     }
 
@@ -458,6 +467,7 @@ mod tests {
             Line::Protocol { .. } => 16,
             Line::Id { .. } => 17,
             Line::Error { .. } => 18,
+            Line::Excluded { .. } => 19,
         }
     }
 
@@ -511,7 +521,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=18).collect::<Vec<_>>(),
+            (0..=19).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

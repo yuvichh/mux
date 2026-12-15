@@ -250,7 +250,6 @@ rustls-webpki
 rustversion
 ryu
 salsa20
-same-file
 scopeguard: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 scrypt
 security-framework: x86_64-apple-darwin, aarch64-apple-darwin
@@ -329,11 +328,9 @@ utf8_iter
 utf8parse
 utf_types
 uuid
-walkdir
 want
 webpki-roots
 widestring: x86_64-pc-windows-msvc
-winapi-util: x86_64-pc-windows-msvc
 windows: x86_64-pc-windows-msvc
 windows-collections: x86_64-pc-windows-msvc
 windows-core: x86_64-pc-windows-msvc

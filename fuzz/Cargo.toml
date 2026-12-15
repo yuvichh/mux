@@ -76,3 +76,10 @@ path = "fuzz_targets/sftp.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "exclude"
+path = "fuzz_targets/exclude.rs"
+test = false
+doc = false
+bench = false

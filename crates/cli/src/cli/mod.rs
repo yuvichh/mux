@@ -4,6 +4,7 @@
 mod cp;
 mod exit;
 mod files;
+mod filters;
 mod get;
 #[cfg(test)]
 mod page;

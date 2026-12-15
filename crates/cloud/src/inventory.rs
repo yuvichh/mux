@@ -6,6 +6,7 @@ use crate::{Store, join, prefix};
 use model::artifact::{
     DEFAULT_CHUNK_SIZE, Entry, EntryKind, EntryMetadata, Timestamp, Tree, is_safe_component,
 };
+use model::filter::Selection;
 use model::listing::{self, Listed};
 use model::mirror;
 use model::place::Failure;
@@ -84,6 +85,21 @@ impl Store {
     ///
     /// Refuses incomplete or ambiguous listings.
     pub async fn inventory(&self, root: &str, name: &str) -> Result<Inventory, Failure> {
+        self.inventory_filtered(root, name, &mut Selection::default())
+            .await
+    }
+
+    /// Inspect selected paths, without looking up excluded objects.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::inventory`] on the selected paths.
+    pub async fn inventory_filtered(
+        &self,
+        root: &str,
+        name: &str,
+        selection: &mut Selection,
+    ) -> Result<Inventory, Failure> {
         let mut inventory = Inventory {
             store: self.clone(),
             root: root.to_owned(),
@@ -109,7 +125,9 @@ impl Store {
                 item.id
             };
             exists = true;
-            inventory.list_drive(drive, id, &mut listed).await?;
+            inventory
+                .list_drive(drive, id, &mut listed, selection)
+                .await?;
         } else {
             let one = if root.is_empty() {
                 None
@@ -141,6 +159,10 @@ impl Store {
                     .strip_prefix(&below)
                     .ok_or_else(unsafe_listing)?;
                 if path.is_empty() || mirror::in_trash(path) {
+                    continue;
+                }
+                if selection.skip_key(path.trim_end_matches('/'), entry.metadata().is_dir()) {
+                    exists = true;
                     continue;
                 }
                 if !entry.metadata().is_file() {
@@ -179,6 +201,7 @@ impl Inventory {
         drive: &crate::drive::Drive,
         id: String,
         listed: &mut Vec<Listed>,
+        selection: &mut Selection,
     ) -> Result<(), Failure> {
         let mut todo = vec![(String::new(), id)];
         let mut visited = HashSet::new();
@@ -196,6 +219,9 @@ impl Inventory {
                         continue;
                     }
                     return Err(unsafe_listing());
+                }
+                if selection.skip(&path, item.folder()) {
+                    continue;
                 }
                 if self
                     .versions

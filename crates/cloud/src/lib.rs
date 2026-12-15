@@ -36,6 +36,7 @@ pub use reach::Store;
 pub use stored::Stored;
 
 use model::artifact::FileDigest;
+use model::filter::Selection;
 use model::location::{Cloud, Protocol};
 use model::place::Failure;
 use reach::Signing;
@@ -86,13 +87,26 @@ impl Objects {
     /// needs to be told, if the store cannot be reached or refuses, or if
     /// nothing is at the path.
     pub async fn find(place: &Cloud, digest: Option<FileDigest>) -> Result<Self, Failure> {
+        Self::find_filtered(place, digest, &mut Selection::default()).await
+    }
+
+    /// Read the selected entries of a cloud folder.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::find`] on the selected paths.
+    pub async fn find_filtered(
+        place: &Cloud,
+        digest: Option<FileDigest>,
+        selection: &mut Selection,
+    ) -> Result<Self, Failure> {
         let said = reach::from_the_environment;
         let reached = reach::store(place, &said, Signing::IfAKeyIsSeen).await?;
         let asked = Asked {
             digest,
             refused: reached.refused,
         };
-        let first = match Self::look(reached.operator, place, asked).await {
+        let first = match Self::look_filtered(reached.operator, place, asked, selection).await {
             Ok(found) => return Ok(found),
             Err(stopped) if stopped.refused && reached.unsigned => stopped.why,
             Err(stopped) => return Err(stopped.why),
@@ -105,7 +119,7 @@ impl Objects {
             return Err(first);
         }
         let signed = reach::store(place, &said, Signing::Always).await?;
-        let again = Self::look(signed.operator, place, asked).await;
+        let again = Self::look_filtered(signed.operator, place, asked, selection).await;
         // If that finds no key either, the first refusal is what says
         // what to do.
         again.map_err(|_| first)

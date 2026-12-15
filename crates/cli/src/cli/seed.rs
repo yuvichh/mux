@@ -17,6 +17,9 @@ const RELAY_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(clap::Args)]
 pub(super) struct Args {
+    #[command(flatten)]
+    filters: super::filters::Args,
+
     /// Files or directories to offer
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
@@ -40,9 +43,15 @@ pub(super) struct Args {
 impl Args {
     /// What `mux cp PATH... peer:` means: these paths, offered as `seed`
     /// offers them when it is told nothing more.
-    pub(super) fn of(paths: Vec<PathBuf>, reach: Reach, sharing: Sharing) -> Self {
+    pub(super) fn of(
+        paths: Vec<PathBuf>,
+        reach: Reach,
+        sharing: Sharing,
+        filters: super::filters::Args,
+    ) -> Self {
         Self {
             paths,
+            filters,
             reach,
             sharing,
             advertise: Vec::new(),
@@ -61,6 +70,7 @@ pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::R
         ));
     }
 
+    let rules = args.filters.read()?;
     // Bind first so a busy port is reported before any hashing starts.
     let node = super::node(key, &args.reach).await?;
     let advertised = advertised(&node, &args.reach, &args.advertise).await;
@@ -69,6 +79,8 @@ pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::R
         let offered = Offered {
             path,
             chunk_size: args.chunk_size,
+            rules: &rules,
+            json,
             origins: &[],
         };
         shares.push(offer(&node, &offered, &advertised, &args.sharing, json).await?);
@@ -114,6 +126,8 @@ pub(super) async fn advertised(node: &Node, reach: &Reach, requested: &[String])
 pub(super) struct Offered<'a> {
     /// The file or the folder.
     pub(super) path: &'a Path,
+    pub(super) rules: &'a mux::filter::Rules,
+    pub(super) json: bool,
     pub(super) chunk_size: u32,
     /// Web addresses that hold the same file, for the ticket to name too.
     pub(super) origins: &'a [String],
@@ -164,7 +178,9 @@ pub(super) async fn index_and_seed(
     access: Access,
 ) -> anyhow::Result<Arc<Share>> {
     let (path, chunk_size) = (offered.path, offered.chunk_size);
-    let total = store::measure(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut selection = mux::filter::Selection::new(offered.rules);
+    let total = store::measure_filtered(path, &mut selection)
+        .with_context(|| format!("cannot read {}", path.display()))?;
     let bar = ui::bytes_bar(total, "hashing");
     let hashed = Arc::new(AtomicU64::new(0));
 
@@ -172,9 +188,16 @@ pub(super) async fn index_and_seed(
         let path = path.to_path_buf();
         let hashed = hashed.clone();
         move || {
-            store::index(&path, chunk_size, &|bytes| {
-                hashed.fetch_add(bytes, Ordering::Relaxed);
-            })
+            selection.excluded.clear();
+            let indexed = store::index_filtered(
+                &path,
+                chunk_size,
+                &|bytes| {
+                    hashed.fetch_add(bytes, Ordering::Relaxed);
+                },
+                &mut selection,
+            );
+            (indexed, selection.excluded)
         }
     });
     tokio::pin!(task);
@@ -187,10 +210,10 @@ pub(super) async fn index_and_seed(
         }
     };
     bar.finish_and_clear();
-    let indexed = indexed
-        .context("hashing was interrupted")?
-        .with_context(|| format!("cannot index {}", path.display()))?;
+    let (indexed, excluded) = indexed.context("hashing was interrupted")?;
+    let indexed = indexed.with_context(|| format!("cannot index {}", path.display()))?;
 
+    super::filters::report(offered.json, &path.to_string_lossy(), &excluded);
     if indexed.skipped > 0 {
         let entries = match indexed.skipped {
             1 => "1 entry".to_owned(),

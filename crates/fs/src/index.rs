@@ -5,11 +5,11 @@ use model::artifact::{
     Artifact, Entry, EntryKind, EntryMetadata, Hash, Manifest, PERMISSION_BITS, Tree, is_part_name,
     to_usize,
 };
+use model::filter::Selection;
 use model::mirror::TRASH;
 use rayon::prelude::*;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 /// The result of hashing a local file or directory.
 #[derive(Debug)]
@@ -70,8 +70,23 @@ impl Source {
 /// Returns an error if the path cannot be read, is neither a file nor a directory, or contains
 /// a name that a manifest cannot hold, such as one that is not UTF-8.
 pub fn index(path: &Path, chunk_size: u32, on_bytes: &(dyn Fn(u64) + Sync)) -> Result<Indexed> {
+    index_filtered(path, chunk_size, on_bytes, &mut Selection::default())
+}
+
+/// Hashes only the selected entries of a folder.
+/// Excluded directories are never opened.
+///
+/// # Errors
+///
+/// As for [`index`] on the selected paths.
+pub fn index_filtered(
+    path: &Path,
+    chunk_size: u32,
+    on_bytes: &(dyn Fn(u64) + Sync),
+    selection: &mut Selection,
+) -> Result<Indexed> {
     let (root, name) = named(path)?;
-    let (sources, skipped, _) = walk(&root)?;
+    let (sources, skipped, _) = walk(&root, selection)?;
 
     let per_file: Vec<Vec<Hash>> = sources
         .par_iter()
@@ -118,8 +133,18 @@ pub struct Scanned {
 ///
 /// As for [`index`].
 pub fn scan(path: &Path, chunk_size: u32) -> Result<Scanned> {
+    scan_filtered(path, chunk_size, &mut Selection::default())
+}
+
+/// Describes only the selected entries of a folder.
+/// Excluded directories are never opened.
+///
+/// # Errors
+///
+/// As for [`scan`] on the selected paths.
+pub fn scan_filtered(path: &Path, chunk_size: u32, selection: &mut Selection) -> Result<Scanned> {
     let (root, name) = named(path)?;
-    let (sources, skipped, unfinished) = walk(&root)?;
+    let (sources, skipped, unfinished) = walk(&root, selection)?;
     let entries = sources
         .into_iter()
         .map(|source| (source.entry, source.metadata))
@@ -180,13 +205,23 @@ fn named(path: &Path) -> Result<(PathBuf, String)> {
 ///
 /// Returns an error if the path, or anything under it, cannot be read.
 pub fn measure(path: &Path) -> Result<u64> {
-    let (sources, _, _) = walk(&path.canonicalize()?)?;
+    measure_filtered(path, &mut Selection::default())
+}
+
+/// Counts bytes in the selected entries of a folder.
+/// Excluded directories are never opened.
+///
+/// # Errors
+///
+/// As for [`measure`] on the selected paths.
+pub fn measure_filtered(path: &Path, selection: &mut Selection) -> Result<u64> {
+    let (sources, _, _) = walk(&path.canonicalize()?, selection)?;
     Ok(sources.iter().map(|source| source.entry.size()).sum())
 }
 
 /// Everything at and under `root` that a manifest records, the root first
 /// and the rest in path order, and the number of things left out.
-fn walk(root: &Path) -> Result<(Vec<Source>, usize, usize)> {
+fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, usize)> {
     let found = std::fs::metadata(root)?;
     let kind = if found.is_dir() {
         EntryKind::Directory
@@ -202,56 +237,59 @@ fn walk(root: &Path) -> Result<(Vec<Source>, usize, usize)> {
         return Ok((sources, skipped, unfinished));
     }
 
-    let mut entries = WalkDir::new(root).min_depth(1).into_iter();
-    while let Some(entry) = entries.next() {
-        let entry = entry.map_err(std::io::Error::from)?;
-        let file_type = entry.file_type();
-        // What a sync took away from this folder is not part of what the
-        // folder holds.
-        if entry.depth() == 1 && entry.file_name() == TRASH {
-            if file_type.is_dir() {
-                entries.skip_current_dir();
-            }
-            continue;
+    // Decide in the parent, before asking the OS to open a directory.
+    let mut pending = vec![root.to_owned()];
+    while let Some(directory) = pending.pop() {
+        if !directory.symlink_metadata()?.is_dir() {
+            return Err(unsupported(
+                &directory,
+                "changed while being listed. Try again",
+            ));
         }
-        // A part file is this program's own unfinished work, and no manifest
-        // may name one.
-        if entry.file_name().to_str().is_some_and(is_part_name) {
-            skipped += 1;
-            unfinished += usize::from(file_type.is_file());
-            if file_type.is_dir() {
-                entries.skip_current_dir();
+        for item in std::fs::read_dir(&directory)? {
+            let entry = item?;
+            let file_type = entry.file_type()?;
+            if directory == root && entry.file_name() == TRASH {
+                continue;
             }
-            continue;
-        }
-        let relative = entry
-            .path()
-            .strip_prefix(root)
-            .map_err(|_| unsupported(entry.path(), "is outside the indexed directory"))?;
-        let names: Vec<&str> = relative
-            .iter()
-            .map(|c| c.to_str())
-            .collect::<Option<_>>()
-            .ok_or_else(|| unsupported(entry.path(), "has a non-UTF-8 name"))?;
-        let path = names.join("/");
-        // Asked of the file system directly, not taken from the walk. On
-        // Windows the walk hands back what the parent directory has on
-        // record for the entry, which can be out of date for a moment after
-        // the entry changes. A link is not followed: this describes the link
-        // itself.
-        let found = std::fs::symlink_metadata(entry.path())?;
+            let on_disk = entry.path();
+            let relative = on_disk
+                .strip_prefix(root)
+                .map_err(|_| unsupported(&on_disk, "is outside the indexed directory"))?;
+            let names: Vec<&str> = relative
+                .iter()
+                .map(|c| c.to_str())
+                .collect::<Option<_>>()
+                .ok_or_else(|| unsupported(&on_disk, "has a non-UTF-8 name"))?;
+            let path = names.join("/");
+            if selection.skip(&path, file_type.is_dir()) {
+                continue;
+            }
+            if entry.file_name().to_str().is_some_and(is_part_name) {
+                skipped += 1;
+                unfinished += usize::from(file_type.is_file());
+                continue;
+            }
+            // Asked of the file system directly, not taken from the walk. On
+            // Windows the walk hands back what the parent directory has on
+            // record for the entry, which can be out of date for a moment after
+            // the entry changes. A link is not followed: this describes the link
+            // itself.
+            let found = std::fs::symlink_metadata(&on_disk)?;
 
-        let kind = if file_type.is_dir() {
-            EntryKind::Directory
-        } else if file_type.is_file() {
-            EntryKind::File { size: found.len() }
-        } else if let Some(target) = link_target(entry.path(), &path) {
-            EntryKind::Symlink { target }
-        } else {
-            skipped += 1;
-            continue;
-        };
-        sources.push(Source::new(entry.path().to_owned(), path, kind, &found));
+            let kind = if file_type.is_dir() {
+                pending.push(on_disk.clone());
+                EntryKind::Directory
+            } else if file_type.is_file() {
+                EntryKind::File { size: found.len() }
+            } else if let Some(target) = link_target(&on_disk, &path) {
+                EntryKind::Symlink { target }
+            } else {
+                skipped += 1;
+                continue;
+            };
+            sources.push(Source::new(on_disk, path, kind, &found));
+        }
     }
     sources[1..].sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
     Ok((sources, skipped, unfinished))

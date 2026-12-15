@@ -1045,3 +1045,50 @@ async fn live_mount_reads_a_bucket_on_demand_and_unmounts() {
     assert!(status.success(), "{status}");
     assert!(std::fs::read_dir(target).unwrap().next().is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn filters_skip_cloud_objects_and_protect_them_during_sync() {
+    let trial = Trial::new().await;
+    let copied = trial
+        .mux(&["cp", "s3://box/site", "out/", "--exclude", "css/"], &[])
+        .await;
+    assert!(copied.status.success(), "{}", said(&copied));
+    assert!(!trial.path("out/site/css").exists());
+    assert_eq!(trial.reads_of("/css/main.css"), 0);
+    let site = trial.with_a_site_here();
+    trial.bucket.put("dest/old/keep.tmp", b"protected");
+    trial.bucket.put("dest/old/remove", b"old");
+    let args = [
+        "sync",
+        site.to_str().unwrap(),
+        "s3://box/dest/",
+        "--delete",
+        "--exclude",
+        "css/",
+        "--exclude",
+        "*.tmp",
+        "--force",
+        "--no-trash",
+        "--json",
+    ];
+    let synced = trial.mux(&args, &[]).await;
+    assert!(synced.status.success(), "{}", said(&synced));
+    assert!(trial.bucket.object("dest/old/remove").is_none());
+    assert!(trial.bucket.object("dest/css/main.css").is_none());
+    assert_eq!(
+        trial.bucket.object("dest/old/keep.tmp").unwrap(),
+        b"protected"
+    );
+    assert!(
+        !trial
+            .bucket
+            .asked()
+            .iter()
+            .any(|a| a.target.ends_with("old/keep.tmp"))
+    );
+    let cleared = trial
+        .mux(&[&args[..], &["--delete-excluded"]].concat(), &[])
+        .await;
+    assert!(cleared.status.success(), "{}", said(&cleared));
+    assert!(trial.bucket.object("dest/old/keep.tmp").is_none());
+}

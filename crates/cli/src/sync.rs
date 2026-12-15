@@ -5,8 +5,10 @@
 //! the last successful comparison determines which files can be replaced.
 
 use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Timestamp, Tree};
+use crate::filter::{Rules, Selection};
 use crate::mirror::{self, Plan, Step};
 use crate::place::{Observer, Sink, Source};
+use std::collections::BTreeSet;
 #[cfg(any(feature = "ssh", feature = "cloud"))]
 mod remote;
 #[cfg(any(feature = "ssh", feature = "cloud"))]
@@ -46,6 +48,8 @@ pub struct Looked {
     pub wanted: Tree,
     /// What the destination holds, if it holds anything.
     pub was: Option<Tree>,
+    /// Destination paths protected by filters, relative to the sync root.
+    pub excluded: BTreeSet<String>,
     /// The destination, as a path from the root of the file system.
     destination: PathBuf,
     implicit_directories: bool,
@@ -159,7 +163,11 @@ pub async fn sync(
 
 /// A source of a one-way sync, with the verified snapshot for a ticket.
 #[derive(Debug)]
-pub struct Input<'a>(SourceOfSync<'a>, Option<pair::Selection<'a>>);
+pub struct Input<'a> {
+    source: SourceOfSync<'a>,
+    selected: Option<pair::Selection<'a>>,
+    protected: Rules,
+}
 
 #[derive(Debug)]
 enum SourceOfSync<'a> {
@@ -174,7 +182,18 @@ enum SourceOfSync<'a> {
 impl<'a> Input<'a> {
     /// Reads from one or more ordinary sources that hold the same files.
     pub fn places(sources: &'a [Arc<dyn Source>]) -> Self {
-        Self(SourceOfSync::Places(sources), None)
+        Self {
+            source: SourceOfSync::Places(sources),
+            selected: None,
+            protected: Rules::default(),
+        }
+    }
+
+    /// Apply these rules when inspecting a local destination.
+    #[must_use]
+    pub fn protect(mut self, rules: &Rules) -> Self {
+        self.protected = rules.clone();
+        self
     }
 
     /// Finds the snapshot a ticket identifies and verifies its manifest.
@@ -184,14 +203,15 @@ impl<'a> Input<'a> {
     /// Returns an error if no peer can supply that manifest.
     pub async fn ticket(node: &'a Arc<Node>, ticket: &'a Ticket) -> crate::Result<Self> {
         let found = swarm::find(node, ticket).await?;
-        Ok(Self(
-            SourceOfSync::Ticket {
+        Ok(Self {
+            source: SourceOfSync::Ticket {
                 node,
                 ticket,
                 found,
             },
-            None,
-        ))
+            selected: None,
+            protected: Rules::default(),
+        })
     }
 
     /// Plans a sync into the exact destination without changing its contents.
@@ -219,7 +239,7 @@ impl<'a> Input<'a> {
             .to_owned();
         // A trailing slash makes symlink_metadata follow a directory link on Unix.
         let destination = destination.with_file_name(&name);
-        let wanted = match &self.0 {
+        let wanted = match &self.source {
             SourceOfSync::Places(sources) => {
                 let plan = engine::plan(sources, Some(name), DEFAULT_CHUNK_SIZE)
                     .await
@@ -230,7 +250,7 @@ impl<'a> Input<'a> {
                 store::as_kept_under(found.artifact.tree(), &name)?
             }
         };
-        let was = there(destination.clone()).await?;
+        let (was, excluded) = there(destination.clone(), self.protected.clone()).await?;
         let reserved = |tree: &Tree| {
             tree.entries()
                 .iter()
@@ -246,11 +266,13 @@ impl<'a> Input<'a> {
             )));
         }
         let mut plan = mirror::plan(&wanted, was.as_ref(), remove);
-        self.select(&mut plan, &wanted, was.as_ref()).await?;
+        self.select(&mut plan, &wanted, was.as_ref(), &excluded)
+            .await?;
         Ok(Looked {
             plan,
             wanted,
             was,
+            excluded,
             destination,
             implicit_directories: false,
         })
@@ -320,8 +342,9 @@ impl<'a> Input<'a> {
         plan: &mut Plan,
         source: &Tree,
         destination: Option<&Tree>,
+        excluded: &BTreeSet<String>,
     ) -> Result<(), Error> {
-        if let Some(selected) = &self.1
+        if let Some(selected) = &self.selected
             && (!selected.updates.select(plan, source, destination)
                 || !selected.unchanged(destination).await?)
         {
@@ -329,7 +352,9 @@ impl<'a> Input<'a> {
                 "The folders changed during sync. Check the paths and run sync again.".into(),
             ));
         }
-        Ok(())
+        plan.protect(source, destination, excluded).map_err(|path| Error::Stopped(format!(
+            "Copying {path:?} would overwrite an excluded path. Adjust the filters or rename the source."
+        )))
     }
 
     async fn bring<P: Source + Sink + 'static>(
@@ -340,7 +365,7 @@ impl<'a> Input<'a> {
         limits: engine::Options,
         observer: Observer,
     ) -> Result<Copied, Error> {
-        let copied = match self.0 {
+        let copied = match self.source {
             SourceOfSync::Places(sources) => {
                 let parts = sources
                     .iter()
@@ -352,7 +377,7 @@ impl<'a> Input<'a> {
                     open,
                     limits,
                     observer,
-                    self.1.map(|selected| &selected.updates.files),
+                    self.selected.map(|selected| &selected.updates.files),
                 )
                 .await?
             }
@@ -373,7 +398,7 @@ impl<'a> Input<'a> {
 
 /// What is at the destination now, as this system keeps it. Nothing, if
 /// nothing is there.
-async fn there(path: PathBuf) -> Result<Option<Tree>, Error> {
+async fn there(path: PathBuf, rules: Rules) -> Result<(Option<Tree>, BTreeSet<String>), Error> {
     tokio::task::spawn_blocking(move || {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
             return Err(Error::Stopped(format!(
@@ -381,11 +406,18 @@ async fn there(path: PathBuf) -> Result<Option<Tree>, Error> {
                 path.display()
             )));
         }
-        match store::scan(&path, DEFAULT_CHUNK_SIZE) {
-            Ok(scanned) => Ok(Some(store::as_kept(&scanned.tree)?)),
-            Err(store::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        let mut selection = Selection::new(&rules);
+        let tree = match store::scan_filtered(&path, DEFAULT_CHUNK_SIZE, &mut selection) {
+            Ok(scanned) => Some(store::as_kept(&scanned.tree)?),
+            Err(store::Error::Io(e))
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && !path.try_exists().unwrap_or(true) =>
+            {
+                None
+            }
+            Err(e) => return Err(e.into()),
+        };
+        Ok((tree, selection.excluded))
     })
     .await
     .map_err(|stopped| cut_short(&stopped))?

@@ -8,6 +8,7 @@ use super::tell::{self, Line};
 use super::{Reach, Sharing, seed, ui};
 use anyhow::Context;
 use mux::artifact::{DEFAULT_CHUNK_SIZE, FileDigest, Tree};
+use mux::filter::{Rules, Selection};
 use mux::origins::Origin;
 use mux::place::{Event, Observer, Source, Verification};
 use mux::store::Folder;
@@ -19,6 +20,9 @@ use std::time::{Duration, Instant};
 
 #[derive(clap::Args)]
 pub(super) struct Args {
+    #[command(flatten)]
+    filters: super::filters::Args,
+
     /// What to copy, and last of all where to put it: `peer:` offers it to
     /// other machines
     // Not `num_args = 2..`: that counts the places between two flags, and
@@ -94,6 +98,7 @@ impl Args {
         Self {
             node,
             places: sources,
+            filters: super::filters::Args::default(),
             hash: None,
             mirror: Vec::new(),
             streams: 8,
@@ -131,7 +136,8 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
     // with one written wrong copies nothing.
     let located: Result<Vec<Location>, _> = from.iter().map(|place| mux::locate(place)).collect();
     let sources = located?;
-    if let Some(why) = options_refused(&args, &sources) {
+    let rules = args.filters.read()?;
+    if let Some(why) = options_refused(&args, &sources, &rules) {
         return misuse(why);
     }
     // Made when the first ticket is met: a copy that has to do with no
@@ -171,6 +177,7 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
         };
         let from = source.to_string();
         let copy = Copy {
+            rules: &rules,
             from: &from,
             to,
             args: &args,
@@ -216,7 +223,7 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
             path: report.root,
             origin: None,
         }));
-        outcome = keep_offering(&node, &args, &passed_on, &saved, json).await;
+        outcome = keep_offering(&node, &args, &passed_on, &saved, json, &rules).await;
     }
     if let Some(node) = node {
         super::leave(&node).await;
@@ -294,7 +301,16 @@ fn say_fetched(report: &Report, origins: &[Origin]) {
 }
 
 /// Check source and sharing options before connecting to any destination.
-fn options_refused(args: &Args, sources: &[Location]) -> Option<&'static str> {
+fn options_refused(args: &Args, sources: &[Location], rules: &Rules) -> Option<&'static str> {
+    if !rules.is_empty()
+        && sources
+            .iter()
+            .any(|s| matches!(s, Location::Ticket(_) | Location::Web(_)))
+    {
+        return Some(
+            "Filters require folder sources. Remove the filters or apply them when offering a folder.",
+        );
+    }
     if (args.hash.is_some() || !args.mirror.is_empty()) && matches!(sources, [Location::Ticket(_)])
     {
         return Some("A ticket already gives the digests and sources. Remove --hash and --mirror.");
@@ -328,6 +344,7 @@ async fn keep_offering(
     passed_on: &[Report],
     saved: &[Saved],
     json: bool,
+    rules: &Rules,
 ) -> anyhow::Result<()> {
     let listed: Vec<_> = passed_on
         .iter()
@@ -342,6 +359,8 @@ async fn keep_offering(
         for copy in saved {
             let offered = seed::Offered {
                 path: &copy.path,
+                rules,
+                json,
                 chunk_size: DEFAULT_CHUNK_SIZE,
                 origins: copy.origin.as_slice(),
             };
@@ -383,7 +402,12 @@ async fn offer(args: Args, json: bool, key: Option<&Path>) -> anyhow::Result<()>
             }
         }
     }
-    seed::run(seed::Args::of(paths, args.reach, args.sharing), key, json).await
+    seed::run(
+        seed::Args::of(paths, args.reach, args.sharing, args.filters),
+        key,
+        json,
+    )
+    .await
 }
 
 /// What `location` holds, as sources to copy from. `to` is where the copy
@@ -394,7 +418,15 @@ pub(super) async fn sources(
     hash: Option<FileDigest>,
     mirrors: &[String],
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
-    read_sources(location, to, hash, mirrors, Listing::Available).await
+    read_sources(
+        location,
+        to,
+        hash,
+        mirrors,
+        Listing::Available,
+        &mut Selection::default(),
+    )
+    .await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -423,7 +455,18 @@ pub(super) async fn sync_sources(
     to: Option<&str>,
     mode: Listing,
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
-    let sources = read_sources(location, to, None, &[], mode).await?;
+    sync_filtered(location, to, mode, &mut Selection::default(), false).await
+}
+
+pub(super) async fn sync_filtered(
+    location: &Location,
+    to: Option<&str>,
+    mode: Listing,
+    selection: &mut Selection,
+    json: bool,
+) -> anyhow::Result<Vec<Arc<dyn Source>>> {
+    let sources = read_sources(location, to, None, &[], mode, selection).await?;
+    super::filters::report(json, &location.to_string(), &selection.excluded);
     let mut visible = Vec::new();
     for source in sources {
         let described = source.describe().await?;
@@ -448,6 +491,7 @@ pub(super) async fn read_sources(
     hash: Option<FileDigest>,
     mirrors: &[String],
     mode: Listing,
+    selection: &mut Selection,
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
     match location {
         #[cfg(feature = "web")]
@@ -457,11 +501,11 @@ pub(super) async fn read_sources(
                 "--hash and --mirror are for a source on the web, and {location} is not"
             ))
         }
-        Location::Local(path) => in_a_folder(path, to, mode).await,
+        Location::Local(path) => in_a_folder(path, to, mode, selection).await,
         #[cfg(feature = "ssh")]
-        Location::Remote(remote) => on_another_machine(remote, mode).await,
+        Location::Remote(remote) => on_another_machine(remote, mode, selection).await,
         #[cfg(feature = "cloud")]
-        Location::Cloud(place) => in_a_store(place, hash, mirrors, mode).await,
+        Location::Cloud(place) => in_a_store(place, hash, mirrors, mode, selection).await,
         Location::Ticket(_) => {
             misuse("a ticket cannot be read here yet. `mux cp TICKET FOLDER` copies what it names.")
         }
@@ -477,9 +521,12 @@ pub(super) async fn read_sources(
 async fn on_another_machine(
     remote: &mux::Remote,
     mode: Listing,
+    selection: &mut Selection,
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
     let how = how_to_reach();
-    let found = mux::ssh::Remote::find(&remote.host, remote.port, &remote.path, &how).await?;
+    let found =
+        mux::ssh::Remote::find_filtered(&remote.host, remote.port, &remote.path, &how, selection)
+            .await?;
     if found.skipped() > 0 {
         if mode.refuses(found.skipped(), found.unfinished()) {
             return misuse(
@@ -502,13 +549,14 @@ async fn in_a_store(
     digest: Option<FileDigest>,
     mirrors: &[String],
     mode: Listing,
+    selection: &mut Selection,
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
     if !mirrors.is_empty() {
         return misuse(format!(
             "--mirror is for a source on the web, and {place} is not"
         ));
     }
-    let found = mux::cloud::Objects::find(place, digest).await?;
+    let found = mux::cloud::Objects::find_filtered(place, digest, selection).await?;
     if found.left_out() > 0 {
         if mode.refuses(found.left_out(), 0) {
             return misuse(
@@ -550,11 +598,20 @@ async fn in_a_folder(
     path: &str,
     to: Option<&str>,
     mode: Listing,
+    selection: &mut Selection,
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
     let from = PathBuf::from(path);
-    let scanned = tokio::task::spawn_blocking(move || mux::store::scan(&from, DEFAULT_CHUNK_SIZE))
-        .await
-        .context("looking at the source was cut short")??;
+    let mut walk = std::mem::take(selection);
+    let (scanned, checked) = tokio::task::spawn_blocking(move || {
+        (
+            mux::store::scan_filtered(&from, DEFAULT_CHUNK_SIZE, &mut walk),
+            walk,
+        )
+    })
+    .await
+    .context("looking at the source was cut short")?;
+    *selection = checked;
+    let scanned = scanned?;
     // A copy into the folder that is being copied would be copied too.
     let into = to.map(|to| destination(to).0);
     let inside = into.and_then(|into| into.canonicalize().ok());
@@ -594,6 +651,7 @@ pub(super) fn checked(verification: Option<Verification>) -> &'static str {
 
 /// One copy: from one source, as it was written, to the destination.
 struct Copy<'a> {
+    rules: &'a Rules,
     from: &'a str,
     to: &'a str,
     args: &'a Args,
@@ -796,7 +854,17 @@ impl Copy<'_> {
     /// the path that was written, if anything was.
     async fn run(&self, source: &Location) -> anyhow::Result<Option<PathBuf>> {
         let args = self.args;
-        let sources = sources(source, Some(self.to), args.hash, &args.mirror).await?;
+        let mut selection = Selection::new(self.rules);
+        let sources = read_sources(
+            source,
+            Some(self.to),
+            args.hash,
+            &args.mirror,
+            Listing::Available,
+            &mut selection,
+        )
+        .await?;
+        super::filters::report(self.json, self.from, &selection.excluded);
         if args.dry_run {
             self.plan(&sources).await?;
             Ok(None)

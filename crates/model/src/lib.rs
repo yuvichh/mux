@@ -20,6 +20,7 @@ pub mod artifact;
 pub mod assembly;
 pub mod code;
 mod error;
+pub mod filter;
 pub mod hex;
 pub mod listing;
 pub mod location;

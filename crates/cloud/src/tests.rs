@@ -603,3 +603,37 @@ async fn a_file_that_cannot_be_sent_is_not_in_the_bucket_until_it_can() {
     assert_eq!(bucket.object("out/sample").as_ref(), Some(&sample.files[0]));
     assert!(!tmp.path().join("staging").exists());
 }
+
+#[tokio::test]
+async fn filters_walk_only_included_drive_directories() {
+    use model::filter::{Action, Rules, Selection};
+    let store = holding(&[
+        ("root/src/main", b"program"),
+        ("root/src/cache/data", b"ignored"),
+        ("root/src/deeper/keep", b"yes"),
+        ("root/build/log", b"ignored"),
+    ])
+    .await;
+    let drive = Cloud {
+        scheme: "gdrive".into(),
+        bucket: String::new(),
+        ..at("root/")
+    };
+    let rules: Rules = ["cache/", "/build/"]
+        .map(|p| (Action::Exclude, p.parse().unwrap()))
+        .into_iter()
+        .collect();
+    let mut selection = Selection::new(&rules);
+    let source = Objects::look_filtered(store, &drive, Asked::default(), &mut selection)
+        .await
+        .map_err(|e| e.why)
+        .unwrap();
+    assert_eq!(
+        paths(&source).await,
+        ["/", "src/", "src/deeper/", "src/deeper/keep", "src/main"]
+    );
+    assert_eq!(
+        selection.excluded.into_iter().collect::<Vec<_>>(),
+        ["build", "src/cache"]
+    );
+}
