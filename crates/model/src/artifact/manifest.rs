@@ -36,6 +36,32 @@ pub struct HardLink {
     pub target: u32,
 }
 
+impl HardLink {
+    /// Renumber groups after selecting a sorted subset of the tree. When
+    /// the first name is omitted, the first remaining name takes its place.
+    pub fn selected(links: &[Self], entries: &[usize]) -> Vec<Self> {
+        let mut first = alloc::collections::BTreeMap::new();
+        let mut result = Vec::new();
+        for link in links {
+            let Ok(index) = entries.binary_search(&(link.alias as usize)) else {
+                continue;
+            };
+            let alias = u32::try_from(index).unwrap_or(link.alias);
+            let target = *first.entry(link.target).or_insert_with(|| {
+                entries
+                    .binary_search(&(link.target as usize))
+                    .ok()
+                    .and_then(|i| u32::try_from(i).ok())
+                    .unwrap_or(alias)
+            });
+            if alias != target {
+                result.push(Self { alias, target });
+            }
+        }
+        result
+    }
+}
+
 /// What is added to a file's name while it is being written. No name in a
 /// manifest may end with it, in any letter case, so a part file can never be
 /// mistaken for a file of the artifact or collide with one.
@@ -206,38 +232,51 @@ impl Manifest {
     }
 
     fn check_links(&self, layout: &Layout, links: &[HardLink]) -> Result<()> {
-        let entries = &self.content.entries;
-        let size = |entry: &Entry| entry.is_file().then(|| entry.size());
         let chunks = |file| {
             let (start, end) = layout.file_chunks(file);
             &self.content.chunks[to_usize(start)..to_usize(end)]
         };
-        let mut previous = 0;
-        for (i, link) in links.iter().enumerate() {
-            let (alias, target) = (link.alias as usize, link.target as usize);
-            if !hard_link::indices(previous, alias, target, entries.len()) {
-                return Err(invalid(format!("invalid hard-link indices at row {i}")));
-            }
-            // Only earlier rows have been checked. Never binary search an
-            // unvalidated suffix or compare digests for a repeated alias.
-            let indirect = links[..i]
-                .binary_search_by_key(&link.target, |row| row.alias)
-                .is_ok();
-            if !hard_link::compatible(
-                size(&entries[alias]),
-                size(&entries[target]),
-                indirect,
-                self.metadata.entries[alias] == self.metadata.entries[target],
-                chunks(alias) == chunks(target),
-            ) {
-                return Err(invalid(format!(
-                    "incompatible hard-link entries {alias} and {target}"
-                )));
-            }
-            previous = alias;
-        }
-        Ok(())
+        check_links(
+            &self.content.entries,
+            &self.metadata.entries,
+            links,
+            |a, b| chunks(a) == chunks(b),
+        )
     }
+}
+
+fn check_links(
+    entries: &[Entry],
+    metadata: &[EntryMetadata],
+    links: &[HardLink],
+    same_chunks: impl Fn(usize, usize) -> bool,
+) -> Result<()> {
+    let size = |entry: &Entry| entry.is_file().then(|| entry.size());
+    let mut previous = 0;
+    for (i, link) in links.iter().enumerate() {
+        let (alias, target) = (link.alias as usize, link.target as usize);
+        if !hard_link::indices(previous, alias, target, entries.len()) {
+            return Err(invalid(format!("invalid hard-link indices at row {i}")));
+        }
+        // Only earlier rows have been checked. Never binary search an
+        // unvalidated suffix or compare digests for a repeated alias.
+        let indirect = links[..i]
+            .binary_search_by_key(&link.target, |row| row.alias)
+            .is_ok();
+        if !hard_link::compatible(
+            size(&entries[alias]),
+            size(&entries[target]),
+            indirect,
+            metadata[alias] == metadata[target],
+            same_chunks(alias, target),
+        ) {
+            return Err(invalid(format!(
+                "incompatible hard-link entries {alias} and {target}"
+            )));
+        }
+        previous = alias;
+    }
+    Ok(())
 }
 
 /// Checks everything about a tree that the rest of the program relies on,
@@ -415,6 +454,35 @@ impl Tree {
     /// Additional names of regular files, in increasing alias order.
     pub fn hard_links(&self) -> &[HardLink] {
         &self.hard_links
+    }
+
+    /// Attach groups reported by a local filesystem before any bytes are read.
+    /// The resulting manifest checks the digests again once known.
+    ///
+    /// # Errors
+    ///
+    /// Refuses invalid indices, chains or incompatible metadata.
+    pub fn with_hard_links(mut self, links: Vec<HardLink>) -> Result<Self> {
+        check_links(&self.entries, &self.metadata, &links, |_, _| true)?;
+        self.hard_links = links;
+        Ok(self)
+    }
+
+    /// The first name of a hard-linked file, or this entry itself.
+    pub fn primary(&self, file: usize) -> usize {
+        self.hard_links
+            .binary_search_by_key(&file, |link| link.alias as usize)
+            .map_or(file, |i| self.hard_links[i].target as usize)
+    }
+
+    /// Bytes that must be transferred when aliases are made locally.
+    pub fn unique_bytes(&self) -> u64 {
+        self.total_size()
+            - self
+                .hard_links
+                .iter()
+                .map(|link| self.entries[link.alias as usize].size())
+                .sum::<u64>()
     }
 
     /// The name the root is stored under.

@@ -38,6 +38,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         .with_context(|| format!("cannot look at {place}"))?;
 
     let tree = &planned.tree;
+    let hard_links = (!tree.hard_links().is_empty()).then(|| tree.hard_links().len());
     let kind = if tree.is_file() { "file" } else { "folder" };
     let checked = cp::checked(Some(planned.verification()));
     let parts = sources
@@ -61,6 +62,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
             kind,
             bytes,
             files,
+            hard_links,
             checked,
             parts,
             digests,
@@ -74,6 +76,9 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
     println!("kind     {kind}");
     println!("size     {bytes} bytes ({})", ui::bytes(bytes));
     println!("files    {files}");
+    if let Some(count) = hard_links {
+        println!("hard links  {count}");
+    }
     println!("checked  {checked}, if it is copied");
     println!(
         "parts    {}",
@@ -112,6 +117,7 @@ async fn on_other_machines(
     let origins = mux::origins::add(&mut found, ticket).await;
 
     let artifact = &found.artifact;
+    let hard_links = (!artifact.hard_links().is_empty()).then(|| artifact.hard_links().len());
     let kind = if artifact.is_file() { "file" } else { "folder" };
     let files = artifact.entries().iter().filter(|e| e.is_file()).count() as u64;
     let bytes = artifact.total_size();
@@ -122,6 +128,7 @@ async fn on_other_machines(
             kind,
             bytes,
             files,
+            hard_links,
             // Every chunk of what a ticket names has its digest.
             checked: "verified",
             parts: true,
@@ -152,6 +159,9 @@ async fn on_other_machines(
     println!("kind     {kind}");
     println!("size     {bytes} bytes ({})", ui::bytes(bytes));
     println!("files    {files}");
+    if let Some(count) = hard_links {
+        println!("hard links  {count}");
+    }
     println!("checked  verified, if it is copied");
     println!("parts    read several at once");
     println!(

@@ -121,6 +121,11 @@ impl Description {
 
 /// A place data can be read from.
 pub trait Source: fmt::Debug + Send + Sync {
+    /// Regular files that are additional names for earlier entries.
+    fn hard_links(&self) -> &[crate::artifact::HardLink] {
+        &[]
+    }
+
     /// What reading from this place allows.
     fn capabilities(&self) -> Capabilities;
 
@@ -239,6 +244,22 @@ pub struct Existing {
 /// allowed to wait, and never stops one halfway: a file it has counted as
 /// whole is always committed.
 pub trait Sink: fmt::Debug + Send + Sync {
+    /// Whether this destination can name the same file more than once.
+    fn links_files(&self) -> bool {
+        false
+    }
+
+    /// Give a completed file another name after all ordinary commits settle.
+    ///
+    /// # Errors
+    ///
+    /// Refuses unsupported links or an unsafe destination.
+    fn link_file(&self, _alias: usize, _target: usize) -> Result<(), Failure> {
+        Err(Failure::Fatal(
+            "Choose a local folder to preserve hard links.".into(),
+        ))
+    }
+
     /// What writing to this place allows.
     fn capabilities(&self) -> Capabilities;
 

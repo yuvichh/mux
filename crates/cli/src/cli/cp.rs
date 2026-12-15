@@ -56,9 +56,8 @@ pub(super) struct Args {
     #[arg(long, value_name = "RATE", value_parser = mux::filter::parse_rate)]
     bwlimit: Option<u64>,
 
-    /// Follow symbolic links on local and SSH sources and copy their targets
-    #[arg(short = 'L', long)]
-    copy_links: bool,
+    #[command(flatten)]
+    links: super::Links,
 
     /// Say what would be copied, and copy nothing
     #[arg(long)]
@@ -117,7 +116,7 @@ impl Args {
             streams: 8,
             stall_timeout: told.stall_timeout,
             bwlimit: told.bwlimit,
-            copy_links: false,
+            links: super::Links::default(),
             dry_run: false,
             seed: told.seed,
             max_peers: told.max_peers,
@@ -152,7 +151,7 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
     let located: Result<Vec<Location>, _> = from.iter().map(|place| mux::locate(place)).collect();
     let sources = located?;
     let rules = args.filters.read()?;
-    if let Some(why) = options_refused(&args, &sources, &rules) {
+    if let Some(why) = options_refused(&args, &sources, &to, &rules) {
         return misuse(why);
     }
     // Made when the first ticket is met: a copy that has to do with no
@@ -316,7 +315,29 @@ fn say_fetched(report: &Report, origins: &[Origin]) {
 }
 
 /// Check source and sharing options before connecting to any destination.
-fn options_refused(args: &Args, sources: &[Location], rules: &Rules) -> Option<&'static str> {
+fn options_refused(
+    args: &Args,
+    sources: &[Location],
+    to: &Location,
+    rules: &Rules,
+) -> Option<&'static str> {
+    if args.links.preserve.is_some()
+        && (!matches!(to, Location::Local(_))
+            || sources
+                .iter()
+                .any(|s| !matches!(s, Location::Local(_) | Location::Ticket(_))))
+    {
+        return Some(
+            "Use --preserve hard-links with local folders or a peer offer. SFTP and cloud storage cannot report hard-link groups.",
+        );
+    }
+    if args.links.preserve.is_some()
+        && (args.compare.ignore_existing || args.compare.update || args.compare.size_only)
+    {
+        return Some(
+            "Use --preserve hard-links with the default comparison or --checksum. Skipping individual paths can split a group.",
+        );
+    }
     if !rules.is_empty()
         && sources
             .iter()
@@ -382,7 +403,10 @@ async fn keep_offering(
                 rules,
                 // -L applies to the input only. Do not follow pre-existing
                 // links in the destination when offering the result.
-                follow_links: false,
+                links: super::Links {
+                    copy_links: false,
+                    ..args.links
+                },
                 json,
                 chunk_size: DEFAULT_CHUNK_SIZE,
                 origins: copy.origin.as_slice(),
@@ -436,13 +460,7 @@ async fn offer(args: Args, json: bool, key: Option<&Path>) -> anyhow::Result<()>
         }
     }
     seed::run(
-        seed::Args::of(
-            paths,
-            args.reach,
-            args.sharing,
-            args.filters,
-            args.copy_links,
-        ),
+        seed::Args::of(paths, args.reach, args.sharing, args.filters, args.links),
         key,
         json,
     )
@@ -463,7 +481,10 @@ pub(super) async fn sources(
         hash,
         mirrors,
         Listing::Available,
-        &mut Selection::default(),
+        &mut Selection {
+            hard_links: cfg!(unix),
+            ..Selection::default()
+        },
     )
     .await
 }
@@ -885,7 +906,7 @@ impl Copy<'_> {
     /// the path that was written, if anything was.
     async fn run(&self, source: &Location) -> anyhow::Result<Option<PathBuf>> {
         let args = self.args;
-        let mut selection = Selection::with_links(self.rules, args.copy_links);
+        let mut selection = args.links.selection(self.rules);
         let sources = read_sources(
             source,
             Some(self.to),
@@ -938,6 +959,14 @@ impl Copy<'_> {
         }
         let mut found = found?;
         let artifact = found.artifact.clone();
+        if !artifact.hard_links().is_empty()
+            && (!cfg!(unix) || !matches!(folder, TicketFolder::Local(_)))
+        {
+            return misuse(format!(
+                "This ticket has {} hard links. Choose a local Unix destination to keep them.",
+                artifact.hard_links().len()
+            ));
+        }
         let bytes = artifact.total_size();
         let checked = checked(Some(Verification::Verified));
         if args.dry_run {
@@ -1121,12 +1150,20 @@ impl Copy<'_> {
         let (folder, name) = destination(self.to);
         let planned = engine::plan(sources, name, DEFAULT_CHUNK_SIZE).await?;
         let tree = &planned.tree;
-        let place = Arc::new(Folder::inside(tree.clone(), &folder));
+        let place = self.local_folder(tree, &folder);
         let there = planned.is_in_with(sources, &place, compare).await?;
         let checked = checked((!there).then(|| planned.verification()));
         let path = folder.join(tree.name());
         self.say_plan(&path, tree.total_size(), planned.files(), checked);
         Ok(())
+    }
+
+    fn local_folder(&self, tree: &Arc<Tree>, folder: &Path) -> Arc<Folder> {
+        Arc::new(if self.args.links.preserve.is_some() {
+            Folder::preserving(tree.clone(), folder)
+        } else {
+            Folder::inside(tree.clone(), folder)
+        })
     }
 
     /// Copies what `sources` hold, says what was done, and gives the path
@@ -1223,7 +1260,7 @@ impl Copy<'_> {
             DEFAULT_CHUNK_SIZE,
             |tree| {
                 showing.copying(tree);
-                Arc::new(Folder::inside(tree.clone(), &folder))
+                self.local_folder(tree, &folder)
             },
             limits,
             showing.observer(),

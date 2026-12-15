@@ -65,6 +65,8 @@ pub(super) enum Line<'a> {
         kind: &'a str,
         bytes: u64,
         files: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hard_links: Option<usize>,
         checked: &'a str,
         parts: bool,
         digests: Vec<Digest>,
@@ -315,6 +317,7 @@ mod tests {
             kind: "file",
             bytes: 5,
             files: 1,
+            hard_links: ticket.then_some(1),
             checked: "verified",
             parts: true,
             digests: vec![Digest {
@@ -764,6 +767,7 @@ mod tests {
                     kind: "folder",
                     bytes: 5,
                     files: 2,
+                    hard_links: None,
                     checked: "consistent",
                     parts: true,
                     digests: vec![Digest {
@@ -841,6 +845,7 @@ mod tests {
                     kind: "file",
                     bytes: 5,
                     files: 1,
+                    hard_links: None,
                     checked: "verified",
                     parts: true,
                     digests: Vec::new(),

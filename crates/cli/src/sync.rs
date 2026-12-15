@@ -174,6 +174,7 @@ pub async fn sync(
 #[derive(Debug)]
 pub struct Input<'a> {
     source: SourceOfSync<'a>,
+    preserve_links: bool,
     selected: Option<pair::Selection<'a>>,
     protected: Rules,
 }
@@ -193,6 +194,7 @@ impl<'a> Input<'a> {
     pub fn places(sources: &'a [Arc<dyn Source>]) -> Self {
         Self {
             source: SourceOfSync::Places(sources),
+            preserve_links: false,
             selected: None,
             protected: Rules::default(),
         }
@@ -202,6 +204,13 @@ impl<'a> Input<'a> {
     #[must_use]
     pub fn protect(mut self, rules: &Rules) -> Self {
         self.protected = rules.clone();
+        self
+    }
+
+    /// Compare inode groups even after the last source link was split.
+    #[must_use]
+    pub fn preserve_links(mut self, enabled: bool) -> Self {
+        self.preserve_links = enabled;
         self
     }
 
@@ -218,6 +227,7 @@ impl<'a> Input<'a> {
                 ticket,
                 found,
             },
+            preserve_links: false,
             selected: None,
             protected: Rules::default(),
         })
@@ -274,7 +284,16 @@ impl<'a> Input<'a> {
                 (store::as_kept_under(found.artifact.tree(), &name)?, None)
             }
         };
-        let (was, excluded) = there(destination.clone(), self.protected.clone()).await?;
+        let links = self.preserve_links || !wanted.hard_links().is_empty();
+        if links
+            && (!cfg!(unix)
+                || compare.ignore_existing
+                || compare.update
+                || compare.method == Match::SizeOnly)
+        {
+            return Err(Error::Stopped("Use a local Unix destination and default comparison or --checksum to preserve hard links.".into()));
+        }
+        let (was, excluded) = there(destination.clone(), self.protected.clone(), links).await?;
         let reserved = |tree: &Tree| {
             tree.entries()
                 .iter()
@@ -306,6 +325,13 @@ impl<'a> Input<'a> {
                     .await?;
                 plan.apply_checksums(&wanted, was_tree, &matched, true);
             }
+        }
+        if links && let Some(tree) = &was {
+            plan.preserve_links(&wanted, tree).map_err(|path| {
+                Error::Stopped(format!(
+                    "A directory blocks the hard link at {path:?}. Move it aside or use --delete."
+                ))
+            })?;
         }
         self.select(&mut plan, &wanted, was.as_ref(), &excluded)
             .await?;
@@ -420,6 +446,9 @@ impl<'a> Input<'a> {
                 copying(tree);
                 Arc::new(Folder::replacing(tree.clone(), &parent))
             };
+            let replace = options.compare.method == Match::Checksum
+                || self.preserve_links
+                || !wanted.hard_links().is_empty();
             let copied = self
                 .bring(
                     picked,
@@ -427,7 +456,7 @@ impl<'a> Input<'a> {
                     open,
                     options.limits.clone(),
                     observer,
-                    options.compare.method == Match::Checksum,
+                    replace,
                 )
                 .await?;
             synced.copied = Some(copied);
@@ -506,7 +535,11 @@ impl<'a> Input<'a> {
 
 /// What is at the destination now, as this system keeps it. Nothing, if
 /// nothing is there.
-async fn there(path: PathBuf, rules: Rules) -> Result<(Option<Tree>, BTreeSet<String>), Error> {
+async fn there(
+    path: PathBuf,
+    rules: Rules,
+    hard_links: bool,
+) -> Result<(Option<Tree>, BTreeSet<String>), Error> {
     tokio::task::spawn_blocking(move || {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
             return Err(Error::Stopped(format!(
@@ -515,6 +548,7 @@ async fn there(path: PathBuf, rules: Rules) -> Result<(Option<Tree>, BTreeSet<St
             )));
         }
         let mut selection = Selection::new(&rules);
+        selection.hard_links = hard_links;
         let tree = match store::scan_filtered(&path, DEFAULT_CHUNK_SIZE, &mut selection) {
             Ok(scanned) => Some(store::as_kept(&scanned.tree)?),
             Err(store::Error::Io(e))

@@ -75,6 +75,64 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Keep a group together in the selected transfer. Matching size and
+    /// time alone say nothing about whether the destination names share
+    /// an inode. Also split groups whose source names are now independent.
+    ///
+    /// # Errors
+    ///
+    /// Refuse a partial replacement when a directory blocks a group member.
+    pub fn preserve_links(&mut self, source: &Tree, destination: &Tree) -> Result<(), String> {
+        let mut changed = BTreeSet::new();
+        let mut seen = alloc::collections::BTreeMap::new();
+        let mut groups = alloc::collections::BTreeMap::new();
+        for step in &self.steps {
+            let Some(i) = step.source else { continue };
+            if !source.entries()[i].is_file() {
+                continue;
+            }
+            let primary = source.primary(i);
+            let Some(j) = step.destination else {
+                changed.insert(primary);
+                continue;
+            };
+            let old = destination.primary(j);
+            if matches!(step.step, Step::Replace | Step::Blocked)
+                || groups
+                    .insert(primary, old)
+                    .is_some_and(|other| other != old)
+            {
+                changed.insert(primary);
+            }
+            if let Some(other) = seen.insert(old, primary)
+                && other != primary
+            {
+                changed.insert(primary);
+                changed.insert(other);
+            }
+        }
+        let targets: BTreeSet<_> = source
+            .hard_links()
+            .iter()
+            .map(|l| l.target as usize)
+            .collect();
+        for step in &mut self.steps {
+            let Some(i) = step.source else { continue };
+            let primary = source.primary(i);
+            if !changed.contains(&primary) {
+                continue;
+            }
+            match step.step {
+                Step::Blocked if targets.contains(&primary) => {
+                    return Err(source.entries()[i].path.clone());
+                }
+                Step::Keep | Step::Touch => step.step = Step::Replace,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// How many paths the plan has `step` for.
     pub fn count(&self, step: Step) -> usize {
         self.steps

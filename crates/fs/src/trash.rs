@@ -144,7 +144,7 @@ impl Trash {
         let to = self.with_file_suffix(to);
         match std::fs::rename(from, &to) {
             Err(e) if e.kind() == ErrorKind::CrossesDevices && meta.is_file() => {
-                copy_backup(from, &to)?;
+                fs_io::copy_independent(from, &to)?;
                 std::fs::remove_file(from)
             }
             #[cfg(unix)]
@@ -172,21 +172,8 @@ impl Trash {
         if std::fs::hard_link(&from, &to).is_ok() {
             return Ok(());
         }
-        copy_backup(&from, &to)
+        fs_io::copy_independent(&from, &to)
     }
-}
-
-// Never truncate an existing backup: it can still name another live file.
-fn copy_backup(from: &Path, to: &Path) -> io::Result<()> {
-    let parent = to.parent().ok_or(ErrorKind::InvalidInput)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    let mut original = std::fs::File::open(from)?;
-    io::copy(&mut original, &mut temp)?;
-    temp.as_file()
-        .set_permissions(original.metadata()?.permissions())?;
-    temp.as_file().sync_all()?;
-    temp.persist(to).map_err(|e| e.error)?;
-    Ok(())
 }
 
 /// Takes away what is at `path` for good: a file, a link, or a folder with

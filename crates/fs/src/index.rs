@@ -2,8 +2,8 @@ use super::io;
 use crate::error::{Error, Result};
 use model::artifact::path::{depth, is_safe_target};
 use model::artifact::{
-    Artifact, Entry, EntryKind, EntryMetadata, Hash, Manifest, PERMISSION_BITS, Tree, is_part_name,
-    to_usize,
+    Artifact, Entry, EntryKind, EntryMetadata, HardLink, Hash, Manifest, PERMISSION_BITS, Tree,
+    is_part_name, to_usize,
 };
 use model::filter::Selection;
 use model::mirror::TRASH;
@@ -29,6 +29,8 @@ struct Source {
     path: PathBuf,
     entry: Entry,
     metadata: EntryMetadata,
+    #[cfg(unix)]
+    identity: Option<(u64, u64)>,
 }
 
 impl Source {
@@ -46,6 +48,11 @@ impl Source {
             },
         };
         Self {
+            #[cfg(unix)]
+            identity: {
+                use std::os::unix::fs::MetadataExt;
+                (found.is_file() && found.nlink() > 1).then(|| (found.dev(), found.ino()))
+            },
             path,
             entry: Entry {
                 path: entry_path,
@@ -54,6 +61,40 @@ impl Source {
             metadata,
         }
     }
+}
+
+// Only selected names participate. Neither device nor inode goes on the wire.
+#[cfg(unix)]
+fn hard_links(sources: &[Source], selection: &Selection) -> Result<Vec<HardLink>> {
+    let mut links = Vec::new();
+    if selection.hard_links {
+        let mut first = std::collections::HashMap::new();
+        for (i, source) in sources.iter().enumerate() {
+            let Some(identity) = source.identity else {
+                continue;
+            };
+            let alias = u32::try_from(i).map_err(|_| {
+                unsupported(&source.path, "has too many entries to record hard links")
+            })?;
+            let target = *first.entry(identity).or_insert(alias);
+            if target != alias {
+                links.push(HardLink { alias, target });
+            }
+        }
+    }
+    Ok(links)
+}
+
+#[cfg(not(unix))]
+fn hard_links(_: &[Source], selection: &Selection) -> Result<Vec<HardLink>> {
+    if selection.hard_links {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "Hard-link detection requires Unix. Omit --preserve hard-links.",
+        )
+        .into());
+    }
+    Ok(Vec::new())
 }
 
 /// Hashes `path` into an artifact without copying any data.
@@ -87,6 +128,7 @@ pub fn index_filtered(
 ) -> Result<Indexed> {
     let (root, name) = named(path)?;
     let (sources, skipped, _) = walk(&root, selection)?;
+    let links = hard_links(&sources, selection)?;
 
     let per_file: Vec<Vec<Hash>> = sources
         .par_iter()
@@ -106,7 +148,7 @@ pub fn index_filtered(
         per_file.into_iter().flatten().collect(),
     );
     Ok(Indexed {
-        artifact: Artifact::new(manifest)?,
+        artifact: Artifact::with_hard_links(manifest, links)?,
         root,
         skipped,
     })
@@ -145,12 +187,13 @@ pub fn scan(path: &Path, chunk_size: u32) -> Result<Scanned> {
 pub fn scan_filtered(path: &Path, chunk_size: u32, selection: &mut Selection) -> Result<Scanned> {
     let (root, name) = named(path)?;
     let (sources, skipped, unfinished) = walk(&root, selection)?;
+    let links = hard_links(&sources, selection)?;
     let entries = sources
         .into_iter()
         .map(|source| (source.entry, source.metadata))
         .collect();
     Ok(Scanned {
-        tree: Tree::new(name, chunk_size, entries)?,
+        tree: Tree::new(name, chunk_size, entries)?.with_hard_links(links)?,
         root,
         skipped,
         unfinished,
@@ -185,7 +228,7 @@ pub fn as_kept_under(tree: &Tree, name: &str) -> Result<Tree> {
         .zip(tree.recorded())
         .map(|(entry, &recorded)| (entry.clone(), io::as_kept(&entry.kind, recorded)))
         .collect();
-    Ok(Tree::new(name, tree.chunk_size(), entries)?)
+    Ok(Tree::new(name, tree.chunk_size(), entries)?.with_hard_links(tree.hard_links().to_vec())?)
 }
 
 /// The canonical form of `path`, and the name of what is there.

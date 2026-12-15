@@ -52,6 +52,31 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Preserve {
+    /// Keep additional names for the same regular file
+    HardLinks,
+}
+
+#[derive(Clone, Copy, Default, clap::Args)]
+struct Links {
+    /// Follow symbolic links on local and SSH sources and copy their targets
+    #[arg(short = 'L', long)]
+    copy_links: bool,
+
+    /// Keep extra metadata from a local source, including on peer offers
+    #[arg(long, value_enum, value_name = "LIST")]
+    preserve: Option<Preserve>,
+}
+
+impl Links {
+    fn selection(self, rules: &mux::filter::Rules) -> mux::filter::Selection {
+        let mut selection = mux::filter::Selection::with_links(rules, self.copy_links);
+        selection.hard_links = self.preserve.is_some();
+        selection
+    }
+}
+
 /// How a connection to another machine decides how fast it may send.
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum Congestion {

@@ -424,18 +424,21 @@ pub async fn fetch(
 ) -> Result<Report> {
     let started = Instant::now();
     let artifact = &found.artifact;
-    progress
-        .total
-        .store(artifact.total_size(), Ordering::Relaxed);
+    let folder = Arc::new(Folder::inside(artifact.tree().clone(), out_dir));
+    let bytes = if model::place::Sink::links_files(folder.as_ref()) {
+        artifact.unique_bytes()
+    } else {
+        artifact.total_size()
+    };
+    progress.total.store(bytes, Ordering::Relaxed);
     let files = artifact.entries().iter().filter(|e| e.is_file()).count();
     observer(Event::Planned {
-        bytes: artifact.total_size(),
+        bytes,
         files: files as u64,
     });
 
     progress.set_phase(Phase::Scanning);
     let scan_progress = progress.clone();
-    let folder = Arc::new(Folder::inside(artifact.tree().clone(), out_dir));
     let scan_observer = observer.clone();
     let examined = move |bytes| {
         scan_progress.scanned.fetch_add(bytes, Ordering::Relaxed);

@@ -3,7 +3,7 @@
 
 use super::{Found, Node, bytes_of, fetch_hints};
 use engine::{Copied, Options, Store};
-use model::artifact::{Artifact, Bitfield, Manifest, Tree};
+use model::artifact::{Artifact, Bitfield, HardLink, Manifest, Tree};
 use model::place::{
     Arrived, Capabilities, Event, Failure, Observer, Pending, Status, Supplier, SupplierId, Supply,
 };
@@ -74,15 +74,20 @@ impl Found {
             None => (original.clone(), None),
         };
         let tree = artifact.tree().clone();
+        let folder = open(&tree);
+        let bytes = if folder.links_files() {
+            tree.unique_bytes()
+        } else {
+            tree.total_size()
+        };
         observer(Event::Planned {
-            bytes: tree.total_size(),
+            bytes,
             files: tree
                 .entries()
                 .iter()
                 .filter(|entry| entry.is_file())
                 .count() as u64,
         });
-        let folder = open(&tree);
         let scanning = observer.clone();
         let hints = async {
             let secret = self.access.secret;
@@ -134,7 +139,7 @@ impl Found {
             })
             .collect();
         Ok(Copied {
-            fetched: tree.total_size() - resumed,
+            fetched: bytes - resumed,
             resumed,
             from,
             tree,
@@ -178,8 +183,11 @@ impl Selection {
             }
         }
         let manifest = Manifest::new(name, original.chunk_size(), selected, hashes);
-        let artifact =
-            Arc::new(Artifact::new(manifest).map_err(|e| Failure::Fatal(e.to_string()))?);
+        let links = HardLink::selected(original.hard_links(), entries);
+        let artifact = Arc::new(
+            Artifact::with_hard_links(manifest, links)
+                .map_err(|e| Failure::Fatal(e.to_string()))?,
+        );
         // Whole files in manifest order: if no chunks were skipped, even a
         // renamed snapshot can use the original suppliers and hints directly.
         let part = (artifact.chunk_count() != original.chunk_count()).then(|| {

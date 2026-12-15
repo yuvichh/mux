@@ -102,6 +102,7 @@ has. Otherwise it is the name the copy is given.
 | `--stall-timeout <SECONDS>` | Give up after this long with next to nothing received: under about a kilobyte a second on every stream. A slow link is waited for. The default is 60. |
 | `--bwlimit <RATE>` | Limit bytes fetched per second across all streams, one chunk at a time (for example `500K`, `10M`, `2MB/s`). Also available on `sync`, `mv` and `get`. For a peer offer, set it on the receiver. Server-side moves and copies of backups do not fetch data. |
 | `--copy-links`, `-L` | Follow symbolic links on local and SSH sources and copy their targets instead of storing links. Stops on broken links or directory loops. Also available on `sync`, `send`, `seed`, `ls`, `du`, `tree`, `hash` and `check`. |
+| `--preserve hard-links` | Keep multiple names for the same regular file when copying a local Unix folder or offering it to a peer. Also available on `sync`, `send` and `seed`. |
 | `--checksum`, `-c` | Compare existing destination files by SHA-256 content digest instead of size and modification time. Conflicts with `--size-only`. Reuses Google Drive's `sha256Checksum` without downloading bytes. |
 | `--size-only` | Skip an existing destination file whenever its byte size matches, ignoring modification times. Conflicts with `--checksum`. |
 | `--update`, `-u` | Skip files where the destination is strictly newer than the source. |
@@ -112,6 +113,29 @@ has. Otherwise it is the name the copy is given.
 | `--json` | Write for a program: see [below](#for-a-program). |
 
 A flag may be written before, between or after the places.
+
+### Keep hard links
+
+```sh
+mux cp --preserve hard-links ./photos ./backup/
+mux sync --preserve hard-links ./photos ./backup/photos
+mux send --preserve hard-links ./photos
+```
+
+On Linux and macOS, mux checks which selected names refer to the same
+file. It transfers one copy of the bytes and gives it the other names on
+the destination filesystem. Two independent files with identical bytes
+remain independent. `mux probe` shows the number of extra names when
+there are any. `bytes` in the final result counts every name; transfer
+progress and `fetched` count the shared bytes once.
+
+Set the flag on the sender. When there are hard links, the ticket uses
+[manifest version 2](protocol.md#hard-links-version-2). A compatible
+`mux get`, `mux cp` or one-way `mux sync` restores them automatically
+to a local Unix folder. For older receivers, omit the flag on the sender.
+Keep all names in a group on the same filesystem. Use the default
+comparison or `--checksum`; per-file skip options can split groups.
+Two-way sync, SFTP and cloud destinations do not support this option.
 
 ### Filter a folder
 
@@ -781,6 +805,7 @@ with a tab between the step and the path. `.` is the destination itself.
 | `--backup-dir <DIR>` | Save replaced or removed files under their relative paths in this directory instead of `.mux-trash`. Use a separate directory outside both sync paths on the destination host or in its bucket. Reusing a path can replace an earlier backup. Conflicts with `--no-trash` and `--two-way`. |
 | `--suffix <EXT>` | Append this suffix (for example `.bak`) to each backed-up filename inside `--backup-dir` or `.mux-trash`. Conflicts with `--no-trash` and `--two-way`. |
 | `--copy-links`, `-L` | Follow symbolic links on local and SSH sources and sync their targets (one-way only). |
+| `--preserve hard-links` | [Keep hard links](#keep-hard-links) and repair changed groups in a one-way sync to a local Unix folder. |
 | `--streams`, `--stall-timeout`, `--bwlimit` | As for `cp`. |
 | `--listen`, `--relay`, `--no-relay`, `--congestion` | How to reach the peers of a ticket, as for `cp`. |
 | `--json` | Write for a program: a `step` line for each step, the lines of the copy, and a `synced` line at the end, or `sync_plan` with `--dry-run`. |
@@ -945,7 +970,7 @@ field away or changes what one means.
 | `file` | A file is whole and has just been given its final name: it can be opened as the line is read. Small files are made to last several at a time, so their lines can come in groups. Each file that is copied gets one line: a file with no bytes as the copy begins. A file that was there already and is kept gets none. | `path` |
 | `done` | A copy is finished. | `path`, `bytes`, `checked`, `fetched`, `kept` from an earlier copy and, if any, `skipped_links` the destination could not represent |
 | `plan` | In place of all the above, with `--dry-run`. | `source`, `destination`, `path`, `bytes`, `files`, `checked` |
-| `probe` | The answer of `mux probe`. | `place`, `name`, `kind`, `bytes`, `files`, `checked`, `parts`, and `digests`, a list of `path` and `digest`. For a ticket also `swarm`, whether its holders fetch from each other; `holders`, a list of `node` and `bytes`: how much of it that machine has, or `null` if it could not be asked; and `origins`, a list of `address` and `unused`: why a copy would not read from that web address, or `null` if it would |
+| `probe` | The answer of `mux probe`. | `place`, `name`, `kind`, `bytes`, `files`, `hard_links` (additional names, for Unix folders and tickets), `checked`, `parts`, and `digests`, a list of `path` and `digest`. For a ticket also `swarm`, whether its holders fetch from each other; `holders`, a list of `node` and `bytes`: how much of it that machine has, or `null` if it could not be asked; and `origins`, a list of `address` and `unused`: why a copy would not read from that web address, or `null` if it would |
 | `offer` | A path is offered to other machines: by `send`, by `cp` to `peer:`, by `seed`, or after a copy with `--seed`. | `ticket`, `name`, `bytes`, `files`, and `code`, the four words, if the offer has them |
 | `sent` | What was offered to one machine has arrived there whole, and the command ends. | `bytes` uploaded, `machines` |
 | `step` | One thing a sync does, or would do with `--dry-run`. | `step` and `path`, as on standard output without `--json` |
