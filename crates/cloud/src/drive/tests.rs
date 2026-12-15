@@ -518,3 +518,68 @@ async fn drive_sync_backs_up_by_id_before_moving_the_original_to_the_bin() {
     listing.remove("data", false, true).await.unwrap();
     replies.await.unwrap();
 }
+
+#[tokio::test]
+async fn objects_from_drive_exposes_native_sha256_and_reads_ranges() {
+    use model::artifact::FileDigest;
+    use model::place::Source;
+
+    let (drive, listener) = server().await;
+    let payload = b"hello drive checksum";
+    let sha = model::hex::encode(digest(&SHA256, payload).as_ref());
+    let expected: FileDigest = format!("sha256:{sha}").parse().unwrap();
+    let sha_for_server = sha.clone();
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        let listing = json!({"files":[file(&sha_for_server, payload.len())]}).to_string();
+        answer(&listener, "GET /drive/v3/files?", 200, "", &listing).await;
+        // Metadata check + ranged media download on Source::read (not on describe/digest).
+        answer(
+            &listener,
+            "GET /drive/v3/files/old?",
+            200,
+            "",
+            &file(&sha_for_server, payload.len()).to_string(),
+        )
+        .await;
+        let (head, _) = answer(
+            &listener,
+            "GET /drive/v3/files/old?alt=media ",
+            206,
+            "",
+            "drive",
+        )
+        .await;
+        assert!(head.contains("range: bytes=6-10"), "{head}");
+    });
+
+    let place = model::location::Cloud {
+        scheme: "gdrive".into(),
+        bucket: String::new(),
+        path: String::new(),
+        folder: true,
+    };
+    let op = crate::Operator::new(crate::memory()).unwrap();
+    let objects = crate::Objects::from_drive(
+        op,
+        Arc::new(drive),
+        &place,
+        crate::Asked::default(),
+        &mut model::filter::Selection::default(),
+    )
+    .await
+    .unwrap();
+    let desc = objects.describe().await.unwrap();
+    assert_eq!(desc.known[1].digest, Some(expected));
+    assert_eq!(desc.known[1].validator, b"1");
+    let tree = model::artifact::Tree::new("gdrive", DEFAULT_CHUNK_SIZE, desc.entries).unwrap();
+    // digest() returns the Drive sha256Checksum immediately without issuing any HTTP media GET.
+    let computed = engine::inspect::digest(&objects, &tree, &desc.known, 1)
+        .await
+        .unwrap();
+    assert_eq!(computed, expected);
+    // Reading a byte range verifies metadata version and fetches only bytes 6..=10.
+    let slice = objects.read(1, 6, 5).await.unwrap();
+    assert_eq!(slice, b"drive");
+    replies.await.unwrap();
+}

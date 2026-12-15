@@ -4,7 +4,8 @@
 use crate::objects::failure;
 use crate::{Store, join, prefix};
 use model::artifact::{
-    DEFAULT_CHUNK_SIZE, Entry, EntryKind, EntryMetadata, Timestamp, Tree, is_safe_component,
+    DEFAULT_CHUNK_SIZE, Entry, EntryKind, EntryMetadata, FileDigest, Timestamp, Tree,
+    is_safe_component,
 };
 use model::filter::Selection;
 use model::listing::{self, Listed};
@@ -23,6 +24,7 @@ enum Version {
     Drive {
         id: String,
         version: Option<String>,
+        sha256: Option<FileDigest>,
     },
 }
 
@@ -38,6 +40,7 @@ impl Version {
         Self::Drive {
             id: item.id.clone(),
             version: item.version.clone(),
+            sha256: item.sha256(),
         }
     }
 }
@@ -281,6 +284,41 @@ impl Inventory {
     /// Whether the store has real directories.
     pub fn directories(&self) -> bool {
         self.store.drive.is_some()
+    }
+
+    /// Provider-supplied digest for `path`, if known without downloading bytes
+    /// (for example Google Drive's `sha256Checksum`).
+    pub fn digest(&self, path: &str) -> Option<FileDigest> {
+        match self.versions.get(path)? {
+            Version::Drive { sha256, .. } => *sha256,
+            Version::Bucket { .. } => None,
+        }
+    }
+
+    /// Read a byte range from a listed object for checksum verification.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the object cannot be read or changed since listing.
+    pub async fn read(&self, path: &str, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
+        let key = join(&self.root, path);
+        let end = offset
+            .checked_add(u64::from(len))
+            .ok_or_else(|| Failure::Fatal("Byte range overflow while reading object.".into()))?;
+        if let Some(drive) = &self.store.drive {
+            let Some(Version::Drive { id, .. }) = self.versions.get(path) else {
+                return Err(unsafe_listing());
+            };
+            return drive.read_range(id, offset, len).await;
+        }
+        let data = self
+            .store
+            .operator
+            .read_with(&key)
+            .range(offset..end)
+            .await
+            .map_err(|e| failure(&e, &self.store.named(&key), "read", self.store.refused))?;
+        Ok(data.to_vec())
     }
 
     /// Checks the item against the listing before a destructive operation.

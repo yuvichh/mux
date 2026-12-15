@@ -2,15 +2,16 @@
 //! objects before writing. Remove extras only after all transfers succeed.
 
 use super::{Error, Input, Looked, Options, SourceOfSync, Synced, now, to_bring};
-use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree};
+use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, FileDigest, Hash, Tree};
 #[cfg(feature = "cloud")]
 use crate::cloud::{self, Store, Stored};
 use crate::engine;
 use crate::filter::{Rules, Selection};
-use crate::mirror::{self, Step};
+use crate::mirror::{self, Compare, Match, Step};
 use crate::place::{Failure, Observer};
 #[cfg(feature = "ssh")]
 use crate::ssh::{self, Machine, RemoteFolder};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -127,18 +128,76 @@ impl Destination {
         })
     }
 
-    fn plan(&self, source: &Tree, remove: bool) -> (Option<Tree>, mirror::Plan, bool) {
+    fn plan(
+        &self,
+        source: &Tree,
+        remove: bool,
+        compare: Compare,
+    ) -> (Option<Tree>, mirror::Plan, bool) {
         match &self.backend {
             #[cfg(feature = "cloud")]
             Backend::Cloud { inventory, .. } => {
-                let plan =
-                    mirror::for_store(source, inventory.tree(), remove, inventory.directories());
+                let plan = mirror::for_store_with(
+                    source,
+                    inventory.tree(),
+                    remove,
+                    inventory.directories(),
+                    compare,
+                );
                 (inventory.tree().cloned(), plan, !inventory.directories())
             }
             #[cfg(feature = "ssh")]
             Backend::Ssh { inventory, .. } => {
-                let plan = mirror::for_ssh(source, inventory.tree(), remove);
+                let plan = mirror::for_ssh_with(source, inventory.tree(), remove, compare);
                 (inventory.tree().cloned(), plan, false)
+            }
+        }
+    }
+
+    async fn digest(&self, tree: &Tree, file: usize) -> Result<FileDigest, Failure> {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { inventory, .. } => {
+                let entry = &tree.entries()[file];
+                if let Some(d @ FileDigest::Sha256(_)) = inventory.digest(&entry.path) {
+                    return Ok(d);
+                }
+                engine::inspect::digest_chunks(entry.size(), |offset, len| {
+                    inventory.read(&entry.path, offset, len)
+                })
+                .await
+            }
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { inventory, .. } => {
+                let source = inventory
+                    .source()
+                    .ok_or_else(|| Failure::Absent("Missing SSH destination snapshot.".into()))?;
+                engine::inspect::stream(source, tree, file, |_| Ok(())).await
+            }
+        }
+    }
+
+    async fn read_chunk(
+        &self,
+        tree: &Tree,
+        file: usize,
+        offset: u64,
+        len: u32,
+    ) -> Result<Vec<u8>, Failure> {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { inventory, .. } => {
+                inventory
+                    .read(&tree.entries()[file].path, offset, len)
+                    .await
+            }
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { inventory, .. } => {
+                let _ = tree;
+                let source = inventory
+                    .source()
+                    .ok_or_else(|| Failure::Absent("Missing SSH destination snapshot.".into()))?;
+                source.read(file, offset, len).await
             }
         }
     }
@@ -210,33 +269,12 @@ impl Input<'_> {
         copying: impl FnOnce(&Arc<Tree>),
     ) -> Result<Synced, Error> {
         let name = name(&to.path).to_owned();
-        let wanted = match &self.source {
-            SourceOfSync::Places(sources) => {
-                engine::plan(sources, Some(name.clone()), DEFAULT_CHUNK_SIZE)
-                    .await?
-                    .tree
-                    .as_ref()
-                    .clone()
-            }
-            SourceOfSync::Ticket { found, .. } => found.artifact.tree().as_ref().clone(),
-        };
-        check_source(to, &wanted)?;
-        let (was, mut plan, implicit_directories) = to.plan(&wanted, options.remove);
-        self.select(&mut plan, &wanted, was.as_ref(), &to.excluded)
-            .await?;
-        let looked = Looked {
-            plan,
-            wanted,
-            was,
-            excluded: to.excluded.clone(),
-            destination: PathBuf::from(&to.location),
-            implicit_directories,
-        };
-        check_types(&looked)?;
+        let looked = self.plan_remote(to, &name, options).await?;
         let mut synced = Synced {
             looked,
             copied: None,
             trash: None,
+            validators: BTreeMap::new(),
         };
         if preview || synced.looked.plan.is_done() {
             return Ok(synced);
@@ -257,14 +295,23 @@ impl Input<'_> {
                 .any(|p| matches!(p.step, Step::Add | Step::Replace))
         {
             let limits = options.limits.clone();
+            let force_replace = options.compare.method == Match::Checksum;
             synced.copied = Some(match &to.backend {
                 #[cfg(feature = "cloud")]
                 Backend::Cloud { store, staging, .. } => {
+                    let made = std::sync::OnceLock::new();
                     let open = |tree: &Arc<Tree>| {
                         copying(tree);
-                        Arc::new(Stored::at(store, tree.clone(), &to.path, staging))
+                        let place = Arc::new(Stored::at(store, tree.clone(), &to.path, staging));
+                        made.get_or_init(|| Arc::clone(&place)).clone()
                     };
-                    self.bring(picked, name, open, limits, observer).await?
+                    let copied = self
+                        .bring(picked, name, open, limits, observer, force_replace)
+                        .await?;
+                    if let Some(place) = made.get() {
+                        synced.validators = place.validators().into_iter().collect();
+                    }
+                    copied
                 }
                 #[cfg(feature = "ssh")]
                 Backend::Ssh { machine, .. } => {
@@ -273,7 +320,8 @@ impl Input<'_> {
                         copying(tree);
                         Arc::new(RemoteFolder::inside(machine, tree.clone(), parent))
                     };
-                    self.bring(picked, name, open, limits, observer).await?
+                    self.bring(picked, name, open, limits, observer, force_replace)
+                        .await?
                 }
             });
         }
@@ -292,6 +340,95 @@ impl Input<'_> {
             }
         }
         Ok(synced)
+    }
+
+    async fn plan_remote(
+        &self,
+        to: &Destination,
+        name: &str,
+        options: &Options,
+    ) -> Result<Looked, Error> {
+        let (wanted, source_plan) = match &self.source {
+            SourceOfSync::Places(sources) => {
+                let plan = engine::plan(sources, Some(name.to_owned()), DEFAULT_CHUNK_SIZE).await?;
+                (plan.tree.as_ref().clone(), Some(plan))
+            }
+            SourceOfSync::Ticket { found, .. } => (found.artifact.tree().as_ref().clone(), None),
+        };
+        check_source(to, &wanted)?;
+        let (was, mut plan, implicit_directories) =
+            to.plan(&wanted, options.remove, options.compare);
+        if options.compare.method == Match::Checksum
+            && let Some(was_tree) = was.as_ref()
+        {
+            let candidates = plan.checksum_candidates(&wanted, Some(was_tree));
+            if !candidates.is_empty() {
+                let matched = self
+                    .verify_remote_checksums(source_plan.as_ref(), to, was_tree, &candidates)
+                    .await?;
+                plan.apply_checksums(&wanted, was_tree, &matched, false);
+            }
+        }
+        self.select(&mut plan, &wanted, was.as_ref(), &to.excluded)
+            .await?;
+        let looked = Looked {
+            plan,
+            wanted,
+            was,
+            excluded: to.excluded.clone(),
+            destination: PathBuf::from(&to.location),
+            implicit_directories,
+        };
+        check_types(&looked)?;
+        Ok(looked)
+    }
+
+    async fn verify_remote_checksums(
+        &self,
+        source_plan: Option<&engine::Plan>,
+        to: &Destination,
+        was: &Tree,
+        candidates: &[(usize, usize, usize)],
+    ) -> Result<Vec<(usize, bool)>, Error> {
+        let mut matched = Vec::with_capacity(candidates.len());
+        match &self.source {
+            SourceOfSync::Places(sources) => {
+                let source = sources
+                    .first()
+                    .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing source".into())))?;
+                let plan = source_plan
+                    .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing plan".into())))?;
+                for &(step_idx, src_idx, dst_idx) in candidates {
+                    let (ours, theirs) = tokio::try_join!(
+                        engine::inspect::digest(source.as_ref(), &plan.tree, plan.known(), src_idx),
+                        to.digest(was, dst_idx)
+                    )
+                    .map_err(engine::Error::from)?;
+                    matched.push((step_idx, ours == theirs));
+                }
+            }
+            SourceOfSync::Ticket { found, .. } => {
+                for &(step_idx, src_idx, dst_idx) in candidates {
+                    let mut same = true;
+                    for chunk_idx in found.artifact.file_chunks(src_idx) {
+                        let Some(at) = found.artifact.locate(chunk_idx) else {
+                            same = false;
+                            break;
+                        };
+                        let bytes = to
+                            .read_chunk(was, dst_idx, at.offset, at.len)
+                            .await
+                            .map_err(engine::Error::from)?;
+                        if Some(Hash::of(&bytes)) != found.artifact.chunk_hash(chunk_idx) {
+                            same = false;
+                            break;
+                        }
+                    }
+                    matched.push((step_idx, same));
+                }
+            }
+        }
+        Ok(matched)
     }
 }
 

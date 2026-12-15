@@ -17,6 +17,7 @@ use mux::mirror::Step;
 use mux::mirror::pair::Policy;
 use mux::mirror::reconcile::Conflict;
 use mux::sync::{Input, Looked, Options};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -60,6 +61,9 @@ impl From<ConflictPolicy> for Conflict {
 pub(super) struct Args {
     #[command(flatten)]
     filters: super::filters::Args,
+
+    #[command(flatten)]
+    compare: super::CompareFlags,
 
     /// The place to match: a ticket, web address, file or folder
     #[arg(value_name = "SOURCE")]
@@ -164,6 +168,13 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         return misuse("For sync on a single SSH host, run mux there with two local paths.");
     }
     if args.two_way {
+        if args.compare.size_only || args.compare.update || args.compare.ignore_existing {
+            return misuse(
+                "--size-only, --update and --ignore-existing are for one-way sync. Two-way sync \
+                 always compares content digests; use --checksum to re-hash cloud files without \
+                 using cached validators.",
+            );
+        }
         return two_way(args, json, &source, &destination, &rules).await;
     }
     if !matches!(
@@ -179,7 +190,8 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         let node = super::node(key, &args.reach).await?;
         let result = async {
             let input = Input::ticket(&node, ticket).await?;
-            direction(args, json, &destination, input, &rules).await
+            direction(args, json, &destination, input, &rules).await?;
+            Ok(())
         }
         .await;
         super::leave(&node).await;
@@ -215,7 +227,8 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         Input::places(&sources),
         &protected,
     )
-    .await
+    .await?;
+    Ok(())
 }
 
 async fn direction(
@@ -224,7 +237,7 @@ async fn direction(
     to: &Location,
     input: Input<'_>,
     protected: &Rules,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     match to {
         Location::Local(path) => {
             run_from(args, json, Path::new(path), input.protect(protected)).await
@@ -261,38 +274,52 @@ async fn two_way(
         delete: args.delete,
         conflict: args.conflict.into(),
     };
-    let pair =
-        mux::sync::Pair::compare_filtered_with(state, (&first, &a), (&second, &b), policy).await?;
+    let mut pair = mux::sync::Pair::compare_with(
+        state,
+        (&first, &a),
+        (&second, &b),
+        policy,
+        args.compare.checksum,
+    )
+    .await?;
     if !args.dry_run {
         pair.check_deletions(args.care.force)?;
     }
-    let mut reverse = args.clone();
+    let mut forward = args.clone();
+    forward.compare = super::CompareFlags::default();
+    let mut reverse = forward.clone();
     std::mem::swap(&mut reverse.source, &mut reverse.destination);
+    let mut recorded = Vec::new();
     for (from_left, batch) in pair.conflict_batches()? {
         let origin = if from_left {
             args.source.as_str()
         } else {
             args.destination.as_str()
         };
-        for (target_name, to) in [
-            (args.source.as_str(), left),
-            (args.destination.as_str(), right),
+        for (target_name, to, is_right) in [
+            (args.source.as_str(), left, false),
+            (args.destination.as_str(), right, true),
         ] {
-            let mut copy_args = args.clone();
+            let mut copy_args = forward.clone();
             copy_args.source = origin.to_owned();
             copy_args.destination = target_name.to_owned();
             copy_args.delete = false;
-            direction(&copy_args, json, to, batch.input(), rules).await?;
+            let validators = direction(&copy_args, json, to, batch.input(), rules).await?;
+            recorded.push((is_right, validators));
         }
     }
-    for (args, to, input) in [
-        (args, right, pair.to_right()),
-        (&reverse, left, pair.to_left()),
+    for (dir_args, to, is_right, input) in [
+        (&forward, right, true, pair.to_right()),
+        (&reverse, left, false, pair.to_left()),
     ] {
         if !json {
-            eprintln!("{} → {}", args.source, args.destination);
+            eprintln!("{} → {}", dir_args.source, dir_args.destination);
         }
-        direction(args, json, to, input, rules).await?;
+        let validators = direction(dir_args, json, to, input, rules).await?;
+        recorded.push((is_right, validators));
+    }
+    for (is_right, validators) in recorded {
+        pair.record_validators(is_right, validators);
     }
     if !args.dry_run {
         pair.save().context("Could not record the common file hashes. Check the space and permissions in MUX_STAGING.")?;
@@ -300,14 +327,21 @@ async fn two_way(
     Ok(())
 }
 
-async fn run_from(args: &Args, json: bool, to: &Path, input: Input<'_>) -> anyhow::Result<()> {
+async fn run_from(
+    args: &Args,
+    json: bool,
+    to: &Path,
+    input: Input<'_>,
+) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     if args.dry_run {
-        let looked = input.look(to, args.delete).await?;
+        let looked = input
+            .look_with(to, args.delete, args.compare.to_compare())
+            .await?;
         say(args, json, &looked, Told::Planned);
         if let Some(why) = looked.stopped(args.care.force) {
             eprintln!("note: a sync would stop here: {why}");
         }
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
 
     let options = options(args);
@@ -319,7 +353,9 @@ async fn run_from(args: &Args, json: bool, to: &Path, input: Input<'_>) -> anyho
         })
         .await;
     showing.done();
-    report(args, json, &synced?)
+    let synced = synced?;
+    report(args, json, &synced)?;
+    Ok(synced.validators)
 }
 
 fn options(args: &Args) -> Options {
@@ -327,6 +363,7 @@ fn options(args: &Args) -> Options {
         remove: args.delete,
         trash: !args.care.no_trash,
         force: args.care.force,
+        compare: args.compare.to_compare(),
         limits: engine::Options {
             requests_per_supplier: args.streams.max(1),
             stall_timeout: Duration::from_secs(args.stall_timeout),
@@ -341,7 +378,7 @@ async fn to_remote(
     json: bool,
     to: &mux::sync::Destination,
     input: Input<'_>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     let showing = Shown::exact(json, &args.source, &args.destination);
     let result = input
         .to_remote(
@@ -359,9 +396,10 @@ async fn to_remote(
         if let Some(why) = synced.looked.stopped(args.care.force) {
             eprintln!("note: a sync would stop here: {why}");
         }
-        return Ok(());
+        return Ok(BTreeMap::new());
     }
-    report(args, json, &synced)
+    report(args, json, &synced)?;
+    Ok(synced.validators)
 }
 
 fn report(args: &Args, json: bool, synced: &mux::sync::Synced) -> anyhow::Result<()> {

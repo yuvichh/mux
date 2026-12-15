@@ -11,8 +11,9 @@ use crate::{Error, Options, Store, Summary, transfer};
 use model::artifact::{Bitfield, FileDigest, Hash, MIN_CHUNK_SIZE};
 use model::pace;
 use model::place::{
-    Arrived, Begun, Capabilities, Description, Event, Expected, Failure, Foreknown, Naming,
-    Observer, Pending, Reader, Sink, Source, Status, Supplier, SupplierId, Supply, Verification,
+    Arrived, Begun, Capabilities, Description, Event, Existing, Expected, Failure, Foreknown,
+    Naming, Observer, Pending, Reader, Sink, Source, Status, Supplier, SupplierId, Supply,
+    Verification,
 };
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -336,6 +337,14 @@ impl Sink for Hooked {
 
     fn is_current(&self, file: usize) -> Result<bool, Failure> {
         self.place.is_current(file)
+    }
+
+    fn existing(&self, file: usize) -> Result<Option<Existing>, Failure> {
+        self.place.existing(file)
+    }
+
+    fn read_existing(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
+        self.place.read_existing(file, offset, len)
     }
 
     fn keep(&self, file: usize) -> Result<(), Failure> {

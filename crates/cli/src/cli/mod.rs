@@ -161,6 +161,48 @@ impl Sharing {
     }
 }
 
+/// How `cp` and `sync` decide whether an existing destination file already matches.
+#[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
+#[derive(clap::Args, Clone, Copy, Default)]
+pub(super) struct CompareFlags {
+    /// Compare files by SHA-256 content digest instead of size and modification time
+    #[arg(short = 'c', long, conflicts_with = "size_only")]
+    pub(super) checksum: bool,
+
+    /// Compare files by size alone, ignoring modification times
+    #[arg(long, conflicts_with = "checksum")]
+    pub(super) size_only: bool,
+
+    /// Skip files where the destination is strictly newer than the source
+    #[arg(short = 'u', long)]
+    pub(super) update: bool,
+
+    /// Skip files that already exist at the destination
+    #[arg(long)]
+    pub(super) ignore_existing: bool,
+}
+
+impl CompareFlags {
+    pub(super) fn is_default(self) -> bool {
+        !self.checksum && !self.size_only && !self.update && !self.ignore_existing
+    }
+
+    pub(super) fn to_compare(self) -> mux::mirror::Compare {
+        let method = if self.checksum {
+            mux::mirror::Match::Checksum
+        } else if self.size_only {
+            mux::mirror::Match::SizeOnly
+        } else {
+            mux::mirror::Match::SizeAndTime
+        };
+        mux::mirror::Compare {
+            method,
+            update: self.update,
+            ignore_existing: self.ignore_existing,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Send files or folders to another machine: gives four words to fetch
@@ -180,7 +222,13 @@ enum Command {
     /// Compute the SHA-256 of each file
     Hash { place: String },
     /// Compare two files or trees by content
-    Check { left: String, right: String },
+    Check {
+        left: String,
+        right: String,
+        /// Compare paths, entry kinds and file sizes without reading file contents
+        #[arg(long)]
+        size_only: bool,
+    },
     /// Mount a folder read-only on Linux or macOS until interrupted
     Mount {
         place: String,
@@ -243,7 +291,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Ls { place } => files::list(&place, cli.json).await,
         Command::Cat { place } => files::cat(&place, cli.json).await,
         Command::Hash { place } => files::hash(&place, cli.json).await,
-        Command::Check { left, right } => files::check(&left, &right, cli.json).await,
+        Command::Check {
+            left,
+            right,
+            size_only,
+        } => files::check(&left, &right, size_only, cli.json).await,
         Command::Mount {
             place,
             folder,

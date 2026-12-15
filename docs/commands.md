@@ -100,6 +100,10 @@ has. Otherwise it is the name the copy is given.
 | `--mirror <URL>` | For a source on the web. Another address that holds the same file, read together with the source. Repeatable. It needs a digest of the file, from `--hash` or from a server that sends one: nothing else tells that two servers hold the same bytes. |
 | `--streams <N>` | The most requests to make at once to each source, each for a part of a file. The default is 8. A server that refuses some of them is used with those it takes. With 1, a file is one request. |
 | `--stall-timeout <SECONDS>` | Give up after this long with next to nothing received: under about a kilobyte a second on every stream. A slow link is waited for. The default is 60. |
+| `--checksum`, `-c` | Compare existing destination files by SHA-256 content digest instead of size and modification time. Conflicts with `--size-only`. Reuses Google Drive's `sha256Checksum` without downloading bytes. |
+| `--size-only` | Skip an existing destination file whenever its byte size matches, ignoring modification times. Conflicts with `--checksum`. |
+| `--update`, `-u` | Skip files where the destination is strictly newer than the source. |
+| `--ignore-existing` | Skip files that already exist at the destination. |
 | `--dry-run` | Say what would be copied, in the same form as a result, and copy nothing. A source on the web is asked what it holds and for none of the file. |
 | `--seed` | When the copy is whole, go on offering it to other machines until stopped: see [below](#the-web-and-other-machines-at-once). |
 | `--to <NODE>`, `--once`, `--swarm` | For what is offered, with `peer:` or `--seed`: [who may fetch it](#who-may-fetch). |
@@ -639,10 +643,13 @@ mux mount gdrive://Projects ./mnt
   A failed read can leave partial output. Check the exit status before
   using it.
 - `mux hash PLACE` reads each regular file and prints its SHA-256 and
-  path, separated by a tab.
+  path, separated by a tab. On Google Drive, `mux hash` reuses Drive's
+  `sha256Checksum` without downloading file bytes.
 - `mux check LEFT RIGHT` compares paths, types, symbolic link targets and
-  file contents. It reads matching-size files on both sides and ignores
-  timestamps, permissions and sync trash. Differences give exit code 1.
+  file contents. It reads matching-size files on both sides (or reuses
+  Google Drive's `sha256Checksum`) and ignores timestamps, permissions and
+  sync trash. With `--size-only`, `mux check` compares paths, entry kinds
+  and file sizes without reading file contents. Differences give exit code 1.
   A comparison stops if the listing is incomplete.
 - `mux mount PLACE FOLDER` shows a folder read-only through an existing
   empty directory outside the source. Mux lists the tree once and reads
@@ -710,6 +717,10 @@ with a tab between the step and the path. `.` is the destination itself.
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Say what would be done, and do none of it. |
+| `--checksum`, `-c` | Compare matching-size files by SHA-256 content digest instead of size and modification time (for a ticket, by its chunk digests). With `--two-way`, forces re-hashing cloud files instead of reusing cached validators. Conflicts with `--size-only`. |
+| `--size-only` | Compare files by size alone, ignoring modification times (one-way only). Conflicts with `--checksum`. |
+| `--update`, `-u` | Skip files where the destination is strictly newer than the source (one-way only). |
+| `--ignore-existing` | Skip files that already exist at the destination (one-way only). |
 | `--two-way` | Merge files in two existing folders. Add `--delete` to propagate removals. |
 | `--conflict <POLICY>` | How `--two-way` handles conflicts: `stop`, `newer`, `older`, `larger`, `smaller`, `left`, `right` or `keep-both`. The default is `stop`. |
 | `--delete` | Take away what the destination has and the source has not. With `--two-way`, remove an unchanged copy whose counterpart was deleted since the last sync. Without it nothing is ever removed. |
@@ -753,9 +764,13 @@ mux sync ./projects gdrive://Projects --two-way --delete --conflict keep-both
 ```
 
 Use two existing local, SSH or cloud folders. Use local paths for
-two folders on the same SSH server. Mux hashes every file on both
-sides with SHA-256, including during a dry run. This can download the
-entire remote folder. Mux reads files selected for replacement or
+two folders on the same SSH server. Mux compares every file on both
+sides by SHA-256, including during a dry run. For Google Drive, mux
+reuses Drive's `sha256Checksum` without downloading file bytes. For
+S3, Google Cloud Storage and Azure, mux caches each object's provider
+ETag alongside the last common hash so subsequent syncs skip downloading
+unchanged objects; pass `--checksum` to force re-hashing cloud objects
+from scratch. Mux reads files selected for replacement or
 removal again before each direction to check for late edits. A new file
 is copied to the other folder. An edit replaces the other copy only when
 it still matches the last successful sync.

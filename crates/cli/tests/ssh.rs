@@ -659,3 +659,32 @@ fn two_way_delete_and_keep_both_work_over_ssh() {
         std::fs::read(trial.path("right").join(&conflict)).unwrap()
     );
 }
+
+#[test]
+fn ssh_sync_and_cp_support_checksum_and_ignore_existing() {
+    let Some(trial) = Trial::new() else { return };
+    std::fs::create_dir_all(trial.path("src")).unwrap();
+    std::fs::create_dir_all(trial.path("dst")).unwrap();
+    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_101);
+    std::fs::write(trial.path("src/data.bin"), b"1111").unwrap();
+    std::fs::write(trial.path("dst/data.bin"), b"2222").unwrap();
+    for p in [trial.path("src/data.bin"), trial.path("dst/data.bin")] {
+        std::fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+    let to = format!("server:{}", trial.path("dst").display());
+
+    // --ignore-existing leaves destination untouched.
+    let ign = trial.mux(&["sync", "--ignore-existing", "--no-trash", "src", &to]);
+    assert!(ign.status.success(), "{}", text(&ign.stderr));
+    assert_eq!(std::fs::read(trial.path("dst/data.bin")).unwrap(), b"2222");
+
+    // --checksum replaces despite identical size and mtime.
+    let chk = trial.mux(&["sync", "--checksum", "--no-trash", "src", &to]);
+    assert!(chk.status.success(), "{}", text(&chk.stderr));
+    assert_eq!(std::fs::read(trial.path("dst/data.bin")).unwrap(), b"1111");
+}

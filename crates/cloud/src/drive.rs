@@ -5,7 +5,7 @@ mod upload;
 pub(crate) use upload::Upload;
 
 use crate::reach::{DRIVE_REFUSED, Said};
-use model::artifact::Timestamp;
+use model::artifact::{FileDigest, Timestamp};
 use model::place::Failure;
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
@@ -72,6 +72,16 @@ pub(crate) struct Item {
 impl Item {
     pub(crate) fn folder(&self) -> bool {
         self.mime_type == FOLDER
+    }
+
+    pub(crate) fn is_google_doc(&self) -> bool {
+        !self.folder() && self.mime_type.starts_with("application/vnd.google-apps.")
+    }
+
+    pub(crate) fn sha256(&self) -> Option<FileDigest> {
+        let hex = self.sha256_checksum.as_deref()?;
+        let bytes = model::hex::decode_32(hex)?;
+        Some(FileDigest::Sha256(bytes))
     }
 
     pub(crate) fn size(&self) -> Result<u64, Failure> {
@@ -356,6 +366,57 @@ impl Drive {
         };
         checked(self.request(request).await?)?;
         Ok(())
+    }
+
+    pub(crate) async fn metadata(&self, id: &str) -> Result<Item, Failure> {
+        let request = self
+            .client
+            .get(format!("{}/{id}", self.files()))
+            .query(&[("fields", FIELDS)]);
+        let response = self.request(request).await?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(Failure::Changed(
+                "Drive file disappeared during transfer. Check it and try again.".into(),
+            ));
+        }
+        decode(checked(response)?).await
+    }
+
+    pub(crate) async fn download_range(
+        &self,
+        id: &str,
+        offset: u64,
+        len: u64,
+    ) -> Result<Response, Failure> {
+        let end = offset
+            .checked_add(len)
+            .and_then(|v| v.checked_sub(1))
+            .ok_or_else(|| Failure::Fatal("Invalid Drive byte range.".into()))?;
+        let request = self
+            .client
+            .get(format!("{}/{id}", self.files()))
+            .query(&[("alt", "media")])
+            .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
+        let response = checked(self.request(request).await?)?;
+        Ok(response)
+    }
+
+    pub(crate) async fn read_range(
+        &self,
+        id: &str,
+        offset: u64,
+        len: u32,
+    ) -> Result<Vec<u8>, Failure> {
+        let mut response = self.download_range(id, offset, u64::from(len)).await?;
+        let mut out = Vec::with_capacity(len as usize);
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| Failure::Unreachable(format!("Drive read failed: {}", e.without_url())))?
+        {
+            out.extend_from_slice(&chunk);
+        }
+        Ok(out)
     }
 }
 

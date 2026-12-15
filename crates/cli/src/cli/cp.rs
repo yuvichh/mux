@@ -23,6 +23,9 @@ pub(super) struct Args {
     #[command(flatten)]
     filters: super::filters::Args,
 
+    #[command(flatten)]
+    compare: super::CompareFlags,
+
     /// What to copy, and last of all where to put it: `peer:` offers it to
     /// other machines
     // Not `num_args = 2..`: that counts the places between two flags, and
@@ -99,6 +102,7 @@ impl Args {
             node,
             places: sources,
             filters: super::filters::Args::default(),
+            compare: super::CompareFlags::default(),
             hash: None,
             mirror: Vec::new(),
             streams: 8,
@@ -315,6 +319,11 @@ fn options_refused(args: &Args, sources: &[Location], rules: &Rules) -> Option<&
     {
         return Some("A ticket already gives the digests and sources. Remove --hash and --mirror.");
     }
+    if !args.compare.is_default() && sources.iter().any(|s| matches!(s, Location::Ticket(_))) {
+        return Some(
+            "A ticket copy verifies every chunk against its manifest. Use `mux sync` for ticket comparison options, or remove the comparison flags.",
+        );
+    }
     if !args.sharing.is_said() {
         return None;
     }
@@ -386,6 +395,11 @@ async fn offer(args: Args, json: bool, key: Option<&Path>) -> anyhow::Result<()>
     if args.hash.is_some() || !args.mirror.is_empty() {
         return misuse(
             "--hash and --mirror are for a source on the web, and `peer:` is offered files",
+        );
+    }
+    if !args.compare.is_default() {
+        return misuse(
+            "Comparison flags apply when writing to a destination, not when offering to `peer:`.",
         );
     }
     let (_, from) = args.places()?;
@@ -1046,13 +1060,18 @@ impl Copy<'_> {
 
     /// Says what the copy would do, and does none of it.
     async fn plan(&self, sources: &[Arc<dyn Source>]) -> anyhow::Result<()> {
+        let compare = self.args.compare.to_compare();
         #[cfg(feature = "ssh")]
         if let Some(there) = self.there {
             let (dir, name) = there.destination().await?;
             let planned = engine::plan(sources, name, DEFAULT_CHUNK_SIZE).await?;
             let tree = &planned.tree;
-            let place = mux::ssh::RemoteFolder::inside(&there.machine, tree.clone(), &dir);
-            let is_there = planned.is_in(&Arc::new(place)).await?;
+            let place = Arc::new(mux::ssh::RemoteFolder::inside(
+                &there.machine,
+                tree.clone(),
+                &dir,
+            ));
+            let is_there = planned.is_in_with(sources, &place, compare).await?;
             let checked = checked((!is_there).then(|| planned.verification()));
             let path = format!("{}{}", there.before(&dir), tree.name());
             self.say_plan(
@@ -1068,7 +1087,8 @@ impl Copy<'_> {
             let (dir, name) = away.destination().await?;
             let planned = engine::plan(sources, name, DEFAULT_CHUNK_SIZE).await?;
             let tree = &planned.tree;
-            let is_there = planned.is_in(&Arc::new(away.place_for(tree, &dir))).await?;
+            let place = Arc::new(away.place_for(tree, &dir));
+            let is_there = planned.is_in_with(sources, &place, compare).await?;
             let checked = checked((!is_there).then(|| planned.verification()));
             let path = format!("{}{}", away.before(&dir), tree.name());
             self.say_plan(
@@ -1083,7 +1103,7 @@ impl Copy<'_> {
         let planned = engine::plan(sources, name, DEFAULT_CHUNK_SIZE).await?;
         let tree = &planned.tree;
         let place = Arc::new(Folder::inside(tree.clone(), &folder));
-        let there = planned.is_in(&place).await?;
+        let there = planned.is_in_with(sources, &place, compare).await?;
         let checked = checked((!there).then(|| planned.verification()));
         let path = folder.join(tree.name());
         self.say_plan(&path, tree.total_size(), planned.files(), checked);
@@ -1093,6 +1113,7 @@ impl Copy<'_> {
     /// Copies what `sources` hold, says what was done, and gives the path
     /// that was written, if it is on this machine.
     async fn copy(&self, sources: Vec<Arc<dyn Source>>) -> anyhow::Result<Option<PathBuf>> {
+        let compare_mode = engine::CopyMode::Compare(self.args.compare.to_compare());
         let limits = engine::Options {
             requests_per_supplier: self.args.streams.max(1),
             stall_timeout: Duration::from_secs(self.args.stall_timeout),
@@ -1112,7 +1133,7 @@ impl Copy<'_> {
             let before = there.before(&dir);
             let showing = Shown::there(self.json, self.from, self.to, &before);
             let made = OnceLock::new();
-            let copied = engine::copy(
+            let copied = engine::copy_with(
                 sources,
                 name,
                 DEFAULT_CHUNK_SIZE,
@@ -1123,6 +1144,7 @@ impl Copy<'_> {
                 },
                 limits,
                 showing.observer(),
+                compare_mode,
             )
             .await;
             showing.done();
@@ -1148,7 +1170,7 @@ impl Copy<'_> {
             let before = away.before(&dir);
             let showing = Shown::there(self.json, self.from, self.to, &before);
             let made = OnceLock::new();
-            let copied = engine::copy(
+            let copied = engine::copy_with(
                 sources,
                 name,
                 DEFAULT_CHUNK_SIZE,
@@ -1159,6 +1181,7 @@ impl Copy<'_> {
                 },
                 limits,
                 showing.observer(),
+                compare_mode,
             )
             .await;
             showing.done();
@@ -1174,7 +1197,7 @@ impl Copy<'_> {
         }
         let (folder, name) = destination(self.to);
         let showing = Shown::new(self.json, self.from, self.to, &folder);
-        let copied = engine::copy(
+        let copied = engine::copy_with(
             sources,
             name,
             DEFAULT_CHUNK_SIZE,
@@ -1184,6 +1207,7 @@ impl Copy<'_> {
             },
             limits,
             showing.observer(),
+            compare_mode,
         )
         .await;
         showing.done();

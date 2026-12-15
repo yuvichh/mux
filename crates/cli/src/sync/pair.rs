@@ -9,17 +9,42 @@ use crate::filter;
 use crate::mirror::pair::{ConflictCopy, Files, Merge, Policy, Updates, merge_filtered_with};
 use crate::place::{Capabilities, Description, Failure, Pending, Reader, Source};
 use anyhow::{Context, bail};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::NamedTempFile;
+
+/// Identity and cache metadata for a two-way sync pair.
+#[derive(Debug, Clone)]
+pub struct PairState {
+    path: PathBuf,
+    left_key: String,
+    right_key: String,
+    left_cache: bool,
+    right_cache: bool,
+}
+
+impl PairState {
+    fn from_path(path: PathBuf) -> Self {
+        Self {
+            path,
+            left_key: String::new(),
+            right_key: String::new(),
+            left_cache: false,
+            right_cache: false,
+        }
+    }
+}
 
 /// The two directions of a conflict-free comparison.
 #[derive(Debug)]
 pub struct Pair<'a> {
     left: Side<'a>,
     right: Side<'a>,
-    path: PathBuf,
+    state: PairState,
+    previous_validators: BTreeMap<String, BTreeMap<String, String>>,
     plan: Merge,
 }
 
@@ -27,6 +52,9 @@ pub struct Pair<'a> {
 struct Side<'a> {
     sources: &'a [Arc<dyn Source>],
     tree: Arc<Tree>,
+    observed: Files,
+    seen_validators: BTreeMap<String, String>,
+    written_validators: BTreeMap<String, String>,
 }
 
 /// Conflict copies sourced from one side, ready to be written to both folders
@@ -231,7 +259,7 @@ impl<'a> Pair<'a> {
     /// # Errors
     ///
     /// Refuses overlapping roots and state stored inside a sync root.
-    pub async fn state(left: &Location, right: &Location) -> anyhow::Result<PathBuf> {
+    pub async fn state(left: &Location, right: &Location) -> anyhow::Result<PairState> {
         let roots = [local(left)?, local(right)?];
         if let [Some(a), Some(b)] = &roots
             && (a.starts_with(b) || b.starts_with(a))
@@ -269,13 +297,20 @@ impl<'a> Pair<'a> {
                 bail!("Set MUX_STAGING to a private directory outside both sync roots.");
             }
         }
-        let mut names = [
-            identity(left, roots[0].as_deref()).await?,
-            identity(right, roots[1].as_deref()).await?,
-        ];
+        let left_id = identity(left, roots[0].as_deref()).await?;
+        let right_id = identity(right, roots[1].as_deref()).await?;
+        let left_key = Hash::of(left_id.as_bytes()).to_string();
+        let right_key = Hash::of(right_id.as_bytes()).to_string();
+        let mut names = [left_id, right_id];
         names.sort();
         let id = Hash::of(&serde_json::to_vec(&names)?);
-        Ok(pairs.join(format!("{id}.json")))
+        Ok(PairState {
+            path: pairs.join(format!("{id}.json")),
+            left_key,
+            right_key,
+            left_cache: matches!(left, Location::Cloud(_)),
+            right_cache: matches!(right, Location::Cloud(_)),
+        })
     }
 
     /// Hash both roots and stop on every conflicting edit before writing.
@@ -313,17 +348,58 @@ impl<'a> Pair<'a> {
     /// As for [`Self::compare`].
     pub async fn compare_filtered_with(
         path: PathBuf,
+        left: (&'a [Arc<dyn Source>], &filter::Selection),
+        right: (&'a [Arc<dyn Source>], &filter::Selection),
+        policy: Policy,
+    ) -> anyhow::Result<Self> {
+        Self::compare_with(PairState::from_path(path), left, right, policy, false).await
+    }
+
+    /// Compare two selected snapshots using `state`, reusing cached cloud
+    /// validators for unchanged objects unless `force_checksum` is set.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::compare`].
+    pub async fn compare_with(
+        state: PairState,
         (left, first_walk): (&'a [Arc<dyn Source>], &filter::Selection),
         (right, second_walk): (&'a [Arc<dyn Source>], &filter::Selection),
         policy: Policy,
+        force_checksum: bool,
     ) -> anyhow::Result<Self> {
-        let last = read(&path)
-            .with_context(|| format!("Cannot read the last sync. Check {}", path.display()))?;
-        let ((a, first), (b, second)) = tokio::try_join!(snapshot(left), snapshot(right))?;
+        let saved = read(&state.path).with_context(|| {
+            format!("Cannot read the last sync. Check {}", state.path.display())
+        })?;
+        let empty_cache = BTreeMap::new();
+        let left_cached = saved
+            .validators
+            .get(&state.left_key)
+            .unwrap_or(&empty_cache);
+        let right_cached = saved
+            .validators
+            .get(&state.right_key)
+            .unwrap_or(&empty_cache);
+        let ((a, first, left_seen), (b, second, right_seen)) = tokio::try_join!(
+            snapshot(
+                left,
+                &saved.common,
+                left_cached,
+                state.left_cache,
+                force_checksum
+            ),
+            snapshot(
+                right,
+                &saved.common,
+                right_cached,
+                state.right_cache,
+                force_checksum
+            )
+        )?;
         let plan = merge_filtered_with(
             (&a, &first, first_walk),
             (&b, &second, second_walk),
-            last,
+            saved.common,
             policy,
         );
         if !plan.conflicts.is_empty() {
@@ -333,17 +409,42 @@ impl<'a> Pair<'a> {
             );
         }
         Ok(Self {
-            path,
+            state,
+            previous_validators: saved.validators,
             plan,
             left: Side {
                 sources: left,
                 tree: a,
+                observed: first,
+                seen_validators: left_seen,
+                written_validators: BTreeMap::new(),
             },
             right: Side {
                 sources: right,
                 tree: b,
+                observed: second,
+                seen_validators: right_seen,
+                written_validators: BTreeMap::new(),
             },
         })
+    }
+
+    /// Record provider validators returned atomically while writing updates
+    /// to one side of the pair so the next run can skip re-reading them.
+    pub fn record_validators(&mut self, right_side: bool, validators: BTreeMap<String, Vec<u8>>) {
+        let (use_cache, target) = if right_side {
+            (self.state.right_cache, &mut self.right.written_validators)
+        } else {
+            (self.state.left_cache, &mut self.left.written_validators)
+        };
+        if !use_cache {
+            return;
+        }
+        for (path, bytes) in validators {
+            if !bytes.is_empty() {
+                target.insert(path, STANDARD.encode(&bytes));
+            }
+        }
     }
 
     /// Check the >50% mass-deletion guard across both sides before mutating
@@ -444,18 +545,69 @@ impl<'a> Pair<'a> {
     ///
     /// An I/O error leaves the previous baseline in place.
     pub fn save(self) -> anyhow::Result<()> {
-        let dir = self.path.parent().context("Missing pair state directory")?;
+        let dir = self
+            .state
+            .path
+            .parent()
+            .context("Missing pair state directory")?;
         std::fs::create_dir_all(dir)?;
+        let mut validators = BTreeMap::new();
+        for (key, use_cache, side, updates) in [
+            (
+                &self.state.left_key,
+                self.state.left_cache,
+                &self.left,
+                &self.plan.to_left,
+            ),
+            (
+                &self.state.right_key,
+                self.state.right_cache,
+                &self.right,
+                &self.plan.to_right,
+            ),
+        ] {
+            if !use_cache || key.is_empty() {
+                continue;
+            }
+            let prev = self.previous_validators.get(key);
+            let mut next = BTreeMap::new();
+            for (path, common_digest) in &self.plan.common {
+                if let Some(v) = side.written_validators.get(path) {
+                    next.insert(path.clone(), v.clone());
+                } else if !updates.files.contains_key(path)
+                    && !updates.remove.contains_key(path)
+                    && side.observed.get(path) == Some(common_digest)
+                {
+                    if let Some(v) = side.seen_validators.get(path) {
+                        next.insert(path.clone(), v.clone());
+                    }
+                } else if !side.observed.contains_key(path)
+                    && !updates.files.contains_key(path)
+                    && !updates.remove.contains_key(path)
+                    && let Some(v) = prev.and_then(|m| m.get(path))
+                {
+                    next.insert(path.clone(), v.clone());
+                }
+            }
+            if !next.is_empty() {
+                validators.insert(key.clone(), next);
+            }
+        }
         let mut temp = NamedTempFile::new_in(dir)?;
-        let values: BTreeMap<_, _> = self
+        let common: BTreeMap<_, _> = self
             .plan
             .common
             .into_iter()
             .map(|(p, d)| (p, d.to_string()))
             .collect();
-        serde_json::to_writer(&mut temp, &values)?;
+        let stored = StateV2 {
+            version: 2,
+            common,
+            validators,
+        };
+        serde_json::to_writer(&mut temp, &stored)?;
         temp.as_file().sync_all()?;
-        temp.persist(self.path)?;
+        temp.persist(self.state.path)?;
         Ok(())
     }
 }
@@ -512,22 +664,63 @@ async fn identity(place: &Location, path: Option<&Path>) -> anyhow::Result<Strin
     bail!("Choose a local, SSH or cloud folder.")
 }
 
-fn read(path: &Path) -> anyhow::Result<Files> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Files::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let values: BTreeMap<String, String> = serde_json::from_slice(&bytes)?;
-    values
-        .into_iter()
-        .map(|(p, d)| Ok((p, d.parse().map_err(anyhow::Error::msg)?)))
-        .collect()
+#[derive(Serialize, Deserialize)]
+struct StateV2 {
+    version: u32,
+    common: BTreeMap<String, String>,
+    #[serde(default)]
+    validators: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-async fn snapshot(sources: &[Arc<dyn Source>]) -> anyhow::Result<(Arc<Tree>, Files)> {
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredState {
+    V2(StateV2),
+    V1(BTreeMap<String, String>),
+}
+
+struct LoadedState {
+    common: Files,
+    validators: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+fn read(path: &Path) -> anyhow::Result<LoadedState> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LoadedState {
+                common: Files::new(),
+                validators: BTreeMap::new(),
+            });
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let (raw_common, validators) = match serde_json::from_slice::<StoredState>(&bytes)? {
+        StoredState::V2(state) => {
+            if state.version != 2 {
+                bail!("Unsupported pair state version {}.", state.version);
+            }
+            (state.common, state.validators)
+        }
+        StoredState::V1(common) => (common, BTreeMap::new()),
+    };
+    let common = raw_common
+        .into_iter()
+        .map(|(p, d)| Ok((p, d.parse().map_err(anyhow::Error::msg)?)))
+        .collect::<anyhow::Result<Files>>()?;
+    Ok(LoadedState { common, validators })
+}
+
+async fn snapshot(
+    sources: &[Arc<dyn Source>],
+    last_common: &Files,
+    cached_validators: &BTreeMap<String, String>,
+    use_cache: bool,
+    force_checksum: bool,
+) -> anyhow::Result<(Arc<Tree>, Files, BTreeMap<String, String>)> {
     let source = sources.first().context("Choose a readable source.")?;
-    let tree = engine::plan(sources, None, DEFAULT_CHUNK_SIZE).await?.tree;
+    let planned = engine::plan(sources, None, DEFAULT_CHUNK_SIZE).await?;
+    let tree = planned.tree.clone();
     if tree.is_file()
         || tree
             .entries()
@@ -537,16 +730,34 @@ async fn snapshot(sources: &[Arc<dyn Source>]) -> anyhow::Result<(Arc<Tree>, Fil
         bail!("Use two existing folders containing only regular files and directories.");
     }
     let mut files = Files::new();
+    let mut seen_validators = BTreeMap::new();
     for (i, entry) in tree
         .entries()
         .iter()
         .enumerate()
         .filter(|(_, e)| e.is_file())
     {
-        let digest = engine::inspect::stream(source.as_ref(), &tree, i, |_| Ok(())).await?;
+        let known = &planned.known()[i];
+        let encoded =
+            (use_cache && !known.validator.is_empty()).then(|| STANDARD.encode(&known.validator));
+        let digest = if let Some(FileDigest::Sha256(bytes)) = known.digest {
+            FileDigest::Sha256(bytes)
+        } else if use_cache
+            && !force_checksum
+            && let Some(validator) = encoded.as_ref()
+            && cached_validators.get(&entry.path) == Some(validator)
+            && let Some(&previous) = last_common.get(&entry.path)
+        {
+            previous
+        } else {
+            engine::inspect::stream(source.as_ref(), &tree, i, |_| Ok(())).await?
+        };
+        if let Some(validator) = encoded {
+            seen_validators.insert(entry.path.clone(), validator);
+        }
         files.insert(entry.path.clone(), digest);
     }
-    Ok((tree, files))
+    Ok((tree, files, seen_validators))
 }
 
 #[cfg(test)]
@@ -598,6 +809,7 @@ mod tests {
                     remove: false,
                     trash: false,
                     force: false,
+                    compare: crate::mirror::Compare::default(),
                     limits: engine::Options::default(),
                 },
                 Arc::new(|_| {}),
@@ -656,6 +868,7 @@ mod tests {
                     remove: true,
                     trash: false,
                     force: true,
+                    compare: crate::mirror::Compare::default(),
                     limits: engine::Options::default(),
                 },
                 Arc::new(|_| {}),

@@ -9,7 +9,7 @@ use anyhow::{Context, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree};
 use mux::engine::{self, inspect};
-use mux::place::Source;
+use mux::place::{Foreknown, Source};
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use std::sync::Arc;
 struct Opened {
     source: Arc<dyn Source>,
     tree: Arc<Tree>,
+    known: Vec<Foreknown>,
 }
 
 async fn open(text: &str, listing: Listing) -> anyhow::Result<Opened> {
@@ -34,12 +35,18 @@ async fn open(text: &str, listing: Listing) -> anyhow::Result<Opened> {
         )
         .await?
     };
-    let tree = engine::plan(&sources, None, DEFAULT_CHUNK_SIZE).await?.tree;
+    let plan = engine::plan(&sources, None, DEFAULT_CHUNK_SIZE).await?;
+    let known = plan.known().to_vec();
+    let tree = plan.tree;
     let source = sources
         .into_iter()
         .next()
         .context("Choose a readable place.")?;
-    Ok(Opened { source, tree })
+    Ok(Opened {
+        source,
+        tree,
+        known,
+    })
 }
 
 fn name<'a>(tree: &'a Tree, path: &'a str) -> &'a str {
@@ -66,7 +73,7 @@ pub(super) async fn list(place: &str, json: bool) -> anyhow::Result<()> {
 }
 
 pub(super) async fn cat(place: &str, json: bool) -> anyhow::Result<()> {
-    let Opened { source, tree } = open(place, Listing::Available).await?;
+    let Opened { source, tree, .. } = open(place, Listing::Available).await?;
     if !tree.is_file() {
         return misuse("cat reads one file. Use mux ls to find its path.");
     }
@@ -90,7 +97,11 @@ pub(super) async fn cat(place: &str, json: bool) -> anyhow::Result<()> {
 }
 
 pub(super) async fn hash(place: &str, json: bool) -> anyhow::Result<()> {
-    let Opened { source, tree } = open(place, Listing::Available).await?;
+    let Opened {
+        source,
+        tree,
+        known,
+    } = open(place, Listing::Available).await?;
     for (file, entry) in tree
         .entries()
         .iter()
@@ -98,7 +109,7 @@ pub(super) async fn hash(place: &str, json: bool) -> anyhow::Result<()> {
         .filter(|(_, e)| e.is_file())
     {
         let path = name(&tree, &entry.path);
-        let digest = inspect::stream(source.as_ref(), &tree, file, |_| Ok(()))
+        let digest = inspect::digest(source.as_ref(), &tree, &known, file)
             .await?
             .to_string();
         report(
@@ -113,12 +124,18 @@ pub(super) async fn hash(place: &str, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) async fn check(left: &str, right: &str, json: bool) -> anyhow::Result<()> {
+pub(super) async fn check(
+    left: &str,
+    right: &str,
+    size_only: bool,
+    json: bool,
+) -> anyhow::Result<()> {
     let a = open(left, Listing::Complete).await?;
     let b = open(right, Listing::Complete).await?;
-    let equal = inspect::compare(
-        (a.source.as_ref(), &a.tree),
-        (b.source.as_ref(), &b.tree),
+    let equal = inspect::compare_with(
+        (a.source.as_ref(), &a.tree, &a.known),
+        (b.source.as_ref(), &b.tree, &b.known),
+        size_only,
         |path, equal| {
             let path = if path.is_empty() { "." } else { path };
             let result = if equal { "match" } else { "different" };
@@ -151,7 +168,7 @@ pub(super) async fn mount(
         {
             return misuse("Choose an empty mount point outside the source folder.");
         }
-        let Opened { source, tree } = open(place, Listing::Mount).await?;
+        let Opened { source, tree, .. } = open(place, Listing::Mount).await?;
         let ready = || {
             let path = folder.to_string_lossy();
             if json {

@@ -303,3 +303,97 @@ fn a_plan_that_removes_more_than_half_says_so() {
     assert!(!removes_most(&["a"], &[], true));
     assert!(!plan(&folder(&["a"]), None, true).removes_most());
 }
+
+#[test]
+fn compare_modes_handle_size_only_update_ignore_existing_and_checksum() {
+    use model::mirror::{Compare, Match, for_store_with, is_newer, plan_with};
+
+    let file = |size, seconds, nanos, mode| {
+        let entry = Entry {
+            path: String::new(),
+            kind: EntryKind::File { size },
+        };
+        let recorded = EntryMetadata {
+            mode,
+            modified: Some(Timestamp { seconds, nanos }),
+        };
+        Tree::new("f", MIN_CHUNK_SIZE, vec![(entry, recorded)]).unwrap()
+    };
+    let older = file(10, 100, 0, 0o644);
+    let newer_same_size = file(10, 200, 0, 0o644);
+    let newer_diff_size = file(20, 200, 0, 0o644);
+
+    // --size-only keeps matching size even when timestamps differ, replaces different size.
+    let size_only = Compare {
+        method: Match::SizeOnly,
+        ..Compare::default()
+    };
+    assert_eq!(
+        plan_with(&older, Some(&newer_same_size), false, size_only).steps[0].step,
+        Step::Keep
+    );
+    assert_eq!(
+        plan_with(&older, Some(&newer_diff_size), false, size_only).steps[0].step,
+        Step::Replace
+    );
+
+    // --update skips strictly newer destination files regardless of size.
+    let update = Compare {
+        update: true,
+        ..Compare::default()
+    };
+    assert_eq!(
+        plan_with(&older, Some(&newer_diff_size), false, update).steps[0].step,
+        Step::Keep
+    );
+    assert_eq!(
+        plan_with(&newer_diff_size, Some(&older), false, update).steps[0].step,
+        Step::Replace
+    );
+    // Precision rules for is_newer: seconds, Drive milliseconds, bucket nanoseconds.
+    let t1 = Some(Timestamp {
+        seconds: 100,
+        nanos: 1_000_000,
+    });
+    let t2 = Some(Timestamp {
+        seconds: 100,
+        nanos: 2_000_000,
+    });
+    assert!(!is_newer(t2, t1, None));
+    assert!(is_newer(t2, t1, Some(true)));
+    assert!(is_newer(t2, t1, Some(false)));
+    assert_eq!(
+        for_store_with(
+            &file(10, 100, 1_000_000, 0o644),
+            Some(&file(20, 100, 2_000_000, 0o644)),
+            false,
+            true,
+            update
+        )
+        .steps[0]
+            .step,
+        Step::Keep
+    );
+
+    // --ignore-existing keeps every existing destination file.
+    let ignore = Compare {
+        ignore_existing: true,
+        ..Compare::default()
+    };
+    assert_eq!(
+        plan_with(&newer_diff_size, Some(&older), false, ignore).steps[0].step,
+        Step::Keep
+    );
+
+    // --checksum marks matching-size non-empty files as candidates, then applies digest results.
+    let checksum = Compare {
+        method: Match::Checksum,
+        ..Compare::default()
+    };
+    let mut planned = plan_with(&older, Some(&newer_same_size), false, checksum);
+    assert_eq!(planned.steps[0].step, Step::Replace);
+    let candidates = planned.checksum_candidates(&older, Some(&newer_same_size));
+    assert_eq!(candidates, vec![(0, 0, 0)]);
+    planned.apply_checksums(&older, &newer_same_size, &[(0, true)], true);
+    assert_eq!(planned.steps[0].step, Step::Keep);
+}

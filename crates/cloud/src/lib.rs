@@ -106,6 +106,9 @@ impl Objects {
             digest,
             refused: reached.refused,
         };
+        if let Some(drive) = reached.drive {
+            return Self::from_drive(reached.operator, drive, place, asked, selection).await;
+        }
         let first = match Self::look_filtered(reached.operator, place, asked, selection).await {
             Ok(found) => return Ok(found),
             Err(stopped) if stopped.refused && reached.unsigned => stopped.why,

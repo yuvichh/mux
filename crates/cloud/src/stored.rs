@@ -4,15 +4,15 @@ use fs::Folder;
 use model::artifact::{EntryKind, Hash, Timestamp, Tree};
 use model::object::{self, Ask, Here, Known, Start};
 use model::place::{
-    Arrived, Begun, Capabilities, Description, Expected, Failure, Naming, Pending, Reader, Sink,
-    Source,
+    Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
+    Precision, Reader, Sink, Source,
 };
 use opendal::ErrorKind;
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::runtime::Handle;
 
 /// How many bytes of a file are read from this machine and handed to the
@@ -66,6 +66,12 @@ struct Inner {
     /// For each entry, whether the store had it as the tree records it
     /// when it was looked at, which is done once.
     current: OnceLock<Vec<bool>>,
+    /// Existing destination file metadata, populated on demand for explicit
+    /// comparison modes (`--size-only`, `--update`, `--ignore-existing`, `--checksum`).
+    existing: OnceLock<Vec<Option<Existing>>>,
+    /// Provider validators (such as S3/GCS/Azure `ETags`) returned directly by
+    /// completed uploads, keyed by entry path.
+    written_validators: Mutex<HashMap<String, Vec<u8>>>,
     runtime: Handle,
     progress: Arrived,
 }
@@ -101,6 +107,8 @@ impl Stored {
                 .collect(),
             keeps_times: capability.write_with_user_metadata,
             current: OnceLock::new(),
+            existing: OnceLock::new(),
+            written_validators: Mutex::default(),
             runtime: Handle::current(),
             progress: Arrived::default(),
             root,
@@ -115,6 +123,16 @@ impl Stored {
         entries
             .filter(|entry| matches!(entry.kind, EntryKind::Symlink { .. }))
             .count()
+    }
+
+    /// Validators returned by the provider when uploading files in this run,
+    /// keyed by relative entry path.
+    pub fn validators(&self) -> HashMap<String, Vec<u8>> {
+        self.0
+            .written_validators
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The key of entry `file` in the store.
@@ -233,7 +251,16 @@ impl Stored {
             }
             self.0.progress.add(count);
         }
-        writer.close().await.map_err(&wrong)?;
+        let meta = writer.close().await.map_err(&wrong)?;
+        if let Some(etag) = meta.etag()
+            && let Some(entry) = self.0.tree.entries().get(file)
+        {
+            self.0
+                .written_validators
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(entry.path.clone(), etag.as_bytes().to_vec());
+        }
         self.set_there(file);
         Ok(())
     }
@@ -315,6 +342,111 @@ impl Stored {
                     )));
                 }
             }
+        }
+    }
+
+    /// Inspect existing destination files (size, mtime, and Drive SHA-256)
+    /// once for explicit comparison modes.
+    async fn look_existing(self) -> Result<Vec<Option<Existing>>, Failure> {
+        let tree = &self.0.tree;
+        let mut found = vec![None; tree.entries().len()];
+        if let Some(drive) = &self.0.store.drive {
+            for (file, entry) in tree
+                .entries()
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.is_file())
+            {
+                if let Some(item) = drive.find(&self.key(file)).await?
+                    && !item.folder()
+                {
+                    let _ = entry;
+                    found[file] = Some(Existing {
+                        size: item.size()?,
+                        modified: item.modified(),
+                        digest: item.sha256(),
+                        precision: Precision::Milliseconds,
+                    });
+                }
+            }
+            return Ok(found);
+        }
+        let (store, refused) = (&self.0.store.operator, self.0.store.refused);
+        let one_file = tree
+            .entries()
+            .first()
+            .is_some_and(model::artifact::Entry::is_file);
+        let mut sizes: HashMap<String, u64> = HashMap::new();
+        if one_file {
+            sizes.insert(self.0.root.clone(), self.size(0));
+        } else {
+            let below = crate::prefix(&self.0.root);
+            let listed = match store.list_with(&below).recursive(true).await {
+                Ok(listed) => listed,
+                Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+                Err(e) => return Err(failure(&e, &self.named(0), "read", refused)),
+            };
+            for entry in listed.into_iter().filter(|e| e.metadata().is_file()) {
+                let size = entry.metadata().content_length();
+                sizes.insert(entry.into_parts().0, size);
+            }
+        }
+        let mut candidates = tree
+            .entries()
+            .iter()
+            .enumerate()
+            .filter(|(file, entry)| entry.is_file() && sizes.contains_key(&self.key(*file)))
+            .map(|(file, _)| file);
+        let mut asking = tokio::task::JoinSet::new();
+        loop {
+            while asking.len() < ASKED_AT_ONCE {
+                let Some(file) = candidates.next() else {
+                    break;
+                };
+                let this = self.clone();
+                asking.spawn(async move { (file, this.inspect_existing(file).await) });
+            }
+            match asking.join_next().await {
+                None => return Ok(found),
+                Some(Ok((file, Ok(info)))) => found[file] = info,
+                Some(Ok((_, Err(wrong)))) => return Err(wrong),
+                Some(Err(stopped)) => {
+                    return Err(Failure::Fatal(format!(
+                        "looking at what the store holds was cut short: {stopped}"
+                    )));
+                }
+            }
+        }
+    }
+
+    async fn inspect_existing(self, file: usize) -> Result<Option<Existing>, Failure> {
+        let (key, place) = (self.key(file), self.named(file));
+        match self.0.store.operator.stat(&key).await {
+            Ok(meta) if meta.is_file() => {
+                let modified = meta
+                    .user_metadata()
+                    .and_then(|kept| kept.get(TIME))
+                    .and_then(|val| {
+                        let (s, ns) = val.split_once('.')?;
+                        if ns.len() != 9 {
+                            return None;
+                        }
+                        Some(Timestamp {
+                            seconds: s.parse().ok()?,
+                            nanos: ns.parse().ok()?,
+                        })
+                    })
+                    .or_else(|| meta.last_modified().map(crate::objects::time));
+                Ok(Some(Existing {
+                    size: meta.content_length(),
+                    modified,
+                    digest: None,
+                    precision: Precision::Nanoseconds,
+                }))
+            }
+            Ok(_) => Ok(None),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(failure(&e, &place, "read", self.0.store.refused)),
         }
     }
 
@@ -524,6 +656,41 @@ impl Sink for Stored {
             self.0.current.get_or_init(|| looked)
         };
         Ok(current.get(file).copied().unwrap_or(false))
+    }
+
+    fn existing(&self, file: usize) -> Result<Option<Existing>, Failure> {
+        let existing = if let Some(existing) = self.0.existing.get() {
+            existing
+        } else {
+            let looked = self.wait(self.clone().look_existing())?;
+            self.0.existing.get_or_init(|| looked)
+        };
+        Ok(existing.get(file).copied().flatten())
+    }
+
+    fn read_existing(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
+        let this = self.clone();
+        self.wait(async move {
+            let key = this.key(file);
+            let end = offset.checked_add(u64::from(len)).ok_or_else(|| {
+                Failure::Fatal("Byte range overflow while reading object.".into())
+            })?;
+            if let Some(drive) = &this.0.store.drive {
+                let item = drive.find(&key).await?.ok_or_else(|| {
+                    Failure::Absent(format!("nothing is at {}", this.named(file)))
+                })?;
+                return drive.read_range(&item.id, offset, len).await;
+            }
+            let data = this
+                .0
+                .store
+                .operator
+                .read_with(&key)
+                .range(offset..end)
+                .await
+                .map_err(|e| failure(&e, &this.named(file), "read", this.0.store.refused))?;
+            Ok(data.to_vec())
+        })
     }
 
     fn keep(&self, file: usize) -> Result<(), Failure> {

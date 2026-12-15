@@ -1144,3 +1144,96 @@ async fn two_way_delete_and_keep_both_work_with_cloud_storage() {
     assert!(again.status.success(), "{}", said(&again));
     assert!(again.stdout.is_empty(), "{}", said(&again));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_sync_supports_checksum_compare_modes_and_caches_two_way_etags() {
+    let trial = Trial::new().await;
+    let dir = trial.path("work");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("note.txt"), b"AAAA").unwrap();
+    std::fs::write(dir.join("stay.txt"), b"keep").unwrap();
+
+    // Upload initial folder to S3.
+    let init = trial
+        .mux(&["sync", "work", "s3://box/work", "--no-trash"], &[])
+        .await;
+    assert!(init.status.success(), "{}", said(&init));
+
+    // Overwrite local note.txt with same size and same mtime, different bytes.
+    let mtime = std::fs::metadata(dir.join("note.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::fs::write(dir.join("note.txt"), b"BBBB").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(dir.join("note.txt"))
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+
+    // Default sync skips (same size & mtime); --checksum replaces on S3.
+    let skipped = trial
+        .mux(&["sync", "work", "s3://box/work", "--no-trash"], &[])
+        .await;
+    assert!(skipped.status.success(), "{}", said(&skipped));
+    assert_eq!(trial.bucket.object("work/note.txt").unwrap(), b"AAAA");
+
+    let checked = trial
+        .mux(
+            &["sync", "--checksum", "work", "s3://box/work", "--no-trash"],
+            &[],
+        )
+        .await;
+    assert!(checked.status.success(), "{}", said(&checked));
+    assert_eq!(trial.bucket.object("work/note.txt").unwrap(), b"BBBB");
+
+    // Two-way sync caches S3 ETags so unchanged runs download 0 bytes from S3.
+    let two_way = ["sync", "work", "s3://box/work", "--two-way"];
+    let first = trial.mux(&two_way, &[]).await;
+    assert!(first.status.success(), "{}", said(&first));
+
+    let reads_before = trial.reads_of("");
+    let second = trial.mux(&two_way, &[]).await;
+    assert!(second.status.success(), "{}", said(&second));
+    assert_eq!(
+        trial.reads_of(""),
+        reads_before,
+        "second two-way sync should not re-download unchanged S3 objects"
+    );
+
+    // Upload a brand-new local file via two-way sync; the next run must still
+    // read 0 bytes because PutObject's ETag was captured atomically on upload.
+    std::fs::write(dir.join("brand_new.txt"), b"fresh-upload").unwrap();
+    let uploaded = trial.mux(&two_way, &[]).await;
+    assert!(uploaded.status.success(), "{}", said(&uploaded));
+    assert_eq!(
+        trial.bucket.object("work/brand_new.txt").unwrap(),
+        b"fresh-upload"
+    );
+    let reads_after_upload = trial.reads_of("");
+    let steady = trial.mux(&two_way, &[]).await;
+    assert!(steady.status.success(), "{}", said(&steady));
+    assert_eq!(
+        trial.reads_of(""),
+        reads_after_upload,
+        "newly uploaded S3 object should not be re-downloaded on the next run"
+    );
+
+    // A same-size S3 edit changes ETag -> detected and pulled to local.
+    trial.bucket.put("work/note.txt", b"CCCC");
+    let third = trial.mux(&two_way, &[]).await;
+    assert!(third.status.success(), "{}", said(&third));
+    assert_eq!(read(&dir.join("note.txt")), b"CCCC");
+
+    // Passing --checksum with --two-way bypasses the ETag cache and re-reads S3.
+    let reads_before_forced = trial.reads_of("work/note.txt");
+    let forced = trial
+        .mux(&[&two_way[..], &["--checksum"]].concat(), &[])
+        .await;
+    assert!(forced.status.success(), "{}", said(&forced));
+    assert!(
+        trial.reads_of("work/note.txt") > reads_before_forced,
+        "--two-way --checksum must bypass cached ETags"
+    );
+}
