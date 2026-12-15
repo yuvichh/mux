@@ -61,6 +61,58 @@ fn protocols_lists_what_this_build_can_use_and_needs_no_key() {
     assert!(!key.exists());
 }
 
+#[test]
+fn json_protocols_and_identity_are_machine_readable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let key = tmp.path().join("identity");
+    let lines = |args: [&str; 2]| {
+        let out = mux(&key).args(args).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        std::str::from_utf8(&out.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let protocols = lines(["--json", "protocols"]);
+    assert_eq!(protocols, lines(["protocols", "--json"]));
+    assert!(!key.exists());
+    let expected = mux::protocols();
+    assert_eq!(protocols.len(), expected.len());
+    for (row, protocol) in protocols.iter().zip(expected) {
+        assert_eq!(
+            row,
+            &serde_json::json!({
+                "v": 1, "event": "protocol", "scheme": protocol.scheme,
+                "reads": protocol.reads, "writes": protocol.writes, "about": protocol.about,
+            })
+        );
+    }
+
+    let identity = lines(["id", "--json"]);
+    assert!(key.is_file());
+    assert_eq!(identity, lines(["--json", "id"]));
+    let out = mux(&key).arg("id").output().unwrap();
+    assert!(out.status.success());
+    let text = std::str::from_utf8(&out.stdout).unwrap().trim();
+    assert_eq!(
+        identity,
+        [serde_json::json!({"v": 1, "event": "id", "node": text})]
+    );
+}
+
+#[test]
+fn json_id_reports_an_unreadable_key_without_an_id_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = mux(tmp.path()).args(["id", "--json"]).output().unwrap();
+    assert!(!out.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(error["v"], 1);
+    assert_eq!(error["event"], "error");
+    assert_eq!(error["code"], out.status.code().unwrap());
+    assert!(error["message"].as_str().unwrap().contains("node key"));
+}
+
 /// Deterministic test data that does not compress or repeat.
 fn payload() -> Vec<u8> {
     (0..3_000_000u32)
@@ -168,23 +220,26 @@ fn inspection_does_not_panic_when_a_pipe_closes() {
         &["hash", "sample"],
         &["cat", "sample"],
         &["check", "sample", "sample"],
+        &["id"],
+        &["protocols"],
     ] {
         for json in [false, true] {
-            let mut command = mux(&root.join("no-key"));
+            let mut command = mux(&root.join("node.key"));
             if json {
                 command.arg("--json");
             }
-            let mut child = command
+            // Close the reader before starting mux so even a single line fails.
+            let (reader, writer) = std::io::pipe().unwrap();
+            drop(reader);
+            let out = command
                 .current_dir(root)
                 .args(args)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
+                .stdout(writer)
+                .output()
                 .unwrap();
-            drop(child.stdout.take());
-            let out = child.wait_with_output().unwrap();
             let err = String::from_utf8_lossy(&out.stderr);
-            assert!(!err.contains("panicked"), "{args:?} json={json} {err}");
+            assert_eq!(out.status.code(), Some(1), "{args:?} json={json} {err}");
+            assert!(err.contains("Check the pipe"), "{args:?} json={json} {err}");
         }
     }
 }

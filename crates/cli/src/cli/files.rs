@@ -3,13 +3,13 @@
 use super::{
     cp::{self, Listing},
     exit::misuse,
-    tell::{self, Line},
+    tell::{self, Line, output_error, report},
 };
 use anyhow::{Context, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree};
 use mux::engine::{self, inspect};
-use mux::place::{Failure, Source};
+use mux::place::Source;
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -32,22 +32,6 @@ async fn open(text: &str, listing: Listing) -> anyhow::Result<Opened> {
         .next()
         .context("Choose a readable place.")?;
     Ok(Opened { source, tree })
-}
-
-fn output_error(error: &std::io::Error) -> Failure {
-    Failure::Fatal(format!(
-        "Cannot write to standard output. Check the pipe or output file. {error}"
-    ))
-}
-
-fn report(json: bool, line: &Line<'_>, text: std::fmt::Arguments<'_>) -> Result<(), Failure> {
-    let mut out = std::io::stdout().lock();
-    if json {
-        tell::write(&mut out, line)
-    } else {
-        writeln!(out, "{text}")
-    }
-    .map_err(|e| output_error(&e))
 }
 
 fn name<'a>(tree: &'a Tree, path: &'a str) -> &'a str {

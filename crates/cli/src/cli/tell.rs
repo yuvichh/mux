@@ -7,7 +7,9 @@
 //! away, or changing what one means, changes it. docs/commands.md describes
 //! each line.
 
+use mux::place::Failure;
 use serde::Serialize;
+use std::io::Write;
 
 /// The version of the shape of the lines.
 const VERSION: u8 = 1;
@@ -146,6 +148,15 @@ pub(super) enum Line<'a> {
         read_only: bool,
         allow_other: bool,
     },
+    Protocol {
+        scheme: &'a str,
+        reads: bool,
+        writes: bool,
+        about: &'a str,
+    },
+    Id {
+        node: &'a str,
+    },
     /// The command failed. This is its last line.
     Error {
         code: u8,
@@ -200,8 +211,29 @@ pub(super) fn json(line: &Line<'_>) -> String {
     serde_json::to_string(&line).unwrap_or_default()
 }
 
+pub(super) fn output_error(error: &std::io::Error) -> Failure {
+    Failure::Fatal(format!(
+        "Cannot write to standard output. Check the pipe or output file. {error}"
+    ))
+}
+
+/// Write one result in the requested format, propagating a closed pipe.
+pub(super) fn report(
+    json: bool,
+    line: &Line<'_>,
+    text: std::fmt::Arguments<'_>,
+) -> Result<(), Failure> {
+    let mut out = std::io::stdout().lock();
+    if json {
+        write(&mut out, line)
+    } else {
+        writeln!(out, "{text}")
+    }
+    .map_err(|e| output_error(&e))
+}
+
 /// A fallible write for commands that stream to another program.
-pub(super) fn write(output: &mut impl std::io::Write, line: &Line<'_>) -> std::io::Result<()> {
+pub(super) fn write(output: &mut impl Write, line: &Line<'_>) -> std::io::Result<()> {
     writeln!(output, "{}", json(line))
 }
 
@@ -356,7 +388,7 @@ mod tests {
         lines
     }
 
-    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 6] {
+    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 8] {
         [
             Line::Entry {
                 path,
@@ -375,6 +407,13 @@ mod tests {
                 read_only: true,
                 allow_other: false,
             },
+            Line::Protocol {
+                scheme: "file",
+                reads: true,
+                writes: true,
+                about: "local file",
+            },
+            Line::Id { node: "node" },
             Line::Error {
                 code: 4,
                 kind: "unreachable",
@@ -405,7 +444,9 @@ mod tests {
             Line::Hash { .. } => 13,
             Line::Comparison { .. } => 14,
             Line::Mounted { .. } => 15,
-            Line::Error { .. } => 16,
+            Line::Protocol { .. } => 16,
+            Line::Id { .. } => 17,
+            Line::Error { .. } => 18,
         }
     }
 
@@ -459,7 +500,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=16).collect::<Vec<_>>(),
+            (0..=18).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

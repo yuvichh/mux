@@ -734,11 +734,14 @@ directory when it stores trash. The per-path rules are covered by the
 ## `mux id` and `mux protocols`
 
 `mux id` prints this machine's node id, which is what `--to` takes on
-another machine. The key is made if there is none yet.
+another machine. The key is made if there is none yet. In builds after
+0.5.0, `mux id --json` writes one `id` event with the public ID in `node`.
 
 `mux protocols` lists the kinds of place this build can read and write. A
 build made without the web, without SSH or without cloud storage lists
-fewer.
+fewer. In builds after 0.5.0, `mux protocols --json` writes one `protocol`
+event per row in the same order. Its `reads` and `writes` fields are
+booleans. Listing protocols never creates a node key.
 
 ```console
 $ mux protocols
@@ -789,6 +792,8 @@ field away or changes what one means.
 | `hash` | A digest from `mux hash`. | `path`, `digest` |
 | `comparison` | A path compared by `mux check`. | `path`, `equal` |
 | `mounted` | The filesystem is ready. | `place`, `path`, `read_only`, `allow_other` |
+| `protocol` | One row from `mux protocols`. | `scheme`, `reads`, `writes`, `about` |
+| `id` | The public node ID of this machine. | `node` |
 | `error` | The command failed. It is the last line. | `code`, the exit code; `kind`, the same in a word; `message`; `hint`, or `null` |
 
 `checked` is `verified`, `consistent` or `already there`, as on standard
