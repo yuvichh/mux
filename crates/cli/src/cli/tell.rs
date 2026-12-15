@@ -107,6 +107,7 @@ pub(super) enum Line<'a> {
         keep: usize,
         blocked: usize,
         bytes: u64,
+        stopped: Option<String>,
     },
     /// The command failed. This is its last line.
     Error {
@@ -306,6 +307,7 @@ mod tests {
                 keep,
                 blocked,
                 bytes: 7,
+                stopped: None,
             },
             Line::Error {
                 code: 4,
@@ -613,8 +615,9 @@ mod tests {
                     keep: 5,
                     blocked: 6,
                     bytes: 7,
+                    stopped: None,
                 },
-                r#"{"v":1,"event":"sync_plan","source":"./a","destination":"./b","add":1,"replace":2,"touch":3,"remove":4,"keep":5,"blocked":6,"bytes":7}"#,
+                r#"{"v":1,"event":"sync_plan","source":"./a","destination":"./b","add":1,"replace":2,"touch":3,"remove":4,"keep":5,"blocked":6,"bytes":7,"stopped":null}"#,
             ),
             (
                 Line::Synced {

@@ -1,16 +1,18 @@
 //! Making a folder hold what a source holds.
 //!
-//! [`mirror`] decides what to do about each path. This
-//! carries it out on a folder of this machine, in an order that loses
-//! nothing: what is to go is moved to a trash folder first, then what is new
-//! is copied in, each file under a part name until it is whole.
+//! [`mirror`] decides what to do at each path. Local and remote
+//! destinations share the planner and transfer engine.
 
 use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Timestamp, Tree};
 use crate::mirror::{self, Plan, Step};
-use crate::place::{Observer, Source};
+use crate::place::{Observer, Sink, Source};
+#[cfg(any(feature = "ssh", feature = "cloud"))]
+mod remote;
 use crate::store::{self, Folder, Trash};
 use crate::swarm::{self, Found, Node, Ticket};
 use crate::{engine, engine::Copied};
+#[cfg(any(feature = "ssh", feature = "cloud"))]
+pub use remote::Destination;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -43,6 +45,7 @@ pub struct Looked {
     pub was: Option<Tree>,
     /// The destination, as a path from the root of the file system.
     destination: PathBuf,
+    implicit_directories: bool,
 }
 
 impl Looked {
@@ -60,12 +63,21 @@ impl Looked {
                 kind(was),
             ));
         }
-        (self.plan.removes_most() && !force).then(|| {
+        let had = if self.implicit_directories {
+            was.entries()
+                .iter()
+                .skip(1)
+                .filter(|entry| entry.is_file())
+                .count()
+        } else {
+            was.entries().len().saturating_sub(1)
+        };
+        (self.plan.removes_most_of(had) && !force).then(|| {
             format!(
                 "this would remove {} of the {} things in {to}, which is more than half. If \
                  the source is what it should be, say so with --force.",
                 self.plan.count(Step::Remove),
-                was.entries().len().saturating_sub(1),
+                had,
             )
         })
     }
@@ -227,11 +239,13 @@ impl<'a> Input<'a> {
                 mirror::TRASH
             )));
         }
+        let plan = mirror::plan(&wanted, was.as_ref(), remove);
         Ok(Looked {
-            plan: mirror::plan(&wanted, was.as_ref(), remove),
+            plan,
             wanted,
             was,
             destination,
+            implicit_directories: false,
         })
     }
 
@@ -285,36 +299,50 @@ impl<'a> Input<'a> {
                 copying(tree);
                 Arc::new(Folder::replacing(tree.clone(), &parent))
             };
-            let copied = match self.0 {
-                SourceOfSync::Places(sources) => {
-                    let parts = sources
-                        .iter()
-                        .map(|source| engine::part(source.clone(), picked.clone()));
-                    engine::copy(
-                        parts.collect(),
-                        Some(name),
-                        DEFAULT_CHUNK_SIZE,
-                        open,
-                        options.limits.clone(),
-                        observer,
-                    )
-                    .await?
-                }
-                SourceOfSync::Ticket {
-                    node,
-                    mut found,
-                    ticket,
-                } => {
-                    crate::origins::add(&mut found, ticket).await;
-                    found
-                        .fetch_entries(node, &picked, &name, open, options.limits.clone(), observer)
-                        .await?
-                }
-            };
+            let copied = self
+                .bring(picked, name, open, options.limits.clone(), observer)
+                .await?;
             synced.copied = Some(copied);
         }
         touch(&synced.looked, &destination).await?;
         Ok(synced)
+    }
+
+    async fn bring<P: Source + Sink + 'static>(
+        self,
+        picked: Vec<usize>,
+        name: String,
+        open: impl FnOnce(&Arc<Tree>) -> Arc<P>,
+        limits: engine::Options,
+        observer: Observer,
+    ) -> Result<Copied, Error> {
+        let copied = match self.0 {
+            SourceOfSync::Places(sources) => {
+                let parts = sources
+                    .iter()
+                    .map(|source| engine::part(source.clone(), picked.clone()));
+                engine::copy(
+                    parts.collect(),
+                    Some(name),
+                    DEFAULT_CHUNK_SIZE,
+                    open,
+                    limits,
+                    observer,
+                )
+                .await?
+            }
+            SourceOfSync::Ticket {
+                node,
+                mut found,
+                ticket,
+            } => {
+                crate::origins::add(&mut found, ticket).await;
+                found
+                    .fetch_entries(node, &picked, &name, open, limits, observer)
+                    .await?
+            }
+        };
+        Ok(copied)
     }
 }
 

@@ -28,7 +28,7 @@ mod session;
 mod tests;
 pub mod wire;
 
-pub use place::{Machine, RemoteFolder};
+pub use place::{Inventory, Machine, RemoteFolder};
 pub use remote::{Options, Remote};
 
 use model::location::Protocol;

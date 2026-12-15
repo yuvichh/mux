@@ -1,7 +1,8 @@
 # Commands
 
 This describes the commands of release 0.5.
-Drive uploads are available in the source tree after 0.5.0. Release 0.4 talks to this
+Drive uploads and remote sync
+are available in the source tree after 0.5.0. Release 0.4 talks to this
 version, and knows nothing of cloud storage. Release 0.3 had `cp`, `sync`
 and `probe`, with tickets that carried no secret, and it does not talk to
 this version: see [who may fetch](#who-may-fetch). Release 0.2.0 had `seed`,
@@ -207,7 +208,13 @@ a copy into a folder. Nothing is installed there either.
 - A server that is not OpenSSH's may lack the request that replaces a file
   in one step. There a file that is already there is removed and then
   replaced, and links are left out, with a note that says how many.
-- `mux sync` to another machine is not there yet.
+- `mux sync ./site server:/srv/site` updates that exact directory.
+  A destination must name a file or folder below the server root.
+  Sync compares regular files by size and modification time to the
+  second. It refuses links and skips permission-only differences.
+  The default trash uses the [OpenSSH hard-link extension](https://raw.githubusercontent.com/openssh/openssh-portable/master/PROTOCOL).
+  If the server cannot make the backup, mux stops. Use `--no-trash`
+  only when losing the original is acceptable.
 - A file on this machine with a colon in its name is written `./name:1`,
   as for `scp`.
 - `MUX_SSH` names another program to run in place of `ssh`, as `GIT_SSH`
@@ -305,6 +312,7 @@ let this machine write.
 ```sh
 mux cp ./notes.txt gdrive://Projects/
 mux cp ./photos gdrive://Archive/Photos
+mux sync ./photos gdrive://Archive/Photos --dry-run
 ```
 
 Use a token that permits writing the intended files. For a long transfer,
@@ -551,8 +559,8 @@ $ mux sync <SOURCE> <DESTINATION>
 Makes the destination hold what the source holds, and reads from the source
 only what the destination lacks or has in another version. The source is a
 ticket, web address, file, folder, or a place on another machine or in cloud
-storage. The destination is the folder, or the
-file, that is made to match: `mux sync ./a ./b` makes `./b` match `./a`,
+storage. The destination may be a local, SSH or cloud path.
+`mux sync ./a ./b` makes `./b` match `./a`,
 where `mux cp ./a ./b/` puts a copy of `a` inside `b`.
 
 ```console
@@ -599,6 +607,29 @@ with a tab between the step and the path. `.` is the destination itself.
 | `--listen`, `--relay`, `--no-relay`, `--congestion` | How to reach the peers of a ticket, as for `cp`. |
 | `--json` | Write for a program: a `step` line for each step, the lines of the copy, and a `synced` line at the end, or `sync_plan` with `--dry-run`. |
 
+### Sync to cloud storage
+
+```sh
+mux sync ./site s3://my-bucket/site --dry-run
+mux sync ./site s3://my-bucket/site
+mux sync gdrive://Projects ./projects
+mux sync ./projects gdrive://Projects
+```
+
+Each invocation updates the exact destination in one direction. Use
+`s3://`, `gs://`, `az://` or `gdrive://` on either side. A trailing slash
+still names the exact folder. The source and destination must be separate.
+A ticket can supply a cloud sync. A cloud sync stops on links, ambiguous
+destinations and file versus folder conflicts.
+
+Mux compares file sizes and the times saved on upload, to the millisecond
+on Drive and the nanosecond for bucket metadata. Two empty files match.
+Buckets cannot keep empty directories. By default, the provider must
+allow copying old files into `.mux-trash`. Mux removes destination-only
+files only after the new transfers succeed and only with `--delete`.
+Drive also moves removed items to its bin. With `--no-trash`, removal
+is permanent. Use a dry run before requesting deletions.
+
 ### What keeps a sync from losing files
 
 - **Nothing is removed unless it is asked for.** Without `--delete`, what
@@ -617,7 +648,7 @@ with a tab between the step and the path. `.` is the destination itself.
 
 ### What counts as the same
 
-Two files are taken to hold the same if they have the same size and were
+For a local destination, two files match if they have the same size and were
 last changed in the same second. This is the check `rsync` makes by
 default. Parts of a second are not compared, because file systems keep them
 to different lengths. A source that gives no time for a file, as some web
@@ -685,7 +716,7 @@ field away or changes what one means.
 | `sent` | What was offered to one machine has arrived there whole, and the command ends. | `bytes` uploaded, `machines` |
 | `step` | One thing a sync does, or would do with `--dry-run`. | `step` and `path`, as on standard output without `--json` |
 | `synced` | A sync is finished. | `source`, `destination`, how many paths got each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files added or replaced, `fetched` bytes read from suppliers, `kept` bytes reused in those files, and `trash` holding replacements and deletions (or `null`) |
-| `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), and `bytes` in files to add or replace |
+| `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files to add or replace, and `stopped` with the reason a safety check would halt the sync or null |
 | `error` | The command failed. It is the last line. | `code`, the exit code; `kind`, the same in a word; `message`; `hint`, or `null` |
 
 `checked` is `verified`, `consistent` or `already there`, as on standard

@@ -3,11 +3,11 @@
 
 use super::{Found, Node, bytes_of, fetch_hints};
 use engine::{Copied, Options, Store};
-use fs::Folder;
 use model::artifact::{Artifact, Bitfield, Manifest, Tree};
 use model::place::{
     Arrived, Capabilities, Event, Failure, Observer, Pending, Status, Supplier, SupplierId, Supply,
 };
+use model::place::{Sink, Source};
 use model::search::ChunkHints;
 use std::sync::Arc;
 
@@ -19,12 +19,12 @@ impl Found {
     /// # Errors
     ///
     /// Returns an error for an invalid selection or if the transfer fails.
-    pub async fn fetch_entries(
+    pub async fn fetch_entries<P: Source + Sink + 'static>(
         &self,
         node: &Arc<Node>,
         entries: &[usize],
         name: &str,
-        open: impl FnOnce(&Arc<Tree>) -> Arc<Folder>,
+        open: impl FnOnce(&Arc<Tree>) -> Arc<P>,
         options: Options,
         observer: Observer,
     ) -> Result<Copied, engine::Error> {

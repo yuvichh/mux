@@ -69,6 +69,12 @@ impl Plan {
         // The root is the first entry of a tree, and is never removed.
         let below_root = |planned: &&Planned| planned.destination.is_some_and(|entry| entry > 0);
         let had = self.steps.iter().filter(below_root).count();
+        self.removes_most_of(had)
+    }
+
+    /// Whether the plan would remove most of the actual destination
+    /// entries. Bucket prefixes are inferred from keys and do not count.
+    pub fn removes_most_of(&self, had: usize) -> bool {
         self.count(Step::Remove) * 2 > had
     }
 
@@ -92,6 +98,30 @@ impl Plan {
 /// With `remove` unset, nothing that the destination has and the source has
 /// not is taken away.
 pub fn plan(source: &Tree, destination: Option<&Tree>, remove: bool) -> Plan {
+    plan_for(source, destination, remove, Target::Local)
+}
+
+/// Compares only the information a cloud destination can keep. A bucket
+/// has implicit directories and keeps full modification times. Drive has
+/// real directories and keeps milliseconds. Neither keeps permissions.
+pub fn for_store(source: &Tree, destination: Option<&Tree>, remove: bool, drive: bool) -> Plan {
+    plan_for(source, destination, remove, Target::Store { drive })
+}
+
+/// SFTP exposes modification times to the second. Only regular file
+/// content and directory membership participate in the comparison.
+pub fn for_ssh(source: &Tree, destination: Option<&Tree>, remove: bool) -> Plan {
+    plan_for(source, destination, remove, Target::Ssh)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Local,
+    Store { drive: bool },
+    Ssh,
+}
+
+fn plan_for(source: &Tree, destination: Option<&Tree>, remove: bool, target: Target) -> Plan {
     let (ours, of_ours) = (source.entries(), source.recorded());
     let theirs = destination.map_or(&[][..], Tree::entries);
     let of_theirs = destination.map_or(&[][..], Tree::recorded);
@@ -115,14 +145,32 @@ pub fn plan(source: &Tree, destination: Option<&Tree>, remove: bool) -> Plan {
             (Some(a), Some(b)) => Pair::Both {
                 source: kind_of(&ours[a]),
                 destination: kind_of(&theirs[b]),
-                same_content: same_content((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b])),
-                same_manner: same_manner((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b])),
+                same_content: match target {
+                    Target::Store { drive } if ours[a].is_file() => {
+                        ours[a].size() == theirs[b].size()
+                            && (ours[a].size() == 0
+                                || same_time(of_ours[a].modified, of_theirs[b].modified, drive))
+                    }
+                    _ => same_content((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b])),
+                },
+                same_manner: target != Target::Local
+                    || same_manner((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b])),
             },
             (Some(_), None) => Pair::OnlySource,
             (None, _) => Pair::OnlyDestination,
         };
+        let mut step = step::decide(found, remove);
+        if matches!(target, Target::Store { drive: false })
+            && matches!(step, Step::Add | Step::Remove)
+            && (pair.0.is_some_and(|i| ours[i].kind == EntryKind::Directory)
+                || pair
+                    .1
+                    .is_some_and(|i| theirs[i].kind == EntryKind::Directory))
+        {
+            step = Step::Keep;
+        }
         steps.push(Planned {
-            step: step::decide(found, remove),
+            step,
             source: pair.0,
             destination: pair.1,
         });
@@ -175,6 +223,11 @@ fn same_manner(a: Recorded<'_>, b: Recorded<'_>) -> bool {
     }
 }
 
+/// Whether a relative path belongs to the reserved trash tree.
+pub fn in_trash(path: &str) -> bool {
+    path.split('/').next() == Some(TRASH)
+}
+
 /// Compares the times at the precision supported by a store.
 pub fn same_time(
     a: Option<crate::artifact::Timestamp>,
@@ -183,4 +236,16 @@ pub fn same_time(
 ) -> bool {
     let precision = if drive { 1_000_000 } else { 1 };
     matches!((a,b),(Some(x),Some(y)) if x.seconds==y.seconds && x.nanos/precision==y.nanos/precision)
+}
+
+/// Overlapping roots could feed the destination back into its own source
+/// or let a delete remove the source.
+pub fn overlap(a: &str, b: &str) -> bool {
+    let below = |parent: &str, path: &str| {
+        parent.is_empty()
+            || path
+                .strip_prefix(parent)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    below(a, b) || below(b, a)
 }

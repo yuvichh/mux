@@ -391,6 +391,57 @@ pub(super) async fn sources(
     hash: Option<FileDigest>,
     mirrors: &[String],
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
+    read_sources(location, to, hash, mirrors, Listing::Available).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Listing {
+    Available,
+    Complete,
+}
+
+impl Listing {
+    fn refuses(self, skipped: usize) -> bool {
+        match self {
+            Self::Available => false,
+            Self::Complete => skipped > 0,
+        }
+    }
+}
+
+/// Sync never copies a previous sync's trash. With --delete an incomplete
+/// source cannot safely establish that a destination file is extra.
+pub(super) async fn sync_sources(
+    location: &Location,
+    to: Option<&str>,
+    mode: Listing,
+) -> anyhow::Result<Vec<Arc<dyn Source>>> {
+    let sources = read_sources(location, to, None, &[], mode).await?;
+    let mut visible = Vec::new();
+    for source in sources {
+        let described = source.describe().await?;
+        let picked: Vec<_> = described
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (entry, _))| (!mux::mirror::in_trash(&entry.path)).then_some(i))
+            .collect();
+        visible.push(if picked.len() == described.entries.len() {
+            source
+        } else {
+            engine::part(source, picked)
+        });
+    }
+    Ok(visible)
+}
+
+async fn read_sources(
+    location: &Location,
+    to: Option<&str>,
+    hash: Option<FileDigest>,
+    mirrors: &[String],
+    mode: Listing,
+) -> anyhow::Result<Vec<Arc<dyn Source>>> {
     match location {
         #[cfg(feature = "web")]
         Location::Web(url) => on_the_web(url, hash, mirrors).await,
@@ -399,11 +450,11 @@ pub(super) async fn sources(
                 "--hash and --mirror are for a source on the web, and {location} is not"
             ))
         }
-        Location::Local(path) => in_a_folder(path, to).await,
+        Location::Local(path) => in_a_folder(path, to, mode).await,
         #[cfg(feature = "ssh")]
-        Location::Remote(remote) => on_another_machine(remote).await,
+        Location::Remote(remote) => on_another_machine(remote, mode).await,
         #[cfg(feature = "cloud")]
-        Location::Cloud(place) => in_a_store(place, hash, mirrors).await,
+        Location::Cloud(place) => in_a_store(place, hash, mirrors, mode).await,
         Location::Ticket(_) => {
             misuse("a ticket cannot be read here yet. `mux cp TICKET FOLDER` copies what it names.")
         }
@@ -416,10 +467,18 @@ pub(super) async fn sources(
 /// The file or the folder on a machine reached by SSH, as it is now. Every
 /// folder of it is listed, and none of it is read yet.
 #[cfg(feature = "ssh")]
-async fn on_another_machine(remote: &mux::Remote) -> anyhow::Result<Vec<Arc<dyn Source>>> {
+async fn on_another_machine(
+    remote: &mux::Remote,
+    mode: Listing,
+) -> anyhow::Result<Vec<Arc<dyn Source>>> {
     let how = how_to_reach();
     let found = mux::ssh::Remote::find(&remote.host, remote.port, &remote.path, &how).await?;
     if found.skipped() > 0 {
+        if mode.refuses(found.skipped()) {
+            return misuse(
+                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
+            );
+        }
         eprintln!(
             "note: left out {} that cannot be copied (special files, links that leave the folder, unfinished copies)",
             ui::plural(found.skipped(), "thing")
@@ -435,6 +494,7 @@ async fn in_a_store(
     place: &mux::Cloud,
     digest: Option<FileDigest>,
     mirrors: &[String],
+    mode: Listing,
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
     if !mirrors.is_empty() {
         return misuse(format!(
@@ -443,6 +503,11 @@ async fn in_a_store(
     }
     let found = mux::cloud::Objects::find(place, digest).await?;
     if found.left_out() > 0 {
+        if mode.refuses(found.left_out()) {
+            return misuse(
+                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
+            );
+        }
         eprintln!(
             "note: left out {} that cannot be copied (names no folder can hold, two things of one name, documents with no bytes of their own)",
             ui::plural(found.left_out(), "thing")
@@ -474,7 +539,11 @@ async fn on_the_web(
 
 /// The file or the folder at `path`, as it is now. It is looked at, and
 /// none of it is read yet.
-async fn in_a_folder(path: &str, to: Option<&str>) -> anyhow::Result<Vec<Arc<dyn Source>>> {
+async fn in_a_folder(
+    path: &str,
+    to: Option<&str>,
+    mode: Listing,
+) -> anyhow::Result<Vec<Arc<dyn Source>>> {
     let from = PathBuf::from(path);
     let scanned = tokio::task::spawn_blocking(move || mux::store::scan(&from, DEFAULT_CHUNK_SIZE))
         .await
@@ -488,6 +557,11 @@ async fn in_a_folder(path: &str, to: Option<&str>) -> anyhow::Result<Vec<Arc<dyn
         ));
     }
     if scanned.skipped > 0 {
+        if mode.refuses(scanned.skipped) {
+            return misuse(
+                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
+            );
+        }
         eprintln!(
             "note: left out {} that cannot be copied (special files, links that leave the folder, unfinished copies)",
             ui::plural(scanned.skipped, "thing")
@@ -602,7 +676,7 @@ impl Away {
 /// finds what it left. It is in the folder `MUX_STAGING` names, or else
 /// in the cache of this user.
 #[cfg(feature = "cloud")]
-fn staging_for(place: &mux::Cloud) -> PathBuf {
+pub(super) fn staging_for(place: &mux::Cloud) -> PathBuf {
     let named = std::env::var_os("MUX_STAGING").filter(|folder| !folder.is_empty());
     let within = named.map_or_else(
         || {
@@ -697,7 +771,7 @@ const AT_ONCE_THERE: usize = 128;
 /// How `ssh` is run: as it is, or as `MUX_SSH` says, which is to mux what
 /// `GIT_SSH` is to git.
 #[cfg(feature = "ssh")]
-fn how_to_reach() -> mux::ssh::Options {
+pub(super) fn how_to_reach() -> mux::ssh::Options {
     let mut how = mux::ssh::Options::default();
     if let Some(program) = std::env::var_os("MUX_SSH").filter(|program| !program.is_empty()) {
         how.program = program;
@@ -1103,6 +1177,11 @@ impl Shown {
         }
     }
 
+    #[cfg(any(feature = "cloud", feature = "ssh"))]
+    pub(super) fn exact(json: bool, from: &str, to: &str) -> Self {
+        Self::there(json, from, to, "")
+    }
+
     /// Notes the tree that is being copied, to name its files by.
     pub(super) fn copying(&self, tree: &Arc<Tree>) {
         if let Self::Lines(lines) = self {
@@ -1152,6 +1231,17 @@ impl Lines {
                 // On another machine a path is written with `/`, whatever
                 // this one writes its own with.
                 if let Some(before) = &self.there {
+                    if before.is_empty() {
+                        let slash = if self.destination.ends_with('/') || entry.path.is_empty() {
+                            ""
+                        } else {
+                            "/"
+                        };
+                        tell::say(&Line::File {
+                            path: &format!("{}{slash}{}", self.destination, entry.path),
+                        });
+                        return;
+                    }
                     let parts = [tree.name(), entry.path.as_str()];
                     let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
                     tell::say(&Line::File {

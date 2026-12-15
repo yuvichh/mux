@@ -413,3 +413,66 @@ fn a_copy_to_another_machine_killed_at_any_moment_leaves_whole_files_and_can_be_
         assert_same_tree(&tree, &there);
     }
 }
+
+#[test]
+fn ssh_sync_refuses_a_trash_link_before_replacing_any_file() {
+    let Some(trial) = Trial::new() else { return };
+    for root in ["from", "dest", "outside"] {
+        std::fs::create_dir(trial.path(root)).unwrap();
+    }
+    std::fs::write(trial.path("from/file"), b"new bytes").unwrap();
+    std::fs::write(trial.path("dest/file"), b"old").unwrap();
+    std::os::unix::fs::symlink(trial.path("outside"), trial.path("dest/.mux-trash")).unwrap();
+    let to = format!("server:{}", trial.path("dest").display());
+    let out = trial.mux(&["sync", "from", &to]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("trash path"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(std::fs::read(trial.path("dest/file")).unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(trial.path("outside")).unwrap().count(), 0);
+}
+
+#[test]
+fn sync_to_ssh_preserves_replacements_and_removes_only_after_copy() {
+    let Some(trial) = Trial::new() else {
+        return;
+    };
+    std::fs::create_dir_all(trial.path("from/docs")).unwrap();
+    std::fs::write(trial.path("from/docs/notes"), b"initial").unwrap();
+    std::fs::write(trial.path("from/stays"), b"keep").unwrap();
+    let to = format!("server:{}/", trial.path("other").display());
+    let first = trial.mux(&["sync", "from", &to]);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+    assert_eq!(
+        std::fs::read(trial.path("other/docs/notes")).unwrap(),
+        b"initial"
+    );
+    std::fs::write(trial.path("from/docs/notes"), b"revised notes").unwrap();
+    std::fs::create_dir(trial.path("other/extra")).unwrap();
+    std::fs::write(trial.path("other/extra/old"), b"old").unwrap();
+    let dry = trial.mux(&["sync", "from", &to, "--delete", "--dry-run"]);
+    assert!(dry.status.success(), "{}", text(&dry.stderr));
+    assert!(text(&dry.stdout).contains("remove\textra/old"));
+    assert!(!trial.path("other/.mux-trash").exists());
+    let done = trial.mux(&["sync", "from", &to, "--delete"]);
+    assert!(done.status.success(), "{}", text(&done.stderr));
+    assert!(!trial.path("other/extra").exists());
+    assert_eq!(
+        std::fs::read(trial.path("other/docs/notes")).unwrap(),
+        b"revised notes"
+    );
+    let saved = std::fs::read_dir(trial.path("other/.mux-trash"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(std::fs::read(saved.join("docs/notes")).unwrap(), b"initial");
+    assert_eq!(std::fs::read(saved.join("extra/old")).unwrap(), b"old");
+    let again = trial.mux(&["sync", "from", &to, "--delete"]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(again.stdout, b"");
+}

@@ -22,12 +22,14 @@
 )]
 
 mod drive;
+mod inventory;
 mod objects;
 mod reach;
 mod stored;
 #[cfg(test)]
 mod tests;
 
+pub use inventory::Inventory;
 pub use objects::{Asked, Objects};
 pub use opendal::Operator;
 pub use reach::Store;

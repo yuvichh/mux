@@ -7,6 +7,8 @@ first. Each line names the pull request that made the change.
 
 - Upload binary files and folders to Google Drive with `mux cp`. Rerun
   interrupted uploads to resume. Mux checks Drive's SHA-256 on completion.
+- Sync to SSH, S3, Google Cloud Storage, Azure Blob Storage and Drive. Preview
+  additions, replacements and optional deletions with `--dry-run`.
 
 ## 0.5.0
 

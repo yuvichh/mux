@@ -29,7 +29,7 @@ const ASKED_AT_ONCE: usize = 32;
 /// What the time a file was last changed is kept under, with its object. A
 /// store's own time is when the object was sent. This is where rclone keeps
 /// it too, written the same way, so each finds what the other left.
-const TIME: &str = "mtime";
+pub(crate) const TIME: &str = "mtime";
 
 /// A tree's files in a store of objects, as a place to write to.
 ///
@@ -85,6 +85,12 @@ impl Stored {
     /// Panics if it is not called from within a Tokio runtime.
     pub fn inside(store: &Store, tree: Arc<Tree>, dir: &str, staging: &Path) -> Self {
         let root = crate::join(dir, tree.name());
+        Self::at(store, tree, &root, staging)
+    }
+
+    /// A sync writes to the exact path, including the root of a store.
+    pub fn at(store: &Store, tree: Arc<Tree>, root: &str, staging: &Path) -> Self {
+        let root = root.to_owned();
         let capability = store.operator.info().capability();
         Self(Arc::new(Inner {
             store: store.clone(),

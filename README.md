@@ -78,6 +78,8 @@ mux cp ./site server:/srv/
 ## In the source tree after 0.5.0
 
 Upload to Google Drive with `mux cp ./notes.txt gdrive://Projects/`.
+Preview a remote sync with `mux sync ./photos gdrive://Photos --dry-run`
+or `mux sync ./site server:/srv/site --dry-run`.
 The [command reference](docs/commands.md#to-google-drive) covers
 credentials, staging space and resuming an interrupted upload.
 

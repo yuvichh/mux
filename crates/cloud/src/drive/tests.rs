@@ -17,6 +17,18 @@ async fn server() -> (Drive, TcpListener) {
     (drive, listener)
 }
 
+fn drive_store(drive: Drive) -> crate::Store {
+    let place = model::location::Cloud {
+        scheme: "gdrive".into(),
+        bucket: String::new(),
+        path: String::new(),
+        folder: true,
+    };
+    let mut store = crate::Store::over(crate::Operator::new(crate::memory()).unwrap(), &place);
+    store.drive = Some(Arc::new(drive));
+    store
+}
+
 async fn answer(
     listener: &TcpListener,
     request: &str,
@@ -294,14 +306,7 @@ async fn a_drive_upload_making_progress_outlasts_the_source_timeout() {
         )
         .await;
     });
-    let place = model::location::Cloud {
-        scheme: "gdrive".into(),
-        bucket: String::new(),
-        path: String::new(),
-        folder: true,
-    };
-    let mut store = crate::Store::over(crate::Operator::new(crate::memory()).unwrap(), &place);
-    store.drive = Some(Arc::new(drive));
+    let store = drive_store(drive);
     let staging = tmp.path().join("staging");
     let result = engine::copy(
         vec![source],
@@ -439,4 +444,77 @@ async fn an_expired_session_restarts_at_byte_zero() {
     send(&drive, tmp.path()).await.unwrap();
     replies.await.unwrap();
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn a_drive_sync_cannot_remove_a_file_that_changed_after_the_listing() {
+    let (drive, listener) = server().await;
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        let mut item = file("sha", 12);
+        for version in ["1", "2"] {
+            item["version"] = json!(version);
+            answer(
+                &listener,
+                "GET /drive/v3/files?",
+                200,
+                "",
+                &json!({"files":[item]}).to_string(),
+            )
+            .await;
+        }
+    });
+    let store = drive_store(drive);
+    let listed = store.inventory("", "root").await.unwrap();
+    assert_eq!(listed.tree().unwrap().total_size(), 12);
+    let refused = listed.remove("data", false, true).await;
+    assert!(matches!(refused, Err(Failure::Changed(_))), "{refused:?}");
+    replies.await.unwrap();
+}
+
+#[tokio::test]
+async fn drive_sync_backs_up_by_id_before_moving_the_original_to_the_bin() {
+    let (drive, listener) = server().await;
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        let lookup = "GET /drive/v3/files?";
+        let listing = json!({"files":[file("sha", 12)]}).to_string();
+        // Initial listing, then confirmation of the version before backup.
+        for _ in 0..2 {
+            answer(&listener, lookup, 200, "", &listing).await;
+        }
+        for (name, id) in [(".mux-trash", "trash"), ("123", "run")] {
+            let dir = json!({"name":name, "id":id, "mimeType":FOLDER});
+            answer(
+                &listener,
+                lookup,
+                200,
+                "",
+                &json!({"files":[dir]}).to_string(),
+            )
+            .await;
+        }
+        let (_, body) = answer(
+            &listener,
+            "POST /drive/v3/files/old/copy ",
+            200,
+            "",
+            r#"{"id":"backup"}"#,
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"name":"data","parents":["run"]})
+        );
+        answer(&listener, lookup, 200, "", &listing).await;
+        let (_, body) = answer(&listener, "PATCH /drive/v3/files/old ", 200, "", "{}").await;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            json!({"trashed":true})
+        );
+    });
+    let listing = drive_store(drive).inventory("", "root").await.unwrap();
+    listing.backup("data", ".mux-trash/123/data").await.unwrap();
+    listing.remove("data", false, true).await.unwrap();
+    replies.await.unwrap();
 }

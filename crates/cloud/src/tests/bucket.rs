@@ -201,6 +201,21 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
         Some(_) if state.full.load(Ordering::Relaxed) => {
             refusal(503, "SlowDown", "Please reduce your request rate.")
         }
+        Some(key) if method == "PUT" && header("x-amz-copy-source").is_some() => {
+            let from = decoded(&header("x-amz-copy-source").unwrap());
+            let from = from.trim_start_matches('/').split_once('/').unwrap().1;
+            let old = state.objects.lock().unwrap().get(from).cloned().unwrap();
+            state.put(key, old.bytes, old.kept);
+            Answer {status:"200 OK",headers:vec![],body:format!("<CopyObjectResult><LastModified>{LISTED}</LastModified><ETag>copy</ETag></CopyObjectResult>").into_bytes()}
+        }
+        Some(key) if method == "DELETE" && !query.contains("uploadId") => {
+            state.objects.lock().unwrap().remove(key);
+            Answer {
+                status: "204 No Content",
+                headers: vec![],
+                body: vec![],
+            }
+        }
         Some(key) => taken(state, key, query, &method, sent, header("x-amz-meta-mtime")),
     };
     let body: &[u8] = if method == "HEAD" {
