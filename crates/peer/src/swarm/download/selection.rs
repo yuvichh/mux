@@ -1,5 +1,5 @@
-//! Download just the entries a sync needs. Suppliers still serve the ticket's
-//! original chunk numbers and content id. Only the local store sees a smaller tree.
+//! Download a whole ticket or just the entries a sync needs into a sink
+//! that this node will not serve. Suppliers use the original chunk numbers.
 
 use super::{Found, Node, bytes_of, fetch_hints};
 use engine::{Copied, Options, Store};
@@ -12,6 +12,34 @@ use model::search::ChunkHints;
 use std::sync::Arc;
 
 impl Found {
+    /// Copies the whole ticket to a destination that will not serve it.
+    /// Notify a one-time sender only after the destination has finished.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the transfer or the destination fails.
+    pub async fn fetch_into<P: Source + Sink + 'static>(
+        &self,
+        node: &Arc<Node>,
+        place: Arc<P>,
+        options: Options,
+        observer: Observer,
+    ) -> Result<Copied, engine::Error> {
+        let copied = self
+            .transfer_to(node, None, |_| place, options, observer)
+            .await?;
+        if !self.swarm() {
+            super::say_done(
+                node,
+                &self.peers,
+                self.artifact.content_id(),
+                &self.access.secret,
+            )
+            .await;
+        }
+        Ok(copied)
+    }
+
     /// Fetches selected entries into the folder made by `open`. The selection
     /// is local to this transfer and is never advertised to peers. Entries
     /// must be in tree order and include each selected entry's parents.
@@ -28,8 +56,23 @@ impl Found {
         options: Options,
         observer: Observer,
     ) -> Result<Copied, engine::Error> {
+        self.transfer_to(node, Some((entries, name)), open, options, observer)
+            .await
+    }
+
+    async fn transfer_to<P: Source + Sink + 'static>(
+        &self,
+        node: &Arc<Node>,
+        picked: Option<(&[usize], &str)>,
+        open: impl FnOnce(&Arc<Tree>) -> Arc<P>,
+        options: Options,
+        observer: Observer,
+    ) -> Result<Copied, engine::Error> {
         let original = &self.artifact;
-        let (artifact, selection) = Selection::pick(original, name, entries)?;
+        let (artifact, selection) = match picked {
+            Some((entries, name)) => Selection::pick(original, name, entries)?,
+            None => (original.clone(), None),
+        };
         let tree = artifact.tree().clone();
         observer(Event::Planned {
             bytes: tree.total_size(),

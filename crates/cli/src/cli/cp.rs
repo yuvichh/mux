@@ -131,7 +131,7 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
     // with one written wrong copies nothing.
     let located: Result<Vec<Location>, _> = from.iter().map(|place| mux::locate(place)).collect();
     let sources = located?;
-    if let Some(why) = sharing_refused(&args, &sources) {
+    if let Some(why) = options_refused(&args, &sources) {
         return misuse(why);
     }
     // Made when the first ticket is met: a copy that has to do with no
@@ -143,13 +143,13 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
     // A machine to copy to is reached once, for every source.
     #[cfg(feature = "ssh")]
     let there = match &to {
-        Location::Remote(remote) => Some(There::reach(remote, &args, &sources).await?),
+        Location::Remote(remote) => Some(There::reach(remote, &args).await?),
         _ => None,
     };
     // And so is a store of objects.
     #[cfg(feature = "cloud")]
     let away = match &to {
-        Location::Cloud(place) => Some(Away::reach(place, &args, &sources).await?),
+        Location::Cloud(place) => Some(Away::reach(place, &args).await?),
         _ => None,
     };
     let written = to.to_string();
@@ -181,15 +181,15 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
             away: away.as_ref(),
         };
         let copied = if let Location::Ticket(ticket) = &source {
-            // Asked before a node is made: a command that is refused opens
-            // no socket and gives this machine no key.
-            match copy.folder_for_a_ticket() {
+            // Resolve the destination before opening a new peer node or
+            // creating its key. A four-word download already has a node.
+            match copy.folder_for_a_ticket().await {
                 Ok(folder) => {
                     let node = match &node {
                         Some(node) => node.clone(),
                         None => node.insert(super::node(key, &args.reach).await?).clone(),
                     };
-                    let report = copy.fetch(ticket, &node, &folder).await;
+                    let report = copy.fetch(ticket, &node, folder).await;
                     report.map(|report| fetched.extend(report))
                 }
                 Err(refused) => Err(refused),
@@ -293,9 +293,12 @@ fn say_fetched(report: &Report, origins: &[Origin]) {
     }
 }
 
-/// Why the command line cannot say who may fetch what is offered, if it
-/// says so and cannot.
-fn sharing_refused(args: &Args, sources: &[Location]) -> Option<&'static str> {
+/// Check source and sharing options before connecting to any destination.
+fn options_refused(args: &Args, sources: &[Location]) -> Option<&'static str> {
+    if (args.hash.is_some() || !args.mirror.is_empty()) && matches!(sources, [Location::Ticket(_)])
+    {
+        return Some("A ticket already gives the digests and sources. Remove --hash and --mirror.");
+    }
     if !args.sharing.is_said() {
         return None;
     }
@@ -621,17 +624,8 @@ const AT_ONCE_AWAY: usize = 32;
 
 #[cfg(feature = "cloud")]
 impl Away {
-    /// Reaches the store `place` is in, if `sources` can be copied to one.
-    async fn reach(place: &mux::Cloud, args: &Args, sources: &[Location]) -> anyhow::Result<Self> {
-        if sources
-            .iter()
-            .any(|source| matches!(source, Location::Ticket(_)))
-        {
-            return misuse(
-                "what a ticket names is fetched into a folder of this machine. Copying it on to \
-                 cloud storage requires fetching it here first and copying the folder.",
-            );
-        }
+    /// Reach the destination store for all sources.
+    async fn reach(place: &mux::Cloud, args: &Args) -> anyhow::Result<Self> {
         if args.seed {
             return misuse(
                 "--seed offers what was copied to this machine, and this copy goes to cloud storage",
@@ -707,22 +701,8 @@ struct There {
 
 #[cfg(feature = "ssh")]
 impl There {
-    /// Reaches the machine `remote` is on, if `sources` can be copied to
-    /// one.
-    async fn reach(
-        remote: &mux::Remote,
-        args: &Args,
-        sources: &[Location],
-    ) -> anyhow::Result<Self> {
-        if sources
-            .iter()
-            .any(|source| matches!(source, Location::Ticket(_)))
-        {
-            return misuse(
-                "what a ticket names is fetched into a folder of this machine. Copying it on to \
-                 a machine reached by SSH is not there yet: fetch it here, and copy the folder.",
-            );
-        }
+    /// Reach the destination machine for all sources.
+    async fn reach(remote: &mux::Remote, args: &Args) -> anyhow::Result<Self> {
         if args.seed {
             return misuse(
                 "--seed offers what was copied to this machine, and this copy goes to another",
@@ -761,7 +741,10 @@ impl There {
             ..self.remote.clone()
         };
         let written = folder.to_string();
-        if dir.is_empty() || dir.ends_with('/') {
+        if dir.is_empty() && written.starts_with("ssh://") {
+            // A path relative to the login directory needs the URL home marker.
+            format!("{written}/~/")
+        } else if dir.is_empty() || dir.ends_with('/') {
             written
         } else {
             format!("{written}/")
@@ -788,6 +771,26 @@ pub(super) fn how_to_reach() -> mux::ssh::Options {
     how
 }
 
+/// A ticket keeps its name in any destination folder.
+enum TicketFolder<'a> {
+    Local(&'a Path),
+    #[cfg(feature = "cloud")]
+    Cloud(&'a Away, String),
+    #[cfg(feature = "ssh")]
+    Remote(&'a There, String),
+}
+
+/// Only a directory is a valid destination for a ticket.
+fn keep_name<T>((folder, name): (T, Option<String>)) -> anyhow::Result<T> {
+    if let Some(name) = name {
+        return misuse(format!(
+            "what a ticket names keeps its own name, and cannot be copied as {name:?}. \
+             Name the folder to put it in, with a `/` at its end if it is not there yet."
+        ));
+    }
+    Ok(folder)
+}
+
 impl Copy<'_> {
     /// Copies what is at `source`, or says what a copy would do. Gives
     /// the path that was written, if anything was.
@@ -804,20 +807,19 @@ impl Copy<'_> {
 
     /// The folder to put what a ticket names in, if the command line allows
     /// the copy.
-    fn folder_for_a_ticket(&self) -> anyhow::Result<PathBuf> {
-        if self.args.hash.is_some() || !self.args.mirror.is_empty() {
-            return misuse(
-                "--hash and --mirror are for a source on the web: a ticket says what its \
-                 content has to be",
-            );
+    async fn folder_for_a_ticket(&self) -> anyhow::Result<TicketFolder<'_>> {
+        #[cfg(feature = "cloud")]
+        if let Some(away) = self.away {
+            let dir = keep_name(away.destination().await?)?;
+            return Ok(TicketFolder::Cloud(away, dir));
         }
-        match destination(self.to) {
-            (folder, None) => Ok(folder),
-            (_, Some(name)) => misuse(format!(
-                "what a ticket names keeps its own name, and cannot be copied as {name:?}. \
-                 Name the folder to put it in, with a `/` at its end if it is not there yet."
-            )),
+        #[cfg(feature = "ssh")]
+        if let Some(there) = self.there {
+            let dir = keep_name(there.destination().await?)?;
+            return Ok(TicketFolder::Remote(there, dir));
         }
+        keep_name(destination(self.to))?;
+        Ok(TicketFolder::Local(Path::new(self.to)))
     }
 
     /// Copies what a ticket names from the machines that hold it into
@@ -827,7 +829,7 @@ impl Copy<'_> {
         &self,
         ticket: &Ticket,
         node: &Arc<Node>,
-        folder: &Path,
+        folder: TicketFolder<'_>,
     ) -> anyhow::Result<Option<Report>> {
         let args = self.args;
         let finding = (!self.json).then(|| ui::spinner("finding the machines that hold it"));
@@ -837,10 +839,21 @@ impl Copy<'_> {
         }
         let mut found = found?;
         let artifact = found.artifact.clone();
-        let saved = folder.join(artifact.name());
         let bytes = artifact.total_size();
         let checked = checked(Some(Verification::Verified));
         if args.dry_run {
+            let name = artifact.name();
+            let saved = match folder {
+                TicketFolder::Local(dir) => dir.join(name),
+                #[cfg(feature = "cloud")]
+                TicketFolder::Cloud(away, dir) => {
+                    PathBuf::from(format!("{}{name}", away.before(&dir)))
+                }
+                #[cfg(feature = "ssh")]
+                TicketFolder::Remote(there, dir) => {
+                    PathBuf::from(format!("{}{name}", there.before(&dir)))
+                }
+            };
             let files = artifact.entries().iter().filter(|e| e.is_file()).count() as u64;
             self.say_plan(&saved, bytes, files, checked);
             return Ok(None);
@@ -851,6 +864,34 @@ impl Copy<'_> {
             eprintln!("note: nothing is fetched from {}: {why}", origin.address);
         }
 
+        let folder = match folder {
+            TicketFolder::Local(path) => path,
+            #[cfg(feature = "cloud")]
+            TicketFolder::Cloud(away, dir) => {
+                self.forward(
+                    node,
+                    &found,
+                    &away.before(&dir),
+                    away.place_for(artifact.tree(), &dir),
+                    mux::cloud::Stored::left_out,
+                )
+                .await?;
+                return Ok(None);
+            }
+            #[cfg(feature = "ssh")]
+            TicketFolder::Remote(there, dir) => {
+                self.forward(
+                    node,
+                    &found,
+                    &there.before(&dir),
+                    mux::ssh::RemoteFolder::inside(&there.machine, artifact.tree().clone(), &dir),
+                    mux::ssh::RemoteFolder::skipped_links,
+                )
+                .await?;
+                return Ok(None);
+            }
+        };
+        let saved = folder.join(artifact.name());
         let limits = DownloadOptions {
             max_peers: args.max_peers,
             stall_timeout: Duration::from_secs(args.stall_timeout),
@@ -870,6 +911,7 @@ impl Copy<'_> {
                 checked,
                 fetched: report.fetched_bytes,
                 kept: report.resumed_bytes,
+                skipped_links: (report.skipped_links > 0).then_some(report.skipped_links),
             });
         } else {
             println!("{}\t{bytes}\t{checked}", saved.display());
@@ -881,6 +923,35 @@ impl Copy<'_> {
             say_fetched(&report, &origins);
         }
         Ok(Some(report))
+    }
+
+    /// Fetch a verified snapshot directly into a remote sink. No local
+    /// share is registered for a remote destination.
+    #[cfg(any(feature = "cloud", feature = "ssh"))]
+    async fn forward<P: mux::place::Sink + Source + 'static>(
+        &self,
+        node: &Arc<Node>,
+        found: &mux::swarm::Found,
+        before: &str,
+        place: P,
+        skipped: fn(&P) -> usize,
+    ) -> anyhow::Result<()> {
+        let place = Arc::new(place);
+        let saved = format!("{before}{}", found.artifact.name());
+        let started = Instant::now();
+        let showing = Shown::there(self.json, self.from, self.to, before);
+        showing.copying(found.artifact.tree());
+        let limits = engine::Options {
+            max_suppliers: self.args.max_peers,
+            requests_per_supplier: self.args.streams.max(1),
+            stall_timeout: Duration::from_secs(self.args.stall_timeout),
+        };
+        let result = found
+            .fetch_into(node, place.clone(), limits, showing.observer())
+            .await;
+        showing.done();
+        self.say_done(&saved, &result?, started, skipped(&place));
+        Ok(())
     }
 
     /// Says what a copy would bring to `path`, as a dry run says it.
@@ -989,13 +1060,12 @@ impl Copy<'_> {
             showing.done();
             let copied = copied?;
             let left_out = made.get().map_or(0, |place| place.skipped_links());
-            if left_out > 0 {
-                eprintln!(
-                    "note: left out {} that the other machine's server cannot put in place",
-                    ui::plural(left_out, "link")
-                );
-            }
-            self.say_done(&format!("{before}{}", copied.tree.name()), &copied, started);
+            self.say_done(
+                &format!("{before}{}", copied.tree.name()),
+                &copied,
+                started,
+                left_out,
+            );
             return Ok(None);
         }
         #[cfg(feature = "cloud")]
@@ -1026,13 +1096,12 @@ impl Copy<'_> {
             showing.done();
             let copied = copied?;
             let left_out = made.get().map_or(0, |place| place.left_out());
-            if left_out > 0 {
-                eprintln!(
-                    "note: left out {}, which cloud storage cannot represent",
-                    ui::plural(left_out, "link")
-                );
-            }
-            self.say_done(&format!("{before}{}", copied.tree.name()), &copied, started);
+            self.say_done(
+                &format!("{before}{}", copied.tree.name()),
+                &copied,
+                started,
+                left_out,
+            );
             return Ok(None);
         }
         let (folder, name) = destination(self.to);
@@ -1052,12 +1121,24 @@ impl Copy<'_> {
         showing.done();
         let copied = copied?;
         let saved = folder.join(copied.tree.name());
-        self.say_done(&saved.to_string_lossy(), &copied, started);
+        self.say_done(&saved.to_string_lossy(), &copied, started, 0);
         Ok(Some(saved))
     }
 
     /// Says what a copy that is finished did. `saved` is where it is.
-    fn say_done(&self, saved: &str, copied: &engine::Copied, started: Instant) {
+    fn say_done(
+        &self,
+        saved: &str,
+        copied: &engine::Copied,
+        started: Instant,
+        skipped_links: usize,
+    ) {
+        if skipped_links > 0 {
+            eprintln!(
+                "note: left out {} that the destination cannot represent",
+                ui::plural(skipped_links, "link")
+            );
+        }
         let checked = checked(copied.verification);
         let bytes = copied.tree.total_size();
         if self.json {
@@ -1067,6 +1148,7 @@ impl Copy<'_> {
                 checked,
                 fetched: copied.fetched,
                 kept: copied.resumed,
+                skipped_links: (skipped_links > 0).then_some(skipped_links),
             });
             return;
         }

@@ -6,6 +6,8 @@
 // The bucket: shared with the tests of the cloud crate.
 #[path = "../../cloud/src/tests/bucket.rs"]
 mod bucket;
+#[path = "../../peer/tests/common/mod.rs"]
+mod common;
 #[cfg(target_os = "linux")]
 #[allow(
     dead_code,
@@ -688,6 +690,215 @@ async fn two_way_sync_never_guesses_the_winner_or_overwrites_an_unknown_file() {
     let restored = trial.mux(&pair, &[]).await;
     assert!(restored.status.success(), "{}", said(&restored));
     assert_eq!(read(&site.join("empty")), b"other");
+}
+
+const PEER: [&str; 5] = [
+    "--no-relay",
+    "--listen",
+    "127.0.0.1:0",
+    "--key",
+    "reader.key",
+];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ticket_to_cloud_verifies_chunks_and_respects_copy_and_sync_roots() {
+    let trial = Trial::new().await;
+    let node = common::node().await;
+    let (_, ticket) = common::seed(&node, &trial.with_a_site_here());
+    let text = ticket.to_string();
+    let cp = [&["cp", &text, "s3://box/fetched/"][..], &PEER].concat();
+    let dry = trial.mux(&[&cp[..], &["--dry-run"]].concat(), &[]).await;
+    assert!(dry.status.success(), "{}", said(&dry));
+    assert_eq!(result(&dry)[0], "s3://box/fetched/site");
+    assert_eq!(trial.sent_since(0), 0);
+    assert!(!trial.path("staging").exists());
+    assert!(trial.bucket.object("fetched/site/empty").is_none());
+    let copied = trial.mux(&cp, &[]).await;
+    assert!(copied.status.success(), "{}", said(&copied));
+    assert_eq!(
+        result(&copied),
+        ["s3://box/fetched/site", "1100013", "verified"]
+    );
+    assert_eq!(trial.bucket.object("fetched/site/empty").unwrap(), b"");
+    assert_eq!(
+        trial.bucket.object("fetched/site/index.html").unwrap(),
+        b"<h1>mux</h1>\n"
+    );
+    assert_eq!(
+        trial.bucket.object("fetched/site/css/main.css").unwrap(),
+        styles()
+    );
+    // A different file with the right length still has to match the ticket.
+    trial
+        .bucket
+        .put("fetched/site/index.html", b"<h1>old</h1>\n");
+    let before = trial.bucket.asked().len();
+    let get = [&["get", &text, "s3://box/fetched", "--json"][..], &PEER].concat();
+    let repaired = trial.mux(&get, &[]).await;
+    assert!(repaired.status.success(), "{}", said(&repaired));
+    let output = String::from_utf8(repaired.stdout).unwrap();
+    let done: serde_json::Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+    assert_eq!(done["path"], "s3://box/fetched/site");
+    assert_eq!(done["fetched"], 13);
+    assert_eq!(done["kept"], 1_100_000);
+    assert_eq!(trial.sent_since(before), 1);
+    assert_eq!(
+        trial.bucket.object("fetched/site/index.html").unwrap(),
+        b"<h1>mux</h1>\n"
+    );
+    let sync = [&["sync", &text, "s3://box/synced/"][..], &PEER].concat();
+    let synced = trial.mux(&sync, &[]).await;
+    assert!(synced.status.success(), "{}", said(&synced));
+    assert_eq!(
+        trial.bucket.object("synced/css/main.css").unwrap(),
+        styles()
+    );
+    assert!(trial.bucket.object("synced/site/css/main.css").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ticket_to_cloud_only_confirms_after_upload_and_reuses_staging() {
+    use mux::swarm::{Access, Guests};
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let trial = Trial::new().await;
+    let node = common::node().await;
+    let once = Access {
+        guests: Guests::first(1),
+        ..Access::new()
+    };
+    let source = trial.with_a_site_here().join("css/main.css");
+    let (artifact, ticket) = common::seed_for(&node, &source, once);
+    let share = node.share(artifact.content_id()).unwrap();
+    let text = ticket.to_string();
+    let cp = [&["cp", &text, "s3://box/incoming/", "--json"][..], &PEER].concat();
+    let dry = trial.mux(&[&cp[..], &["--dry-run"]].concat(), &[]).await;
+    assert!(dry.status.success(), "{}", said(&dry));
+    let plan: serde_json::Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(plan["event"], "plan");
+    assert_eq!(plan["path"], "s3://box/incoming/main.css");
+    assert_eq!(share.uploaded_bytes(), 0);
+    assert!(
+        timeout(Duration::from_millis(50), share.fetched_by(1))
+            .await
+            .is_err()
+    );
+
+    trial.bucket.fill(true);
+    let failed = trial.mux(&cp, &[]).await;
+    assert!(!failed.status.success(), "{}", said(&failed));
+    assert!(trial.bucket.object("incoming/main.css").is_none());
+    assert!(!said(&failed).contains("secret="));
+    let sent = share.uploaded_bytes();
+    assert!(sent > 0);
+    assert!(
+        timeout(Duration::from_millis(50), share.fetched_by(1))
+            .await
+            .is_err()
+    );
+
+    trial.bucket.fill(false);
+    let resumed = trial.mux(&cp, &[]).await;
+    assert!(resumed.status.success(), "{}", said(&resumed));
+    let rows: Vec<serde_json::Value> = std::str::from_utf8(&resumed.stdout)
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(rows[0]["event"], "start");
+    assert!(
+        rows.iter()
+            .any(|r| r["event"] == "file" && r["path"] == plan["path"])
+    );
+    let done = rows.last().unwrap();
+    assert_eq!(done["event"], "done");
+    assert_eq!(done["path"], plan["path"]);
+    assert_eq!(done["checked"], "verified");
+    assert_eq!(done["fetched"], 0);
+    assert_eq!(done["kept"], 1_100_000);
+    assert_eq!(share.uploaded_bytes(), sent);
+    assert_eq!(trial.bucket.object("incoming/main.css").unwrap(), styles());
+    timeout(Duration::from_secs(3), share.fetched_by(1))
+        .await
+        .expect("the one-time sender is still waiting");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn ticket_to_cloud_reports_links_the_store_cannot_represent() {
+    let trial = Trial::new().await;
+    let node = common::node().await;
+    let site = trial.with_a_site_here();
+    std::os::unix::fs::symlink("index.html", site.join("link")).unwrap();
+    let (_, ticket) = common::seed(&node, &site);
+    let text = ticket.to_string();
+    let cp = [&["cp", &text, "s3://box/incoming/"][..], &PEER].concat();
+    let copied = trial.mux(&cp, &[]).await;
+    assert!(copied.status.success(), "{}", said(&copied));
+    assert!(
+        said(&copied).contains("left out 1 link"),
+        "{}",
+        said(&copied)
+    );
+    assert!(trial.bucket.object("incoming/site/link").is_none());
+    let again = trial.mux(&[&cp[..], &["--json"]].concat(), &[]).await;
+    assert!(again.status.success(), "{}", said(&again));
+    let output = String::from_utf8(again.stdout).unwrap();
+    let done: serde_json::Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+    assert_eq!(done["skipped_links"], 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ticket_to_cloud_rejects_invalid_options_before_joining_a_transfer() {
+    let trial = Trial::new().await;
+    let node = common::node().await;
+    let (_, ticket) = common::seed(&node, &trial.with_a_site_here());
+    let text = ticket.to_string();
+    for (to, flags) in [
+        ("s3://box/renamed", &[][..]),
+        ("s3://box/incoming/", &["--seed"]),
+        (
+            "gdrive://Incoming/",
+            &["--mirror", "https://example.org/file"],
+        ),
+        (
+            "s3://box/incoming/",
+            &["--hash", &format!("sha256:{}", "00".repeat(32))],
+        ),
+    ] {
+        let args = [&["cp", &text, to, "--json"][..], &PEER, flags].concat();
+        let failed = trial.mux(&args, &[]).await;
+        assert_eq!(failed.status.code(), Some(2), "{to} {}", said(&failed));
+        let error: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+        assert_eq!(error["event"], "error");
+        assert!(!said(&failed).contains("secret="));
+        assert!(!error.to_string().contains("secret="));
+    }
+    assert!(!trial.path("reader.key").exists());
+    assert!(!trial.path("staging").exists());
+    assert_eq!(trial.sent_since(0), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ticket_to_cloud_refusal_leaves_the_destination_untouched() {
+    use mux::swarm::{Access, Guests};
+    let trial = Trial::new().await;
+    let node = common::node().await;
+    let access = Access {
+        guests: Guests::only(vec![node.node_id()]),
+        ..Access::new()
+    };
+    let (_, ticket) = common::seed_for(&node, &trial.with_a_site_here(), access);
+    let text = ticket.to_string();
+    let cp = [&["cp", &text, "s3://box/incoming/", "--json"][..], &PEER].concat();
+    let refused = trial.mux(&cp, &[]).await;
+    assert_eq!(refused.status.code(), Some(7), "{}", said(&refused));
+    let error: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(error["kind"], "refused");
+    assert!(!error.to_string().contains("secret="));
+    assert!(!trial.path("staging").exists());
+    assert!(trial.bucket.asked().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
