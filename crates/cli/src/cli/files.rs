@@ -207,21 +207,30 @@ pub(super) async fn cat(place: &str, json: bool) -> anyhow::Result<()> {
     if !tree.is_file() {
         return misuse("cat reads one file. Use mux ls to find its path.");
     }
+    stream(source.as_ref(), &tree, json).await
+}
+
+pub(super) fn data(
+    output: &mut impl Write,
+    bytes: &[u8],
+    json: bool,
+) -> Result<(), mux::place::Failure> {
+    if json {
+        tell::write(
+            output,
+            &Line::Data {
+                base64: &STANDARD.encode(bytes),
+            },
+        )
+    } else {
+        output.write_all(bytes)
+    }
+    .map_err(|e| output_error(&e))
+}
+
+pub(super) async fn stream(source: &dyn Source, tree: &Tree, json: bool) -> anyhow::Result<()> {
     let mut output = std::io::stdout().lock();
-    let write = |bytes: &[u8]| {
-        if json {
-            tell::write(
-                &mut output,
-                &Line::Data {
-                    base64: &STANDARD.encode(bytes),
-                },
-            )
-        } else {
-            output.write_all(bytes)
-        }
-        .map_err(|e| output_error(&e))
-    };
-    inspect::stream(source.as_ref(), &tree, 0, write).await?;
+    inspect::stream(source, tree, 0, |bytes| data(&mut output, bytes, json)).await?;
     output.flush().map_err(|e| output_error(&e))?;
     Ok(())
 }

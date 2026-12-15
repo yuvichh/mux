@@ -17,7 +17,7 @@ pub(super) struct Args {
     what: String,
 
     /// The folder to put it in; what is there already is kept if it is
-    /// right [default: the current folder]
+    /// right. Use `-` to write one file to standard output [default: the current folder]
     #[arg(value_name = "FOLDER", conflicts_with = "out")]
     folder: Option<PathBuf>,
 
@@ -76,6 +76,9 @@ fn code(text: &str) -> Option<Code> {
 /// that is not there yet is made. One that is written so already is left
 /// as it is.
 fn as_a_folder(path: &Path) -> String {
+    if path.as_os_str() == "-" {
+        return "-".into();
+    }
     let mut written = path.display().to_string();
     let separator = match mux::locate(&written) {
         // A trailing slash on a bare host would change home to root.

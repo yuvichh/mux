@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Use `-` for standard input or output with `mux cp`, or for standard
+  output with `mux get`. Verify digests before emitting file bytes,
+  including for an empty file.
 - Keep a destination up to date with `mux sync --watch` from a local file
   or folder. Group bursts of edits and rescan periodically to catch missed
   filesystem notifications.

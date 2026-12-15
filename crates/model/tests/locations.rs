@@ -240,6 +240,7 @@ fn written() -> impl Strategy<Value = (String, Location)> {
         ticket().prop_map(|ticket| (ticket.to_string(), Location::Ticket(ticket))),
         in_a_store(),
         Just(("peer:".to_owned(), Location::Serve)),
+        Just(("-".to_owned(), Location::Pipe)),
     ]
 }
 
@@ -314,7 +315,7 @@ proptest! {
     fn a_build_reads_only_what_it_lists((text, _) in written(), keep in vec(any::<bool>(), 6)) {
         let listed: Vec<Protocol> = EVERY.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(p, _)| *p).collect();
         let scheme = match parse(&text).unwrap() {
-            Location::Local(_) => "file",
+            Location::Local(_) | Location::Pipe => "file",
             Location::Web(url) if url.starts_with("https:") => "https",
             Location::Web(_) => "http",
             Location::Ticket(_) => "mux",

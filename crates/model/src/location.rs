@@ -53,6 +53,8 @@ const KNOWN: &[(&str, &str, Option<&str>)] = &[
 /// A place data can come from or go to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
+    /// Standard input as a copy source, standard output as a destination.
+    Pipe,
     /// A file or folder on this machine, as the operating system names it.
     Local(String),
     /// A web address, starting with `http://` or `https://`.
@@ -118,9 +120,8 @@ impl Location {
             ));
         }
         if text == "-" {
-            return Err(invalid(
-                "standard input and output (`-`) are not supported yet. For a file named `-`, write `./-`.",
-            ));
+            require("file", text, protocols)?;
+            return Ok(Self::Pipe);
         }
         if let Some(remote) = remote_of(text) {
             // It may have been meant as a file with a colon in its name.
@@ -184,6 +185,7 @@ impl fmt::Display for Location {
             Self::Remote(remote) => remote.fmt(f),
             Self::Cloud(place) => place.fmt(f),
             Self::Serve => f.write_str("peer:"),
+            Self::Pipe => f.write_str("-"),
         }
     }
 }
@@ -799,9 +801,10 @@ mod tests {
     }
 
     #[test]
-    fn nothing_and_a_pipe_are_refused() {
+    fn a_lone_dash_is_a_pipe_and_an_empty_location_is_refused() {
         assert!(refusal("").contains("Write a path"));
-        assert!(refusal("-").contains("./-"));
+        assert_eq!(parse("-").unwrap(), Location::Pipe);
+        assert_eq!(parse("./-").unwrap(), local("./-"));
     }
 
     #[test]

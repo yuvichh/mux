@@ -18,6 +18,128 @@ fn mux(key: &Path) -> Command {
 }
 
 #[test]
+fn pipes_preserve_binary_data_and_never_reuse_a_previous_input_by_size() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let run = |args: &[&str], data: &[u8]| {
+        let mut child = mux(&root.join("no-key"))
+            .current_dir(root)
+            .arg("cp")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        std::thread::scope(|s| {
+            s.spawn(move || {
+                let _ = input.write_all(data);
+            });
+            child.wait_with_output().unwrap()
+        })
+    };
+    let binary = payload();
+    for data in [binary.as_slice(), &vec![42; binary.len()], &[]] {
+        let saved = run(&["-", "file", "--json"], data);
+        assert!(saved.status.success(), "{saved:?}");
+        let rows: Vec<serde_json::Value> = std::str::from_utf8(&saved.stdout)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(rows[0]["source"], "-");
+        assert_eq!(rows.last().unwrap()["event"], "done");
+        let output = run(&["file", "-"], &[]);
+        assert!(output.status.success());
+        assert!(
+            output.stdout == data,
+            "wrong output for {} bytes",
+            data.len()
+        );
+    }
+    assert!(run(&["-", "./-"], b"literal").status.success());
+    assert_eq!(run(&["./-", "-"], &[]).stdout, b"literal");
+    let encoded = run(&["-", "-", "--json"], &binary);
+    assert!(encoded.status.success());
+    let mut bytes = Vec::new();
+    for row in std::str::from_utf8(&encoded.stdout).unwrap().lines() {
+        let item: serde_json::Value = serde_json::from_str(row).unwrap();
+        assert_eq!(item["event"], "data");
+        bytes.extend(STANDARD.decode(item["base64"].as_str().unwrap()).unwrap());
+    }
+    assert!(bytes == binary, "incorrect decoded pipe data");
+    assert!(!root.join("no-key").exists());
+    for args in [
+        &["file", "./-", "-"][..],
+        &["-", "-", "out"],
+        &[".", "-"],
+        &["-", "out", "--dry-run"],
+    ] {
+        let bad = run(args, &[]);
+        assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+        assert_eq!(bad.stdout.len(), 0);
+    }
+    assert!(!root.join("out").exists());
+}
+
+#[test]
+fn pipes_get_a_verified_ticket_without_progress_on_stdout() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let bytes = payload();
+    std::fs::write(root.join("file"), &bytes).unwrap();
+    let (sender, ticket) = ticket_from(
+        mux(&root.join("sender"))
+            .current_dir(root)
+            .args(["seed", "file", "--once"]),
+    );
+    let mut closed = get(&root.join("reader"), &ticket, Path::new("-"))
+        .current_dir(root)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(closed.stdout.take());
+    assert!(!closed.wait().unwrap().success());
+    // A failed flush must not consume the one-time sender's acknowledgement.
+    let result = get(&root.join("reader"), &ticket, Path::new("-"))
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert!(ended(sender).success());
+    assert!(
+        result.stdout == bytes,
+        "wrong peer output: {} bytes",
+        result.stdout.len()
+    );
+    assert!(!root.join("-").exists());
+}
+
+#[test]
+fn pipes_report_a_closed_stdout_without_panicking() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("file"), payload()).unwrap();
+    let mut child = mux(&tmp.path().join("no-key"))
+        .current_dir(tmp.path())
+        .args(["cp", "file", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let result = child.wait_with_output().unwrap();
+    let message = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(result.status.code(), Some(1), "{message}");
+    assert!(
+        message.contains("standard output") && !message.contains("panicked"),
+        "{message}"
+    );
+}
+
+#[test]
 fn id_is_stable_across_runs() {
     let tmp = tempfile::tempdir().unwrap();
     let key = tmp.path().join("node.key");

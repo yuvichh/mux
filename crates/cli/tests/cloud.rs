@@ -97,6 +97,26 @@ impl Trial {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn pipes_round_trip_a_bucket_object() {
+    use std::io::Write;
+    let trial = Trial::new().await;
+    let mut child = trial
+        .command(&["cp", "-", "s3://box/from-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = styles();
+    child.stdin.take().unwrap().write_all(&input).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", said(&result));
+    let out = trial.mux(&["cp", "s3://box/from-stdin", "-"], &[]).await;
+    assert!(out.status.success(), "{}", said(&out));
+    assert_eq!(out.stdout, input);
+}
+
 /// A file of two chunks and a bit, of bytes that do not repeat.
 fn styles() -> Vec<u8> {
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
