@@ -25,5 +25,5 @@ What no check can tell:
   changes, `just proofs` has to pass again. It needs Lean, and no workflow
   runs it.
 - **Not what mux is:** a service with accounts, a history of old
-  versions, a mounted file system, a web client with cookies or logins,
+  versions, a web client with cookies or logins,
   an anonymity tool, a program with a window.

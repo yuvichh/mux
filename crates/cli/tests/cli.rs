@@ -189,6 +189,38 @@ fn inspection_does_not_panic_when_a_pipe_closes() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn mount_refuses_recursion_and_single_files_without_a_driver() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    std::fs::create_dir_all(root.join("source/view")).unwrap();
+    std::fs::write(root.join("source/file"), b"original").unwrap();
+    for (source, advice) in [
+        ("source", "outside the source"),
+        ("source/file", "Mount a folder"),
+    ] {
+        let out = mux(&key)
+            .current_dir(root)
+            .args(["mount", source, "source/view", "--json"])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let error: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(error["event"], "error");
+        assert!(
+            error["message"].as_str().unwrap().contains(advice),
+            "{error}"
+        );
+    }
+    assert_eq!(
+        std::fs::read(root.join("source/file")).unwrap(),
+        b"original"
+    );
+    assert!(!key.exists());
+}
+
 /// Seeds `source` from a new process and returns it with its ticket.
 fn seed(key: &Path, source: &Path) -> (KillOnDrop, String) {
     ticket_from(mux(key).args(["seed", "--chunk-size", "64K"]).arg(source))

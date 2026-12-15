@@ -136,6 +136,16 @@ pub(super) enum Line<'a> {
         path: &'a str,
         equal: bool,
     },
+    #[cfg_attr(
+        not(any(target_os = "linux", target_os = "macos")),
+        allow(dead_code, reason = "this system cannot mount")
+    )]
+    Mounted {
+        place: &'a str,
+        path: &'a str,
+        read_only: bool,
+        allow_other: bool,
+    },
     /// The command failed. This is its last line.
     Error {
         code: u8,
@@ -279,7 +289,7 @@ mod tests {
         };
         let (source, destination, path) = ("./a", "./b", "./b/a");
         let (add, replace, touch, remove, keep, blocked) = (1, 2, 3, 4, 5, 6);
-        vec![
+        let mut lines = vec![
             Line::Start {
                 source,
                 destination,
@@ -341,6 +351,13 @@ mod tests {
                 bytes: 7,
                 stopped: None,
             },
+        ];
+        lines.extend(inspection(source, path));
+        lines
+    }
+
+    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 6] {
+        [
             Line::Entry {
                 path,
                 kind: "file",
@@ -352,6 +369,12 @@ mod tests {
                 digest: "sha256:00",
             },
             Line::Comparison { path, equal: true },
+            Line::Mounted {
+                place: source,
+                path,
+                read_only: true,
+                allow_other: false,
+            },
             Line::Error {
                 code: 4,
                 kind: "unreachable",
@@ -381,7 +404,8 @@ mod tests {
             Line::Data { .. } => 12,
             Line::Hash { .. } => 13,
             Line::Comparison { .. } => 14,
-            Line::Error { .. } => 15,
+            Line::Mounted { .. } => 15,
+            Line::Error { .. } => 16,
         }
     }
 
@@ -435,7 +459,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=15).collect::<Vec<_>>(),
+            (0..=16).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

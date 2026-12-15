@@ -88,10 +88,13 @@ mux sync ./photos gdrive://Photos --dry-run
 mux sync ./site server:/srv/site --dry-run
 mux sync ./photos gdrive://Photos --two-way --dry-run
 mux check ./photos gdrive://Photos
+mux mount gdrive://Projects ./mnt
 ```
 
 [Two-way sync](docs/commands.md#two-way-sync) reads both existing folders
 in full, stops on conflicting edits and restores missing files.
+[Mounts](docs/commands.md#inspect-files-and-mount-folders) are read-only.
+Use FUSE on Linux or macFUSE 5.5 or later with FSKit on macOS 27 or later.
 
 ## Copy from and to cloud storage in 0.5.0
 

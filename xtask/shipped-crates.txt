@@ -82,6 +82,7 @@ fastrand
 fixedbitset
 foldhash
 form_urlencoded
+fuser: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 futures
 futures-buffered
 futures-channel
@@ -142,12 +143,14 @@ libc
 libm
 linux-raw-sys: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 litemap
+lock_api: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 log
 lru
 lru-slab
 mac-addr
 md-5
 memchr
+memoffset: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 mio
 n0-dns-resolver
 n0-error
@@ -191,8 +194,11 @@ opendal-service-s3
 openssl-probe: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 option-ext
 ordered-multimap
+page_size: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 papaya
 parking
+parking_lot: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
+parking_lot_core: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 paste: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 pbkdf2
 pem
@@ -222,6 +228,8 @@ rand_core
 rand_pcg
 rayon
 rayon-core
+ref-cast: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
+ref-cast-impl: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 reqsign-aws-core
 reqsign-aws-v4
 reqsign-azure-storage
@@ -243,6 +251,7 @@ rustversion
 ryu
 salsa20
 same-file
+scopeguard: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 scrypt
 security-framework: x86_64-apple-darwin, aarch64-apple-darwin
 security-framework-sys: x86_64-apple-darwin, aarch64-apple-darwin
@@ -344,7 +353,7 @@ writeable
 yoke
 yoke-derive
 zerocopy
-zerocopy-derive: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+zerocopy-derive: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 zerofrom
 zerofrom-derive
 zeroize

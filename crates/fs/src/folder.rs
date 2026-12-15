@@ -42,6 +42,9 @@ pub struct Folder(Arc<Inner>);
 struct Inner {
     tree: Arc<Tree>,
     root: PathBuf,
+    /// The directory opened for a long-lived, read-only mount.
+    #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+    pinned: Option<File>,
     /// Stage even whole files when a sync needs to replace their metadata.
     replace: bool,
     /// Whether each entry has its final name. Set after the rename, so a
@@ -104,8 +107,36 @@ impl Folder {
         Self::over(tree, root, Start::Replace)
     }
 
+    /// Hold the original folder open for the lifetime of a mount. Every
+    /// component below it is reopened without following symbolic links.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the scanned directory can no longer be opened.
+    #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+    pub fn for_mount(tree: Arc<Tree>, root: PathBuf) -> Result<Self> {
+        use nix::fcntl::OFlag;
+        use std::os::unix::fs::OpenOptionsExt;
+        if tree.is_file() {
+            return Err(Error::other(
+                "Mount a folder. Use mux cat to read a single file.",
+            ));
+        }
+        let dir = File::options()
+            .read(true)
+            .custom_flags((OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW).bits())
+            .open(&root)?;
+        let mut inner = Self::inner(tree, root, Start::Whole);
+        inner.pinned = Some(dir);
+        Ok(Self(Arc::new(inner)))
+    }
+
     fn over(tree: Arc<Tree>, root: PathBuf, start: Start) -> Self {
-        Self(Arc::new(Inner {
+        Self(Arc::new(Self::inner(tree, root, start)))
+    }
+
+    fn inner(tree: Arc<Tree>, root: PathBuf, start: Start) -> Inner {
+        Inner {
             in_place: (0..tree.entries().len())
                 .map(|_| AtomicBool::new(matches!(start, Start::Whole)))
                 .collect(),
@@ -119,7 +150,9 @@ impl Folder {
             skipped_links: AtomicUsize::new(0),
             tree,
             root,
-        }))
+            #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+            pinned: None,
+        }
     }
 
     /// The file itself, or the directory holding the tree.
@@ -673,6 +706,17 @@ impl Folder {
 
     /// Opens whichever file holds `file`'s bytes at the moment.
     fn open_file(&self, file: usize) -> Result<File> {
+        #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+        if let Some(dir) = &self.0.pinned {
+            let entry = self
+                .0
+                .tree
+                .entries()
+                .get(file)
+                .filter(|e| e.is_file())
+                .ok_or_else(|| Error::other("Select a regular file in the mounted folder."))?;
+            return super::mount::open_below(dir, entry);
+        }
         if self.is_in_place(file) {
             return File::open(self.final_path(file));
         }

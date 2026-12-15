@@ -12,6 +12,7 @@ first. Each line names the pull request that made the change.
 - Merge two existing local, SSH or cloud folders using `mux sync --two-way`.
   Conflicts stop both directions. A missing file is restored.
 - Inspect files with `mux ls`, `cat`, `hash` and `check`.
+- Mount a folder read-only on Linux and macOS with `mux mount`.
 
 ## 0.5.0
 
