@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Keep Linux POSIX or macOS extended access control lists with
+  `--preserve acls` or `--preserve all` on local copies, peer transfers
+  and one-way sync. Report paths whose ACLs were skipped.
 - Preserve file and directory ownership by name with numeric fallback on
   Linux and macOS using `--preserve owner`. Report paths where ownership
   could not be applied. Refuse linked partial files before writing to them.

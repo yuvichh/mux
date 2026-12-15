@@ -58,5 +58,8 @@ tempfile.workspace = true
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 xattr.workspace = true
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+exacl.workspace = true
+
 [lints]
 workspace = true

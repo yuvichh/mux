@@ -25,6 +25,9 @@ nix = { workspace = true, features = ["user"] }
 fuser = { workspace = true, optional = true }
 xattr.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+exacl.workspace = true
+
 [dev-dependencies]
 engine = { workspace = true, features = ["conformance"] }
 proptest.workspace = true

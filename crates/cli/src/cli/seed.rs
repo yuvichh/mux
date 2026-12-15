@@ -185,7 +185,7 @@ pub(super) async fn index_and_seed(
     access: Access,
 ) -> anyhow::Result<Arc<Share>> {
     let (path, chunk_size) = (offered.path, offered.chunk_size);
-    let mut selection = offered.links.selection(offered.rules);
+    let mut selection = offered.links.selection(offered.rules)?;
     let total = store::measure_filtered(path, &mut selection)
         .with_context(|| format!("cannot read {}", path.display()))?;
     let bar = ui::bytes_bar(total, "hashing");

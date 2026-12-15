@@ -42,6 +42,27 @@ fn check_extension(data: &[u8]) {
     });
     let mut frame = BASE.encoded().to_vec();
     let offset = 9 + u64::from_le_bytes(frame[1..9].try_into().unwrap()) as usize;
+    if let Some((&5, table)) = data.split_first() {
+        frame[0] = 5;
+        frame.push(0);
+        frame.extend_from_slice(table);
+        frame.extend_from_slice(&[0, 0]);
+        let named = [&[5][..], BASE.content_id().as_bytes(), &frame[offset..]].concat();
+        if let Ok(read) = Artifact::decode(Hash::derive("mux 2026 manifest v5", &named), frame) {
+            let acls = read.acls().unwrap();
+            let mut count = 0;
+            for i in 0..read.entries().len() {
+                if let Some(row) = acls.at(i) {
+                    count += 1;
+                    assert!(row.access.len() <= 65536 && row.defaults.len() <= 65536);
+                    assert!(!row.access.is_empty() || !row.defaults.is_empty());
+                    assert!(i == 0 || row.defaults.is_empty());
+                }
+            }
+            assert_eq!(count, acls.count());
+        }
+        return;
+    }
     // Supply a valid count and eight numeric rows, mutating the final row
     // and the optional attributes. Recompute the ticket hash every time.
     if let Some((&4, table)) = data.split_first() {

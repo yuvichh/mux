@@ -127,6 +127,35 @@ fn owners(sources: &[Source], selection: &Selection) -> Result<Option<Owners>> {
     Ok(Some(Owners(rows)))
 }
 
+fn acls(sources: &[Source], selection: &Selection) -> Result<Option<model::artifact::Acls>> {
+    let Some(kind) = selection.acls else {
+        return Ok(None);
+    };
+    if Some(kind) != crate::native_acl() {
+        return Err(std::io::Error::other("Choose a native ACL format.").into());
+    }
+    let mut table = model::artifact::Acls::new(kind);
+    for (i, source) in sources.iter().enumerate() {
+        if matches!(source.entry.kind, EntryKind::Symlink { .. }) {
+            continue;
+        }
+        let path = if selection.follow_links {
+            source.path.canonicalize()?
+        } else {
+            source.path.clone()
+        };
+        let row = crate::acl::read(&path, source.entry.kind == EntryKind::Directory)?;
+        if !row.access.is_empty() || !row.defaults.is_empty() {
+            table.push(
+                u32::try_from(i)
+                    .map_err(|_| unsupported(&path, "has too many entries to record ACLs"))?,
+                row,
+            )?;
+        }
+    }
+    Ok(Some(table))
+}
+
 fn attributes(sources: &[Source], selection: &Selection) -> Result<Option<Attributes>> {
     if !selection.xattrs {
         return Ok(None);
@@ -174,6 +203,7 @@ pub fn index_filtered(
 ) -> Result<Indexed> {
     let (root, name) = named(path)?;
     let (sources, skipped, _) = walk(&root, selection)?;
+    let acls = acls(&sources, selection)?;
     let owners = owners(&sources, selection)?;
     let links = hard_links(&sources, selection)?;
     let attrs = attributes(&sources, selection)?;
@@ -196,7 +226,7 @@ pub fn index_filtered(
         per_file.into_iter().flatten().collect(),
     );
     Ok(Indexed {
-        artifact: Artifact::with_owners(manifest, links, attrs, owners)?,
+        artifact: Artifact::with_acls(manifest, links, attrs, owners, acls)?,
         root,
         skipped,
     })
@@ -235,6 +265,7 @@ pub fn scan(path: &Path, chunk_size: u32) -> Result<Scanned> {
 pub fn scan_filtered(path: &Path, chunk_size: u32, selection: &mut Selection) -> Result<Scanned> {
     let (root, name) = named(path)?;
     let (sources, skipped, unfinished) = walk(&root, selection)?;
+    let acls = acls(&sources, selection)?;
     let owners = owners(&sources, selection)?;
     let links = hard_links(&sources, selection)?;
     let attrs = attributes(&sources, selection)?;
@@ -246,7 +277,8 @@ pub fn scan_filtered(path: &Path, chunk_size: u32, selection: &mut Selection) ->
         tree: Tree::new(name, chunk_size, entries)?
             .with_hard_links(links)?
             .with_attributes(attrs)?
-            .with_owners(owners)?,
+            .with_owners(owners)?
+            .with_acls(acls)?,
         root,
         skipped,
         unfinished,
@@ -284,7 +316,8 @@ pub fn as_kept_under(tree: &Tree, name: &str) -> Result<Tree> {
     Ok(Tree::new(name, tree.chunk_size(), entries)?
         .with_hard_links(tree.hard_links().to_vec())?
         .with_attributes(tree.attributes().cloned())?
-        .with_owners(tree.owners().cloned())?)
+        .with_owners(tree.owners().cloned())?
+        .with_acls(tree.acls().cloned())?)
 }
 
 /// The canonical form of `path`, and the name of what is there.

@@ -80,10 +80,15 @@ impl Plan {
     pub fn preserve_metadata(&mut self, source: &Tree, destination: &Tree) {
         let attrs = source.attributes().zip(destination.attributes());
         let owners = source.owners().zip(destination.owners());
+        let acls = source.acls().zip(destination.acls());
+        if attrs.is_none() && owners.is_none() && acls.is_none() {
+            return;
+        }
         for step in &mut self.steps {
             if matches!(step.step, Step::Keep | Step::Touch)
                 && let (Some(i), Some(j)) = (step.source, step.destination)
                 && (attrs.is_some_and(|(a, b)| !a.matches(i, b, j))
+                    || acls.is_some_and(|(a, b)| a.at(i) != b.at(j))
                     || owners.is_some_and(|(a, b)| a.at(i) != b.at(j)))
             {
                 step.step = if source.entries()[i].is_file() {

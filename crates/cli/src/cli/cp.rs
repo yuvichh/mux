@@ -487,6 +487,7 @@ pub(super) async fn sources(
         Listing::Available,
         &mut Selection {
             hard_links: cfg!(unix),
+            acls: mux::store::native_acl(),
             owner: if cfg!(any(target_os = "linux", target_os = "macos")) {
                 mux::filter::Ownership::Compare
             } else {
@@ -916,7 +917,7 @@ impl Copy<'_> {
     /// the path that was written, if anything was.
     async fn run(&self, source: &Location) -> anyhow::Result<Option<PathBuf>> {
         let args = self.args;
-        let mut selection = args.links.selection(self.rules);
+        let mut selection = args.links.selection(self.rules)?;
         let sources = read_sources(
             source,
             Some(self.to),
@@ -954,6 +955,17 @@ impl Copy<'_> {
 
     fn check_metadata(&self, tree: &Tree, folder: &TicketFolder<'_>) -> anyhow::Result<()> {
         let local = matches!(folder, TicketFolder::Local(_));
+        if self.args.links.keeps(super::Preserve::Acls) && tree.acls().is_none() {
+            return misuse(
+                "This ticket has no ACL records. Ask the sender to use --preserve acls or omit the option.",
+            );
+        }
+        if !local && let Some(acls) = tree.acls() {
+            return misuse(format!(
+                "This ticket records {} ACLs. Choose a local destination.",
+                acls.count()
+            ));
+        }
         if self.args.links.keeps(super::Preserve::Owner) && tree.owners().is_none() {
             return misuse(
                 "This ticket has no ownership records. Ask the sender to use --preserve owner or omit the option.",
@@ -1056,6 +1068,7 @@ impl Copy<'_> {
         };
         let saved = folder.join(artifact.name());
         let limits = DownloadOptions {
+            preserve_acls: args.links.keeps(super::Preserve::Acls),
             preserve_owner: args.links.keeps(super::Preserve::Owner),
             max_peers: args.max_peers,
             stall_timeout: Duration::from_secs(args.stall_timeout),
@@ -1078,6 +1091,7 @@ impl Copy<'_> {
                 kept: report.resumed_bytes,
                 skipped_links: (report.skipped_links > 0).then_some(report.skipped_links),
                 skipped_owners: (report.skipped_owners > 0).then_some(report.skipped_owners),
+                skipped_acls: (report.skipped_acls > 0).then_some(report.skipped_acls),
             });
         } else {
             println!("{}\t{bytes}\t{checked}", saved.display());
@@ -1088,6 +1102,7 @@ impl Copy<'_> {
             );
             say_fetched(&report, &origins);
             super::ui::skipped_owners(report.skipped_owners);
+            ui::skipped_acls(report.skipped_acls);
         }
         Ok(Some(report))
     }
@@ -1202,7 +1217,11 @@ impl Copy<'_> {
         } else {
             Folder::inside(tree.clone(), folder)
         };
-        Arc::new(folder.ownership(self.args.links.keeps(super::Preserve::Owner)))
+        Arc::new(
+            folder
+                .ownership(self.args.links.keeps(super::Preserve::Owner))
+                .access_lists(self.args.links.keeps(super::Preserve::Acls)),
+        )
     }
 
     /// Copies what `sources` hold, says what was done, and gives the path
@@ -1338,10 +1357,12 @@ impl Copy<'_> {
                 kept: copied.resumed,
                 skipped_links: (skipped_links > 0).then_some(skipped_links),
                 skipped_owners: (copied.skipped_owners > 0).then_some(copied.skipped_owners),
+                skipped_acls: (copied.skipped_acls > 0).then_some(copied.skipped_acls),
             });
             return;
         }
         super::ui::skipped_owners(copied.skipped_owners);
+        ui::skipped_acls(copied.skipped_acls);
         // What was written is the only thing on standard output.
         println!("{saved}\t{bytes}\t{checked}");
         eprintln!("saved    {saved}  ({}, {checked})", ui::bytes(bytes));

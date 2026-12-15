@@ -9,6 +9,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod acl;
 mod attrs;
 mod error;
 mod folder;
@@ -19,6 +20,7 @@ pub mod mount;
 mod owner;
 mod trash;
 
+pub use acl::native_acl;
 pub use error::{Error, Result};
 pub use folder::Folder;
 /// Resolve a sender's account names to IDs on this machine for comparison.

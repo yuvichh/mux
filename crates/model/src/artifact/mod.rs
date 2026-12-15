@@ -3,6 +3,8 @@
 //! Nothing in this module touches the disk or the network.
 
 mod account;
+mod acl_limit;
+mod acls;
 mod attr_limit;
 mod attrs;
 mod bitfield;
@@ -15,6 +17,7 @@ mod owners;
 pub mod path;
 mod wire;
 
+pub use acls::{Acl, AclKind, Acls};
 pub use attrs::{Attribute, Attributes, MAX_ATTRIBUTES};
 pub use bitfield::Bitfield;
 pub use digest::FileDigest;

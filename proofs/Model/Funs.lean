@@ -43,6 +43,44 @@ def artifact.account.resolve
   | none => ok recorded
   | some id => ok id
 
+/-- [model::artifact::acl_limit::accepts]:
+    Source: 'crates/model/src/artifact/acl_limit.rs', lines 5:0-19:1 -/
+def artifact.acl_limit.accepts
+  (index : Std.Usize) (count : Std.Usize) (eligible : Bool)
+  (defaults_allowed : Bool) (access : Std.Usize) (defaults : Std.Usize) :
+  Result Bool
+  := do
+  if index < count
+  then
+    if eligible
+    then
+      if access <= 65536#usize
+      then
+        if defaults <= 65536#usize
+        then
+          if access > 0#usize
+          then if defaults = 0#usize
+               then ok true
+               else ok defaults_allowed
+          else
+            if defaults > 0#usize
+            then if defaults = 0#usize
+                 then ok true
+                 else ok defaults_allowed
+            else ok false
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- [model::artifact::acl_limit::apply]:
+    Source: 'crates/model/src/artifact/acl_limit.rs', lines 22:0-24:1 -/
+def artifact.acl_limit.apply
+  (requested : Bool) (same_kind : Bool) : Result Bool := do
+  if requested
+  then ok same_kind
+  else ok false
+
 /-- [model::artifact::attr_limit::accepts]:
     Source: 'crates/model/src/artifact/attr_limit.rs', lines 6:0-14:1 -/
 def artifact.attr_limit.accepts
@@ -148,7 +186,7 @@ def artifact.bitfield.Bitfield.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [model::artifact::to_usize]:
-    Source: 'crates/model/src/artifact/mod.rs', lines 36:0-38:1
+    Source: 'crates/model/src/artifact/mod.rs', lines 39:0-41:1
     Visibility: public -/
 def artifact.to_usize (n : Std.U64) : Result Std.Usize := do
   let r ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from n

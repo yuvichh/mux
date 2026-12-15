@@ -78,6 +78,7 @@ encode_unicode: x86_64-pc-windows-msvc
 enum-assoc
 equivalent
 errno: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
+exacl: x86_64-apple-darwin, aarch64-apple-darwin
 fastrand
 fixedbitset
 foldhash

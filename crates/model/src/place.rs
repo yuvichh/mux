@@ -121,6 +121,11 @@ impl Description {
 
 /// A place data can be read from.
 pub trait Source: fmt::Debug + Send + Sync {
+    /// Native ACLs for the selected entries.
+    fn acls(&self) -> Option<&crate::artifact::Acls> {
+        None
+    }
+
     /// Ownership of regular files and directories, if selected.
     fn owners(&self) -> Option<&crate::artifact::Owners> {
         None
@@ -254,6 +259,11 @@ pub struct Existing {
 /// allowed to wait, and never stops one halfway: a file it has counted as
 /// whole is always committed.
 pub trait Sink: fmt::Debug + Send + Sync {
+    /// Paths whose access control lists could not be applied.
+    fn skipped_acls(&self) -> usize {
+        0
+    }
+
     /// Entries whose requested ownership could not be restored.
     fn skipped_owners(&self) -> usize {
         0

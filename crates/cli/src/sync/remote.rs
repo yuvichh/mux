@@ -386,6 +386,12 @@ impl Input<'_> {
             SourceOfSync::Ticket { found, .. } => (found.artifact.tree().as_ref().clone(), None),
         };
         check_source(to, &wanted)?;
+        if let Some(acls) = wanted.acls() {
+            return Err(Error::Stopped(format!(
+                "This source records {} ACLs. Choose a local Linux or macOS destination.",
+                acls.count()
+            )));
+        }
         if let Some(owners) = wanted.owners() {
             return Err(Error::Stopped(format!(
                 "This source records ownership for {} entries. Choose a local Linux or macOS destination.",
@@ -420,6 +426,7 @@ impl Input<'_> {
         self.select(&mut plan, &wanted, was.as_ref(), &to.excluded)
             .await?;
         let looked = Looked {
+            skipped_acls: 0,
             plan,
             wanted,
             was,

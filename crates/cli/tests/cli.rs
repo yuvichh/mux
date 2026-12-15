@@ -320,6 +320,216 @@ fn get(key: &Path, ticket: &str, out: &Path) -> Command {
     command
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod native_acl {
+    use std::path::Path;
+    #[cfg(target_os = "macos")]
+    pub(super) fn set(path: &Path, id: u32) {
+        let entries = id
+            .checked_sub(1)
+            .map(|_| {
+                exacl::AclEntry::allow_group(
+                    if id == 1 { "staff" } else { "everyone" },
+                    exacl::Perm::READ,
+                    None,
+                )
+            })
+            .into_iter()
+            .collect::<Vec<_>>();
+        exacl::setfacl(&[path], &entries, None).unwrap();
+    }
+    #[cfg(target_os = "macos")]
+    pub(super) fn read(path: &Path) -> Vec<exacl::AclEntry> {
+        exacl::getfacl(path, None).unwrap()
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn set(path: &Path, id: u32) {
+        let mut data = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, who) in [
+            (1u16, 7u16, u32::MAX),
+            (2, 4, 1000 + id),
+            (4, 5, u32::MAX),
+            (16, 5, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            data.extend(tag.to_le_bytes());
+            data.extend(perm.to_le_bytes());
+            data.extend(who.to_le_bytes());
+        }
+        let name = if path.is_dir() {
+            "system.posix_acl_default"
+        } else {
+            "system.posix_acl_access"
+        };
+        if id == 0 {
+            xattr::remove(path, name).unwrap();
+        } else {
+            xattr::set(path, name, &data).unwrap();
+        }
+    }
+    #[cfg(target_os = "linux")]
+    pub(super) fn read(path: &Path) -> Option<Vec<u8>> {
+        xattr::get(
+            path,
+            if path.is_dir() {
+                "system.posix_acl_default"
+            } else {
+                "system.posix_acl_access"
+            },
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn acls_skipped_without_receiver_opt_in_are_counted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("data"), b"hello").unwrap();
+    native_acl::set(&root.join("data"), 1);
+    let (sender, ticket) = ticket_from(mux(&root.join("sender")).current_dir(root).args([
+        "seed",
+        "data",
+        "--preserve",
+        "acls",
+        "--once",
+    ]));
+    let out = get(&root.join("reader"), &ticket, &root.join("out"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(ended(sender).success());
+    let summary: serde_json::Value = serde_json::from_str(
+        std::str::from_utf8(&out.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(summary["skipped_acls"], 1);
+    assert_ne!(
+        native_acl::read(&root.join("data")),
+        native_acl::read(&root.join("out/data"))
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn acls_on_a_filesystem_without_acl_support_are_counted() {
+    let Some(other) = std::env::var_os("MUX_TEST_NO_ACL_TMP") else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let out = tempfile::tempdir_in(other).unwrap();
+    std::fs::write(root.join("data"), b"hello").unwrap();
+    native_acl::set(&root.join("data"), 1);
+    let copy = mux(&root.join("key"))
+        .current_dir(root)
+        .args(["cp", "--preserve", "acls", "--json", "data"])
+        .arg(out.path())
+        .output()
+        .unwrap();
+    assert!(copy.status.success(), "{copy:?}");
+    let summary: serde_json::Value = serde_json::from_str(
+        std::str::from_utf8(&copy.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(summary["skipped_acls"], 1);
+    let probe = mux(&root.join("key"))
+        .arg("probe")
+        .arg(out.path())
+        .output()
+        .unwrap();
+    assert!(probe.status.success(), "{probe:?}");
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn acls_survive_copies_peer_transfers_and_metadata_only_sync() {
+    use native_acl::{read, set};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let run = |args: &[&str]| {
+        mux(&root.join("key"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    std::fs::create_dir_all(root.join("src/sub")).unwrap();
+    std::fs::write(root.join("src/sub/file"), b"same").unwrap();
+    std::fs::write(root.join("src/empty"), []).unwrap();
+    for name in ["src/sub/file", "src/sub"] {
+        set(&root.join(name), 1);
+    }
+    let old = read(&root.join("src/sub/file"));
+    let copy = run(&["cp", "src", "dst", "--preserve", "all"]);
+    assert!(copy.status.success(), "{copy:?}");
+    let verify = |dir: &str| {
+        for path in ["sub", "sub/file"] {
+            assert_eq!(
+                read(&root.join("src").join(path)),
+                read(&root.join(dir).join(path)),
+                "{dir}/{path}"
+            );
+        }
+    };
+    verify("dst");
+    let probe = run(&["probe", "dst", "--json"]);
+    let info: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(info["acls"], 2);
+    let (sender, ticket) = ticket_from(mux(&root.join("sender")).current_dir(root).args([
+        "seed",
+        "src",
+        "--preserve",
+        "acls",
+        "--once",
+    ]));
+    let out = get(&root.join("reader"), &ticket, &root.join("out"))
+        .args(["--preserve", "acls", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(ended(sender).success());
+    verify("out/src");
+    let sync = || {
+        run(&[
+            "sync",
+            "src",
+            "dst",
+            "--preserve",
+            "acls",
+            "--backup-dir",
+            "saved",
+            "--checksum",
+        ])
+    };
+    set(&root.join("src/sub/file"), 2);
+    let changed = sync();
+    assert!(changed.status.success(), "{changed:?}");
+    verify("dst");
+    assert_eq!(read(&root.join("saved/sub/file")), old);
+    for name in ["src/sub/file", "src/sub"] {
+        set(&root.join(name), 0);
+    }
+    let removed = sync();
+    assert!(removed.status.success(), "{removed:?}");
+    verify("dst");
+    let again = sync();
+    assert!(
+        again.status.success() && again.stdout.is_empty(),
+        "{again:?}"
+    );
+}
+
 #[test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn owner_copy_sync_and_ticket_keep_file_and_directory_groups() {

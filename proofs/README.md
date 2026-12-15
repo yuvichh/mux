@@ -44,6 +44,12 @@ on its characters. It also proves that a local name lookup takes priority
 over the recorded number and that a missing lookup uses that number.
 The lookup itself and the operating system's permission checks are tested.
 
+`Model/AclLimit.lean` proves the bounds on ACL rows and entry references,
+that the two fields cannot both be empty, and that defaults require an
+eligible directory. It also proves that applying a list requires both a
+receiver request and a matching ACL kind. The caller supplies eligibility
+and kind equality. Native ACL parsing and filesystem operations are tested.
+
 `Model/Types.lean` and `Model/Funs.lean` are generated from the Rust, by
 [Charon](https://github.com/AeneasVerif/charon) and
 [Aeneas](https://github.com/AeneasVerif/aeneas). Do not edit them by hand.

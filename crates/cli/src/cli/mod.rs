@@ -60,6 +60,8 @@ enum Preserve {
     Xattrs,
     /// Restore the owning user and group by name, falling back to numeric IDs
     Owner,
+    /// Keep access control lists on a compatible filesystem
+    Acls,
     /// Keep all supported metadata
     All,
 }
@@ -80,14 +82,20 @@ impl Links {
         self.preserve.contains(&kind) || self.preserve.contains(&Preserve::All)
     }
 
-    fn selection(&self, rules: &mux::filter::Rules) -> mux::filter::Selection {
+    fn selection(&self, rules: &mux::filter::Rules) -> anyhow::Result<mux::filter::Selection> {
         let mut selection = mux::filter::Selection::with_links(rules, self.copy_links);
         selection.hard_links = self.keeps(Preserve::HardLinks);
         selection.xattrs = self.keeps(Preserve::Xattrs);
+        if self.keeps(Preserve::Acls) {
+            selection.acls = mux::store::native_acl();
+            if selection.acls.is_none() {
+                return exit::misuse("Use Linux or macOS to record ACLs, or omit --preserve acls.");
+            }
+        }
         if self.keeps(Preserve::Owner) {
             selection.owner = mux::filter::Ownership::Record;
         }
-        selection
+        Ok(selection)
     }
 }
 
