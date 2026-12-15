@@ -19,6 +19,10 @@ mod io;
 pub mod mount;
 mod owner;
 mod trash;
+#[cfg(feature = "watch")]
+mod watch;
+#[cfg(feature = "watch")]
+pub use watch::watch;
 
 pub use acl::native_acl;
 pub use error::{Error, Result};

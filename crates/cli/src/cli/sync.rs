@@ -80,6 +80,14 @@ pub(super) struct Args {
     #[command(flatten)]
     pair: PairFlags,
 
+    /// Keep syncing a local source after changes until Ctrl-C
+    #[arg(long, conflicts_with_all = ["two_way", "dry_run"])]
+    watch: bool,
+
+    /// Scan again after this many seconds even without notifications
+    #[arg(long, requires = "watch", value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..))]
+    rescan: u32,
+
     /// Say what would be done, and do none of it
     #[arg(long)]
     dry_run: bool,
@@ -167,6 +175,43 @@ enum Told<'a> {
 }
 
 pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::Result<()> {
+    if !args.watch {
+        return once(args, json, key).await;
+    }
+    let Location::Local(path) = mux::locate(&args.source)? else {
+        return misuse(
+            "--watch needs a local source file or folder. Omit --watch for a remote source.",
+        );
+    };
+    let root = Path::new(&path)
+        .canonicalize()
+        .with_context(|| format!("Cannot watch {path}. Check the source path and permissions."))?;
+    let destination = mux::locate(&args.destination)?;
+    let mut watched = args.clone();
+    // Edits in the same second can have the same length and timestamp.
+    if !watched.compare.size_only {
+        watched.compare.checksum = true;
+    }
+    let pass = async || {
+        if Path::new(&path).canonicalize().ok().as_ref() != Some(&root) {
+            bail!(
+                "Watched source {path} disappeared or changed location. Check it and restart sync."
+            );
+        }
+        if let Location::Local(to) = &destination {
+            let target = mux::store::resolve_local(Path::new(to))?;
+            if root.starts_with(&target) || target.starts_with(&root) {
+                return misuse(
+                    "Choose separate source and destination paths for --watch. Neither may contain the other.",
+                );
+            }
+        }
+        once(&watched, json, key).await
+    };
+    mux::sync::watch(&root, Duration::from_secs(args.rescan.into()), pass).await
+}
+
+async fn once(args: &Args, json: bool, key: Option<&Path>) -> anyhow::Result<()> {
     let rules = args.filters.read()?;
     if let Some(suffix) = args.care.suffix.as_deref()
         && (suffix.is_empty() || !mux::artifact::is_safe_component(&format!("file{suffix}")))

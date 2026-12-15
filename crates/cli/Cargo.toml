@@ -37,7 +37,7 @@ cloud = ["dep:cloud"]
 [dependencies]
 model.workspace = true
 engine.workspace = true
-fs = { workspace = true, features = ["mount"] }
+fs = { workspace = true, features = ["mount", "watch"] }
 peer.workspace = true
 web = { workspace = true, optional = true }
 ssh = { workspace = true, optional = true }
@@ -54,6 +54,9 @@ tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tempfile.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 xattr.workspace = true

@@ -14,6 +14,7 @@ mod remote;
 #[cfg(any(feature = "ssh", feature = "cloud"))]
 pub use remote::Destination;
 mod pair;
+mod watch;
 use crate::store::{self, Folder, Trash};
 use crate::swarm::{self, Found, Node, Ticket};
 use crate::{engine, engine::Copied};
@@ -21,6 +22,7 @@ pub use pair::{ConflictBatch, Pair, PairState};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+pub use watch::watch;
 
 /// How a sync is to be carried out.
 #[derive(Debug, Clone)]

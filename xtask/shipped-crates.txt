@@ -124,6 +124,8 @@ idna
 idna_adapter
 indexmap
 indicatif
+inotify: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
+inotify-sys: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 inout
 ipconfig: x86_64-pc-windows-msvc
 ipnet
@@ -168,6 +170,8 @@ nix: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, a
 noq
 noq-proto
 noq-udp
+notify
+notify-types
 nu-ansi-term
 num-bigint-dig
 num-conv
@@ -178,6 +182,7 @@ num_enum
 num_enum_derive
 objc2: x86_64-apple-darwin, aarch64-apple-darwin
 objc2-core-foundation: x86_64-apple-darwin, aarch64-apple-darwin
+objc2-core-services: x86_64-apple-darwin, aarch64-apple-darwin
 objc2-encode: x86_64-apple-darwin, aarch64-apple-darwin
 objc2-security: x86_64-apple-darwin, aarch64-apple-darwin
 objc2-system-configuration: x86_64-apple-darwin, aarch64-apple-darwin
@@ -251,6 +256,7 @@ rustls-webpki
 rustversion
 ryu
 salsa20
+same-file
 scopeguard: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 scrypt
 security-framework: x86_64-apple-darwin, aarch64-apple-darwin
@@ -329,9 +335,11 @@ utf8_iter
 utf8parse
 utf_types
 uuid
+walkdir
 want
 webpki-roots
 widestring: x86_64-pc-windows-msvc
+winapi-util: x86_64-pc-windows-msvc
 windows: x86_64-pc-windows-msvc
 windows-collections: x86_64-pc-windows-msvc
 windows-core: x86_64-pc-windows-msvc
@@ -349,6 +357,7 @@ winnow
 wmi: x86_64-pc-windows-msvc
 writeable
 xattr: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
+xxhash-rust
 yoke
 yoke-derive
 zerocopy
