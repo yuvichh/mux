@@ -9,9 +9,11 @@ repository.workspace = true
 
 [features]
 mount = ["dep:fuser"]
+watch = ["dep:notify"]
 
 [dependencies]
 model.workspace = true
+notify = { workspace = true, optional = true }
 rayon.workspace = true
 tokio.workspace = true
 thiserror.workspace = true

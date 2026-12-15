@@ -45,6 +45,9 @@ allow = [
     "Zlib",
     "Unlicense",
 ]
+# notify uses xxhash-rust for its polling backend. The Boost Software
+# License permits redistribution of compiled binaries without a notice.
+exceptions = [{ crate = "xxhash-rust@0.8", allow = ["BSL-1.0"] }]
 
 [bans]
 # Two versions of one crate means two copies of its code in the binary.

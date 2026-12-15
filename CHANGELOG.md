@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Keep a destination up to date with `mux sync --watch` from a local file
+  or folder. Group bursts of edits and rescan periodically to catch missed
+  filesystem notifications.
 - Keep Linux POSIX or macOS extended access control lists with
   `--preserve acls` or `--preserve all` on local copies, peer transfers
   and one-way sync. Report paths whose ACLs were skipped.

@@ -868,6 +868,8 @@ with a tab between the step and the path. `.` is the destination itself.
 | `--update`, `-u` | Skip files where the destination is strictly newer than the source (one-way only). |
 | `--ignore-existing` | Skip files that already exist at the destination (one-way only). |
 | `--two-way` | Merge files in two existing folders. Add `--delete` to propagate removals. |
+| `--watch` | Keep a local file or folder synced to a separate destination until Ctrl-C. One-way only; conflicts with `--dry-run`. |
+| `--rescan <SECONDS>` | With `--watch`, run another full scan after this many seconds without a pass. The default is 60. |
 | `--conflict <POLICY>` | How `--two-way` handles conflicts: `stop`, `newer`, `older`, `larger`, `smaller`, `left`, `right` or `keep-both`. The default is `stop`. |
 | `--delete` | Take away what the destination has and the source has not. With `--two-way`, remove an unchanged copy whose counterpart was deleted since the last sync. Without it nothing is ever removed. |
 | `--include`, `--exclude`, `--include-from`, `--exclude-from`, `--files-from`, `--min-size`, `--max-size`, `--min-age`, `--max-age` | [Filter both listings](#filter-a-folder) before comparing them. |
@@ -884,6 +886,31 @@ with a tab between the step and the path. `.` is the destination itself.
 | `--streams`, `--stall-timeout`, `--bwlimit` | As for `cp`. |
 | `--listen`, `--relay`, `--no-relay`, `--congestion` | How to reach the peers of a ticket, as for `cp`. |
 | `--json` | Write for a program: a `step` line for each step, the lines of the copy, and a `synced` line at the end, or `sync_plan` with `--dry-run`. |
+
+### Keep a destination in sync
+
+```sh
+mux sync ./photos ./backup/photos --watch
+mux sync ./site server:/srv/site --watch --rescan 300 --exclude '*.tmp'
+```
+
+Mux starts listening for filesystem changes before the first sync. It
+waits for 250 ms of quiet after an edit, or at most two seconds during a
+continuous burst. Only one sync runs at a time. Edits during a pass
+queue another pass. A periodic scan catches missed notifications and
+changes outside the watched tree, including targets of `--copy-links`.
+
+The source must be local. The destination can be local, SSH or cloud
+storage. Neither local path may contain the other. Watch mode compares
+matching-size files by checksum so a quick edit in the same second is
+detected. This can read remote file contents on every pass. Explicit
+`--size-only`, `--update` and `--ignore-existing` rules still apply.
+
+Add `--delete` to propagate removals. Each pass checks the usual deletion
+limits and backup rules. A failed sync or a missing source stops the watch;
+correct the problem and rerun the command. Ctrl-C finishes the current
+pass before exiting. With `--json`, each successful pass ends in a `synced`
+line, including scans that found nothing to change.
 
 ### Sync to cloud storage
 
