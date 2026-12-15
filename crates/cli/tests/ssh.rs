@@ -221,23 +221,8 @@ fn what_cannot_be_copied_from_another_machine_says_why() {
     assert_eq!(absent.status.code(), Some(3), "{}", text(&absent.stderr));
     assert!(text(&absent.stderr).contains("nothing is at server:/no/such/place"));
 
-    // What a ticket names is not copied on to another machine yet, and
-    // nothing that goes to another machine can be offered from this one:
-    // both are refused as they are typed, before anything is reached.
+    // Only a copy held on this machine can be offered here.
     let reached = trial.ran_as().len();
-    let ticket = format!(
-        "mux://{}?secret={}&peer={}",
-        "ab".repeat(32),
-        "cd".repeat(16),
-        "ef".repeat(32)
-    );
-    let on = trial.mux(&["cp", &ticket, "server:/tmp/"]);
-    assert_eq!(on.status.code(), Some(2), "{}", text(&on.stderr));
-    assert!(
-        text(&on.stderr).contains("not there yet"),
-        "{}",
-        text(&on.stderr)
-    );
     let offered = trial.mux(&["cp", "ssh", "server:/tmp/", "--seed"]);
     assert_eq!(offered.status.code(), Some(2), "{}", text(&offered.stderr));
     assert_eq!(trial.ran_as().len(), reached, "{:?}", trial.ran_as());
@@ -413,6 +398,70 @@ fn a_copy_to_another_machine_killed_at_any_moment_leaves_whole_files_and_can_be_
         );
         assert_same_tree(&tree, &there);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ticket_to_ssh_verifies_what_the_peer_offers() {
+    let Some(trial) = Trial::new() else {
+        return;
+    };
+    let node = common::node().await;
+    std::fs::write(trial.path("file"), b"ticket").unwrap();
+    let (artifact, ticket) = common::seed(&node, &trial.path("file"));
+    let share = node.share(artifact.content_id()).unwrap();
+    let ticket = ticket.to_string();
+    let to = format!("server:{}/", trial.path("out").display());
+    let run = |path: &str, options: &[&str]| {
+        trial.mux(
+            &[
+                &[
+                    "cp",
+                    &ticket,
+                    path,
+                    "--no-relay",
+                    "--listen",
+                    "127.0.0.1:0",
+                    "--key",
+                    "reader.key",
+                ][..],
+                options,
+            ]
+            .concat(),
+        )
+    };
+    let renamed = run(to.trim_end_matches('/'), &[]);
+    assert_eq!(renamed.status.code(), Some(2), "{}", text(&renamed.stderr));
+    assert!(!trial.path("reader.key").exists());
+    assert!(!trial.path("out").exists());
+    let dry = run(&to, &["--dry-run"]);
+    assert!(dry.status.success(), "{}", text(&dry.stderr));
+    assert!(text(&dry.stdout).starts_with(&format!("{to}file\t")));
+    assert!(!trial.path("out").exists());
+    assert_eq!(share.uploaded_bytes(), 0);
+    let copied = run(&to, &[]);
+    assert!(copied.status.success(), "{}", text(&copied.stderr));
+    assert_eq!(text(&copied.stdout), format!("{to}file\t6\tverified\n"));
+    assert_eq!(std::fs::read(trial.path("out/file")).unwrap(), b"ticket");
+    let sent = share.uploaded_bytes();
+    let again = run(to.trim_end_matches('/'), &["--json"]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    let output = text(&again.stdout);
+    let done: serde_json::Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+    assert_eq!(done["event"], "done");
+    assert_eq!(done["path"], format!("{to}file"));
+    assert_eq!(done["kept"], 6);
+    assert_eq!(done["fetched"], 0);
+    assert_eq!(share.uploaded_bytes(), sent);
+    std::fs::write(trial.path("out/file"), b"broken").unwrap();
+    let fixed = run(&to, &[]);
+    assert!(fixed.status.success(), "{}", text(&fixed.stderr));
+    assert_eq!(std::fs::read(trial.path("out/file")).unwrap(), b"ticket");
+    let home = run("ssh://server:2222", &["--dry-run"]);
+    assert!(home.status.success(), "{}", text(&home.stderr));
+    assert_eq!(
+        text(&home.stdout),
+        "ssh://server:2222/~/file\t6\tverified\n"
+    );
 }
 
 #[test]

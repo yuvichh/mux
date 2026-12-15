@@ -7,6 +7,7 @@ first. Each line names the pull request that made the change.
 
 - Upload binary files and folders to Google Drive with `mux cp`. Rerun
   interrupted uploads to resume. Mux checks Drive's SHA-256 on completion.
+- Copy a peer ticket directly to a cloud folder or an SSH server.
 - Sync to SSH, S3, Google Cloud Storage, Azure Blob Storage and Drive. Preview
   additions, replacements and optional deletions with `--dry-run`.
 - Merge two existing local, SSH or cloud folders using `mux sync --two-way`.

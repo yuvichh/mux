@@ -132,6 +132,14 @@ On each receiver, replace `TICKET` with the ticket you received. This creates
 mux get 'TICKET' ./downloads/
 ```
 
+In builds after 0.5.0, you can send the same download to a remote folder.
+Mux checks each chunk against the ticket. Cloud uploads use local staging.
+
+```sh
+mux cp 'TICKET' gdrive://Incoming/
+mux cp 'TICKET' server:/srv/incoming/
+```
+
 ## Sync an existing folder
 
 Use `sync` to update the exact directory you name. Preview the changes first.

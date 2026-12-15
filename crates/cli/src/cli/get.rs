@@ -69,8 +69,14 @@ fn code(text: &str) -> Option<Code> {
 /// as it is.
 fn as_a_folder(path: &Path) -> String {
     let mut written = path.display().to_string();
-    if !written.ends_with(['/', MAIN_SEPARATOR]) {
-        written.push(MAIN_SEPARATOR);
+    let separator = match mux::locate(&written) {
+        // A trailing slash on a bare host would change home to root.
+        Ok(Location::Remote(remote)) if remote.path.is_empty() => return written,
+        Ok(Location::Remote(_) | Location::Cloud(_)) => '/',
+        _ => MAIN_SEPARATOR,
+    };
+    if !written.ends_with(['/', separator]) {
+        written.push(separator);
     }
     written
 }
@@ -129,6 +135,24 @@ mod tests {
         // Typed as a folder already: nothing is added.
         assert_eq!(as_a_folder(Path::new("out/")), "out/");
         assert_eq!(as_a_folder(Path::new(&ends("out"))), ends("out"));
+    }
+
+    #[cfg(feature = "ssh")]
+    #[test]
+    fn a_remote_home_folder_is_never_changed_to_the_root() {
+        for home in ["server:", "ssh://server:2222", "sftp://server:2222/~/"] {
+            assert_eq!(as_a_folder(Path::new(home)), home);
+        }
+        assert_eq!(as_a_folder(Path::new("server:out")), "server:out/");
+    }
+
+    #[cfg(feature = "cloud")]
+    #[test]
+    fn cloud_folders_always_use_forward_slashes() {
+        assert_eq!(
+            as_a_folder(Path::new("gdrive://Incoming")),
+            "gdrive://Incoming/"
+        );
     }
 
     #[test]

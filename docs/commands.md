@@ -51,7 +51,8 @@ fetches them into the current folder. Both commands end by themselves:
 
 `mux get <WHAT> [FOLDER]` fetches anything that can be fetched: four words,
 a ticket, a web address, or `host:path` on a machine reached by SSH. The
-folder is the current one unless another is named.
+folder defaults to the current directory. In builds after 0.5.0, a ticket
+or four words can also be fetched into an SSH or cloud folder.
 
 ```console
 $ mux get https://example.org/big.iso
@@ -189,8 +190,8 @@ a copy into a folder. Nothing is installed there either.
   has. It is made if it is not there. `server:/srv/www`, with no slash at
   its end, is that folder if it is one, and otherwise the name the copy is
   given. `server:` is the home folder.
-- The source is anything `cp` reads but a ticket: a folder, a file, a web
-  address, a place on another machine.
+- The source may be a folder, a file, a web address, another machine,
+  a cloud path or a ticket. A ticket keeps its original name.
 - Each file is written under a name ending `.mux-part` beside its place,
   and gets its name in one step when every byte of it is there. So a copy
   that is cut off, or a machine that is switched off in the middle, leaves
@@ -279,8 +280,8 @@ s3://my-bucket/models/weights	31440012	consistent
 ```
 
 A destination written with `s3://`, `gs://` or `az://` is a bucket. The
-source is anything `cp` copies from but a ticket: a folder, a web address, a
-machine reached by SSH, or another bucket. The keys are read as they are
+source may be a file, a folder, a web address, a machine reached by SSH,
+a cloud path or a ticket. The keys are read as they are
 for [copying from one](#from-a-bucket-or-a-drive), and here they have to
 let this machine write.
 
@@ -352,8 +353,23 @@ $ mux cp 'mux://450b9c6b…6d2bfc54?secret=24591239…55097e5f&peer=35964d95…f
 ./models/weights	420143104	verified
 ```
 
-`mux cp <TICKET> <FOLDER>` fetches what the ticket names, from the machines
-the ticket names.
+`mux cp <TICKET> <FOLDER>` fetches the offered file or folder. In builds
+after 0.5.0 the destination can also be on an SSH server, in a bucket or
+on Drive. The first command previews the SSH copy. If the ticket names
+`photos`, either of the next two copies puts `photos` inside the named folder.
+
+```sh
+mux cp "$TICKET" server:/srv/incoming/ --dry-run
+mux cp "$TICKET" server:/srv/incoming/
+mux cp "$TICKET" gdrive://Incoming/
+```
+
+The receiving machine checks the chunks and writes them over SSH or
+[stages each file for upload](#to-a-bucket). It can read back a remote
+file to check its chunks before reusing it. A preview asks for the
+manifest and may check the destination folder. It transfers no file
+contents. A one-time sender is told the copy is complete only after
+the destination has finished writing.
 
 - Every chunk is compared with the digest the ticket carries, so the copy
   is always `verified`. `--hash` and `--mirror` are not for a ticket.
@@ -365,12 +381,12 @@ the ticket names.
   rolling hashes. The receiver searches that file for missing full chunks,
   including chunks shifted by insertions or deletions. It verifies each
   match against the ticket's manifest and fetches the rest.
-- `--streams` is not used. A machine is asked for as many chunks at once as
-  its connection has room for. `--max-peers <N>` is the most machines to
-  copy from at once, 8 by default.
-- While it copies, this machine serves nothing and is told of to nobody,
-  unless the ticket is a [swarm's](#who-may-fetch).
-- With `--seed` the command does not end when the copy is whole. It goes on
+- Each peer sends as many chunks at once as its connection allows.
+  `--streams` does not limit peer traffic. `--max-peers <N>` limits how
+  many machines to copy from at once, 8 by default.
+- A remote copy never offers the files to peers. A local copy shares
+  chunks while downloading only for a [swarm ticket](#who-may-fetch).
+- `--seed` requires a local destination. After the copy finishes, mux keeps
   offering what it copied to other machines, until it is stopped with
   Ctrl-C. It writes a ticket of its own for it, after the line that says
   what was written. What a swarm's ticket names is offered on under that
@@ -779,7 +795,7 @@ field away or changes what one means.
 | `start` | A copy begins. | `source` and `destination` as they were typed, `bytes` and `files` to copy |
 | `progress` | From time to time, and when all of it is there. | `bytes` at the destination, `of` how many |
 | `file` | A file is whole and has just been given its final name: it can be opened as the line is read. Small files are made to last several at a time, so their lines can come in groups. Each file that is copied gets one line: a file with no bytes as the copy begins. A file that was there already and is kept gets none. | `path` |
-| `done` | A copy is finished. | `path`, `bytes`, `checked`, `fetched`, and `kept` from an earlier copy |
+| `done` | A copy is finished. | `path`, `bytes`, `checked`, `fetched`, `kept` from an earlier copy and, if any, `skipped_links` the destination could not represent |
 | `plan` | In place of all the above, with `--dry-run`. | `source`, `destination`, `path`, `bytes`, `files`, `checked` |
 | `probe` | The answer of `mux probe`. | `place`, `name`, `kind`, `bytes`, `files`, `checked`, `parts`, and `digests`, a list of `path` and `digest`. For a ticket also `swarm`, whether its holders fetch from each other; `holders`, a list of `node` and `bytes`: how much of it that machine has, or `null` if it could not be asked; and `origins`, a list of `address` and `unused`: why a copy would not read from that web address, or `null` if it would |
 | `offer` | A path is offered to other machines: by `send`, by `cp` to `peer:`, by `seed`, or after a copy with `--seed`. | `ticket`, `name`, `bytes`, `files`, and `code`, the four words, if the offer has them |

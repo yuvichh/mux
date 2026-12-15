@@ -41,6 +41,8 @@ pub(super) enum Line<'a> {
         checked: &'a str,
         fetched: u64,
         kept: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skipped_links: Option<usize>,
     },
     /// What a copy would do, from a dry run.
     Plan {
@@ -336,6 +338,15 @@ mod tests {
                 checked: "verified",
                 fetched: 2,
                 kept: 3,
+                skipped_links: None,
+            },
+            Line::Done {
+                path,
+                bytes: 5,
+                checked: "verified",
+                fetched: 2,
+                kept: 3,
+                skipped_links: Some(1),
             },
             Line::Plan {
                 source,
@@ -666,6 +677,7 @@ mod tests {
                     checked: "verified",
                     fetched: 2,
                     kept: 3,
+                    skipped_links: None,
                 },
                 r#"{"v":1,"event":"done","path":"out/a.bin","bytes":5,"checked":"verified","fetched":2,"kept":3}"#,
             ),
