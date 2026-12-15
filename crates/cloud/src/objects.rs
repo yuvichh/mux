@@ -214,7 +214,24 @@ impl Objects {
 
         // An object of exactly this name is what is meant. Only if there is
         // none is the name a folder's, unless it is written as one.
-        let object = if place.folder {
+        let object = if place.scheme == "webdav" {
+            let meta = crate::webdav::stat(&looked.inner.store, &place.path)
+                .await
+                .map_err(Stopped::by)?
+                .ok_or_else(|| {
+                    Stopped::by(Failure::Absent(format!(
+                        "Nothing is at {}. Check the path.",
+                        looked.written
+                    )))
+                })?;
+            if place.folder && meta.is_file() {
+                return Err(Stopped::by(Failure::Fatal(format!(
+                    "{} is a file. Remove the trailing `/`.",
+                    looked.written
+                ))));
+            }
+            meta.is_file().then_some(meta)
+        } else if place.folder {
             None
         } else {
             match looked.inner.store.stat(&place.path).await {
@@ -434,6 +451,24 @@ impl Looked {
     async fn below(&mut self, place: &Cloud, selection: &mut Selection) -> Result<(), Stopped> {
         let path = &place.path;
         let prefix = crate::prefix(path);
+        let listed = if place.scheme == "webdav" {
+            crate::webdav::walk(&self.inner.store, path, selection, false)
+                .await
+                .map_err(Stopped::by)?
+        } else {
+            self.list(place, selection).await?
+        };
+        self.describe(listed, &prefix, selection);
+        Ok(())
+    }
+
+    async fn list(
+        &self,
+        place: &Cloud,
+        selection: &mut Selection,
+    ) -> Result<Vec<opendal::Entry>, Stopped> {
+        let path = &place.path;
+        let prefix = crate::prefix(path);
         // Buckets return all keys in a flat listing. On Drive a recursive
         // listing would open every folder before we could test its name.
         let walk = place.scheme == "gdrive" && !selection.rules.is_empty();
@@ -465,11 +500,15 @@ impl Looked {
             return Err(Stopped::by(nothing));
         }
 
+        Ok(listed)
+    }
+
+    fn describe(&mut self, listed: Vec<opendal::Entry>, prefix: &str, selection: &mut Selection) {
         let mut objects = Vec::with_capacity(listed.len());
         let mut found = Vec::with_capacity(listed.len());
         for entry in listed {
             let (key, said) = entry.into_parts();
-            let Some(below) = key.strip_prefix(&prefix) else {
+            let Some(below) = key.strip_prefix(prefix) else {
                 continue;
             };
             if selection.skip_key(below.trim_end_matches('/'), said.is_dir()) {
@@ -505,7 +544,6 @@ impl Looked {
             self.inner.found.push(object);
         }
         self.inner.described.entries = made.entries;
-        Ok(())
     }
 
     fn stopped(&self, error: &opendal::Error) -> Stopped {
@@ -525,7 +563,11 @@ impl Inner {
 
     /// How the object at `key` is written.
     fn named(&self, key: &str) -> String {
-        format!("{}/{key}", self.before)
+        if self.before.ends_with('/') {
+            format!("{}{key}", self.before)
+        } else {
+            crate::join(&self.before, key)
+        }
     }
 }
 
@@ -613,7 +655,9 @@ impl Source for Objects {
             // bytes of two versions would be put together.
             let mut asking = inner.store.reader_with(&found.key);
             match &found.etag {
-                Some(etag) if inner.conditional => asking = asking.if_match(etag),
+                Some(etag) if inner.conditional && !etag.starts_with("W/") => {
+                    asking = asking.if_match(etag);
+                }
                 _ => {
                     let now = inner.store.stat(&found.key).await;
                     let now = now.map_err(|e| match e.kind() {

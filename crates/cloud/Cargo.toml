@@ -13,13 +13,15 @@ fs.workspace = true
 web.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
+futures-util.workspace = true
+http.workspace = true
 opendal.workspace = true
 opendal-http-transport-reqwest.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-reqwest = { workspace = true, features = ["form", "json", "query"] }
+reqwest = { workspace = true, features = ["form", "json", "query", "stream"] }
 tokio.workspace = true
 
 [dev-dependencies]

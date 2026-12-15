@@ -31,8 +31,10 @@ clap = { version = "4.5", features = ["derive", "env"] }
 dirs = "6"
 exacl = "0.13"
 futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false }
 fuser = "0.20"
 gungraun = "0.20"
+http = "1"
 httpdate = "1"
 indicatif = "0.18"
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
@@ -47,7 +49,7 @@ proptest = "1.12"
 rayon = "1.10"
 # Storage services, without the HTTP client OpenDAL would make for itself:
 # it is handed the one `web` makes.
-opendal = { version = "0.59", default-features = false, features = ["executors-tokio", "services-s3", "services-gcs", "services-azblob", "services-gdrive"] }
+opendal = { version = "0.59", default-features = false, features = ["executors-tokio", "services-s3", "services-gcs", "services-azblob", "services-gdrive", "services-webdav"] }
 opendal-http-transport-reqwest = { version = "0.59", default-features = false, features = ["rustls-no-provider"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 ring = "0.17"
@@ -94,12 +96,14 @@ must_use_candidate = "allow"
 cast_precision_loss = "allow"
 
 [profile.release]
-lto = "thin"
+# Keep the default binary with WebDAV under 18 MiB (docs/performance.md).
+lto = "fat"
 codegen-units = 1
 strip = true
 
 # The instruction-count benchmarks run under Valgrind, which needs symbols to
 # tell where a benchmark starts and ends.
 [profile.bench]
+lto = "thin"
 debug = true
 strip = false

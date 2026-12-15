@@ -437,7 +437,7 @@ $ mux cp s3://my-bucket/datasets/2026 ./data/
 ./data/2026	12045356	consistent
 ```
 
-A source written with `s3://`, `gs://`, `az://` or `gdrive://` is an object
+A source written with `s3://`, `gs://`, `az://`, `gdrive://` or `webdav://` is an object
 or a folder in cloud storage. **There is no file of settings**: each store
 is told who you are the way its own tool is, so a machine where `aws`,
 `gcloud` or `az` works needs nothing more.
@@ -448,6 +448,7 @@ is told who you are the way its own tool is, so a machine where `aws`,
 | `gs://bucket/path` | Google Cloud Storage | The file `GOOGLE_APPLICATION_CREDENTIALS` names, or what `gcloud auth application-default login` leaves |
 | `az://container/path` | Azure Blob Storage | `AZURE_STORAGE_ACCOUNT`, with `AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`. Or `AZURE_STORAGE_CONNECTION_STRING` alone |
 | `gdrive://path` | Google Drive | `MUX_GDRIVE_ACCESS_TOKEN`. Or `MUX_GDRIVE_REFRESH_TOKEN` with `MUX_GDRIVE_CLIENT_ID` and `MUX_GDRIVE_CLIENT_SECRET` |
+| `webdav://path` | [WebDAV](#webdav) collection at `MUX_WEBDAV_ENDPOINT` | Anonymous, `MUX_WEBDAV_USERNAME` and `MUX_WEBDAV_PASSWORD`, or `MUX_WEBDAV_TOKEN` |
 
 - A bucket that is open to everyone needs no key. On a machine with no key
   in sight a bucket is read as anyone reads it, and only if it refuses is a
@@ -513,6 +514,33 @@ let this machine write.
   when the object was sent.
 - A bucket has no folders, links or permissions. A link is left out, with
   a note that says how many. A folder with nothing in it is not made.
+
+### WebDAV
+
+```sh
+export MUX_WEBDAV_ENDPOINT=https://files.example.org/dav/alice/
+mux ls webdav://
+mux cp ./notes.txt 'webdav://Meeting notes/'
+mux get 'webdav://Meeting notes/notes.txt' -
+mux sync ./photos webdav://Archive/Photos --dry-run
+```
+
+`webdav://` names the collection at the endpoint. Write names literally,
+including spaces and `%`. Set the final HTTP or HTTPS URL directly: mux
+does not follow redirects. Keep credentials out of the URL. For Basic
+authentication set both username and password in the environment; for
+bearer authentication set only the token. Use HTTPS for private shares.
+
+Mux lists one folder at a time with `PROPFIND` and reads files with HTTP
+byte ranges. Each upload streams a complete staged file in one `PUT`.
+Empty directories are kept. The server sets file times, so one-way sync
+**to WebDAV** compares equal-sized files by content by default, even in a
+dry run. This can read files on both sides. `--size-only` skips that read.
+`touch` can create an empty file but cannot retime an existing one.
+
+Backups require server-side `COPY`, and moves use `MOVE`. Both require
+a new destination name. Mux checks a collection is empty before removing
+it and stops if a listing fails or omits the collection itself.
 
 ### To Google Drive
 
@@ -951,13 +979,14 @@ mux sync ./projects gdrive://Projects
 ```
 
 Each invocation updates the exact destination in one direction. Use
-`s3://`, `gs://`, `az://` or `gdrive://` on either side. A trailing slash
+`s3://`, `gs://`, `az://`, `gdrive://` or `webdav://` on either side. A trailing slash
 still names the exact folder. The source and destination must be separate.
 A ticket can supply a cloud sync. A cloud sync stops on links, ambiguous
 destinations and file versus folder conflicts.
 
 Mux compares file sizes and the times saved on upload, to the millisecond
-on Drive and the nanosecond for bucket metadata. Two empty files match.
+on Drive and the nanosecond for bucket metadata. [WebDAV](#webdav) uses
+content instead of upload times. Two empty files match.
 Buckets cannot keep empty directories. By default, the provider must
 allow copying old files into `.mux-trash`. Mux removes destination-only
 files only after the new transfers succeed and only with `--delete`.
@@ -1075,6 +1104,7 @@ s3      yes   yes    an object or a folder in Amazon S3, or in a store that spea
 gs      yes   yes    an object or a folder in Google Cloud Storage
 az      yes   yes    a blob or a folder in Azure Blob Storage
 gdrive  yes   yes    a file or a folder in Google Drive
+webdav  yes   yes    a file or a collection on a WebDAV server
 ```
 
 Every command takes `--json` and `--key`, and these:

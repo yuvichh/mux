@@ -28,6 +28,7 @@ mod reach;
 mod stored;
 #[cfg(test)]
 mod tests;
+mod webdav;
 
 pub use inventory::Inventory;
 pub use objects::{Asked, Objects};
@@ -42,7 +43,7 @@ use model::place::Failure;
 use reach::Signing;
 
 /// The kinds of place this crate provides.
-pub const PROTOCOLS: [Protocol; 4] = [
+pub const PROTOCOLS: [Protocol; 5] = [
     Protocol {
         scheme: "s3",
         reads: true,
@@ -66,6 +67,12 @@ pub const PROTOCOLS: [Protocol; 4] = [
         reads: true,
         writes: true,
         about: "a file or a folder in Google Drive",
+    },
+    Protocol {
+        scheme: "webdav",
+        reads: true,
+        writes: true,
+        about: "a file or a collection on a WebDAV server",
     },
 ];
 

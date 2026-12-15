@@ -109,6 +109,10 @@ impl Store {
             versions: HashMap::new(),
             tree: None,
         };
+        if self.dav.is_some() {
+            inventory.list_dav(name, selection).await?;
+            return Ok(inventory);
+        }
         let mut listed = Vec::new();
         let mut exists = root.is_empty();
         if let Some(drive) = &self.drive {
@@ -192,19 +196,68 @@ impl Store {
             }
         }
         if exists || !listed.is_empty() {
-            let made = listing::folder(&listed);
-            if made.left_out > 0 {
-                return Err(unsafe_listing());
-            }
-            inventory.tree = Some(
-                Tree::new(name, DEFAULT_CHUNK_SIZE, made.entries).map_err(|_| unsafe_listing())?,
-            );
+            inventory.folder(name, &listed)?;
         }
         Ok(inventory)
     }
 }
 
 impl Inventory {
+    fn folder(&mut self, name: &str, listed: &[Listed]) -> Result<(), Failure> {
+        let made = listing::folder(listed);
+        if made.left_out > 0 {
+            return Err(unsafe_listing());
+        }
+        self.tree =
+            Some(Tree::new(name, DEFAULT_CHUNK_SIZE, made.entries).map_err(|_| unsafe_listing())?);
+        Ok(())
+    }
+
+    async fn list_dav(&mut self, name: &str, selection: &mut Selection) -> Result<(), Failure> {
+        let Some(meta) = crate::webdav::stat(&self.store.operator, &self.root).await? else {
+            return Ok(());
+        };
+        if meta.is_file() {
+            return self.single(
+                name,
+                meta.content_length(),
+                meta.last_modified().map(crate::objects::time),
+                Version::bucket(&meta),
+            );
+        }
+        let below = prefix(&self.root);
+        let children =
+            crate::webdav::walk(&self.store.operator, &self.root, selection, true).await?;
+        let mut listed = Vec::with_capacity(children.len());
+        for child in children {
+            let path = child
+                .path()
+                .strip_prefix(&below)
+                .ok_or_else(unsafe_listing)?;
+            let meta = child.metadata();
+            let modified = meta.last_modified().map(crate::objects::time);
+            let size = meta.content_length();
+            if meta.is_file() && selection.skip_file(path, size, modified) {
+                continue;
+            }
+            self.versions
+                .insert(path.trim_end_matches('/').to_owned(), Version::bucket(meta));
+            listed.push(Listed {
+                path: path.to_owned(),
+                size,
+                modified,
+            });
+        }
+        self.folder(name, &listed)
+    }
+
+    fn tag(&self, path: &str) -> Option<&str> {
+        match self.versions.get(path)? {
+            Version::Bucket { tag, .. } => tag.as_deref(),
+            Version::Drive { .. } => None,
+        }
+    }
+
     async fn list_drive(
         &mut self,
         drive: &crate::drive::Drive,
@@ -301,7 +354,7 @@ impl Inventory {
 
     /// Whether the store has real directories.
     pub fn directories(&self) -> bool {
-        self.store.drive.is_some()
+        self.store.drive.is_some() || self.store.dav.is_some()
     }
 
     /// Provider-supplied digest for `path`, if known without downloading bytes
@@ -329,11 +382,13 @@ impl Inventory {
             };
             return drive.read_range(id, offset, len).await;
         }
-        let data = self
-            .store
-            .operator
-            .read_with(&key)
-            .range(offset..end)
+        let mut read = self.store.operator.read_with(&key).range(offset..end);
+        if self.store.dav.is_some()
+            && let Some(tag) = self.tag(path).filter(|tag| !tag.starts_with("W/"))
+        {
+            read = read.if_match(tag);
+        }
+        let data = read
             .await
             .map_err(|e| failure(&e, &self.store.named(&key), "read", self.store.refused))?;
         Ok(data.to_vec())
@@ -363,6 +418,11 @@ impl Inventory {
     /// Stops on a changed file or a failed server-side copy.
     pub async fn backup(&self, path: &str, to: &str) -> Result<(), Failure> {
         let key = self.unchanged(path).await?;
+        if let Some(dav) = &self.store.dav {
+            return dav
+                .transfer(&self.store, "COPY", &key, to, self.tag(path))
+                .await;
+        }
         if let Some(drive) = &self.store.drive {
             let Some(Version::Drive { id, .. }) = self.versions.get(path) else {
                 return Err(unsafe_listing());
@@ -386,6 +446,17 @@ impl Inventory {
     ///
     /// Fails if the file changed or a directory has acquired a child.
     pub async fn remove(&self, path: &str, directory: bool, trash: bool) -> Result<(), Failure> {
+        if let Some(dav) = &self.store.dav {
+            if directory {
+                if !self.versions.contains_key(path) {
+                    return Err(unsafe_listing());
+                }
+                return self.store.rmdir(&join(&self.root, path)).await;
+            }
+            return dav
+                .delete(&self.unchanged(path).await?, self.tag(path))
+                .await;
+        }
         if directory && self.store.drive.is_none() {
             return Ok(());
         }
@@ -429,7 +500,7 @@ impl Inventory {
         if self.root.is_empty() {
             return Ok(());
         }
-        if self.store.drive.is_some() {
+        if self.directories() {
             return self.store.rmdir(&self.root).await;
         }
         let marker = prefix(&self.root);

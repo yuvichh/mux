@@ -29,8 +29,8 @@ web = ["dep:web"]
 # Machines reached by SSH, `host:path`, as places to read from. It runs the
 # system's `ssh`, and adds no dependency.
 ssh = ["dep:ssh"]
-# Stores of objects and cloud drives, `s3://`, `gs://`, `az://` and
-# `gdrive://`, as places to read and write. It brings Apache OpenDAL, which
+# Stores of objects and cloud drives, `s3://`, `gs://`, `az://`,
+# `gdrive://` and `webdav://`, as places to read and write. It brings Apache OpenDAL, which
 # speaks to each of them.
 cloud = ["dep:cloud"]
 

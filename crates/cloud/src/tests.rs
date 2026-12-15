@@ -2,6 +2,7 @@
 //! holds what it is given and nothing else.
 
 mod bucket;
+mod webdav;
 
 use crate::reach::{self, Signing};
 use crate::{Asked, Objects, Store, Stored};

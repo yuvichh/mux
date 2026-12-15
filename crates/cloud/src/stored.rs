@@ -105,7 +105,7 @@ impl Stored {
             there: (0..tree.entries().len())
                 .map(|_| AtomicBool::new(false))
                 .collect(),
-            keeps_times: capability.write_with_user_metadata,
+            keeps_times: store.dav.is_none() && capability.write_with_user_metadata,
             current: OnceLock::new(),
             existing: OnceLock::new(),
             written_validators: Mutex::default(),
@@ -188,10 +188,45 @@ impl Stored {
         format!("{}.{:09}", at.seconds, at.nanos)
     }
 
+    fn upload_body(&self, file: usize, size: u64) -> reqwest::Body {
+        let this = self.clone();
+        reqwest::Body::wrap_stream(futures_util::stream::try_unfold(0, move |offset| {
+            let this = this.clone();
+            async move {
+                if offset == size {
+                    return Ok::<_, std::io::Error>(None);
+                }
+                let len = u32::try_from((size - offset).min(PART as u64)).unwrap_or(u32::MAX);
+                let made = this.0.made.clone();
+                let bytes = tokio::task::spawn_blocking(move || made.read_at(file, offset, len))
+                    .await
+                    .map_err(std::io::Error::other)?
+                    .map_err(std::io::Error::other)?;
+                if bytes.len() != len as usize {
+                    return Err(std::io::ErrorKind::UnexpectedEof.into());
+                }
+                this.0.progress.add(bytes.len());
+                Ok(Some((bytes, offset + u64::from(len))))
+            }
+        }))
+    }
+
     /// Sends the file `file`, which is whole on this machine, to the store.
     /// Nothing is seen of it there until all of it has arrived.
     async fn send(self, file: usize) -> Result<(), Failure> {
         let (key, place, size) = (self.key(file), self.named(file), self.size(file));
+        if let Some(dav) = &self.0.store.dav {
+            let old = crate::webdav::stat(&self.0.store.operator, &key).await?;
+            if old.as_ref().is_some_and(opendal::Metadata::is_dir) {
+                return Err(Failure::Fatal(format!(
+                    "{place} is a folder. Choose a file path."
+                )));
+            }
+            dav.put(&key, size, self.upload_body(file, size), old.as_ref())
+                .await?;
+            self.set_there(file);
+            return Ok(());
+        }
         let recorded = self.0.tree.metadata(file).and_then(|kept| kept.modified);
         if let Some(drive) = &self.0.store.drive {
             drive
@@ -350,6 +385,15 @@ impl Stored {
     async fn look_existing(self) -> Result<Vec<Option<Existing>>, Failure> {
         let tree = &self.0.tree;
         let mut found = vec![None; tree.entries().len()];
+        if self.0.store.dav.is_some() {
+            for (file, entry) in tree.entries().iter().enumerate() {
+                if entry.is_file() {
+                    crate::webdav::check_path(&self.key(file))?;
+                    found[file] = self.clone().inspect_existing(file).await?;
+                }
+            }
+            return Ok(found);
+        }
         if let Some(drive) = &self.0.store.drive {
             for (file, entry) in tree
                 .entries()
@@ -441,7 +485,11 @@ impl Stored {
                     size: meta.content_length(),
                     modified,
                     digest: None,
-                    precision: Precision::Nanoseconds,
+                    precision: if self.0.store.dav.is_some() {
+                        Precision::Seconds
+                    } else {
+                        Precision::Nanoseconds
+                    },
                 }))
             }
             Ok(_) => Ok(None),
@@ -540,14 +588,22 @@ impl Sink for Stored {
         expected: &Expected<'_>,
         examined: &(dyn Fn(u64) + Sync),
     ) -> Result<Begun, Failure> {
-        if self.0.store.drive.is_some() {
+        if self.0.store.drive.is_some() || self.0.store.dav.is_some() {
             let this = self.clone();
             self.wait(async move {
-                if let Some(drive) = &this.0.store.drive {
-                    for (index, entry) in this.0.tree.entries().iter().enumerate() {
-                        if entry.kind == EntryKind::Directory {
-                            drive.directory(&this.key(index), true).await?;
-                        }
+                let store = &this.0.store;
+                if store.dav.is_some() {
+                    for (index, _) in this.0.tree.entries().iter().enumerate() {
+                        crate::webdav::check_path(&this.key(index))?;
+                    }
+                    if this.0.tree.is_file() {
+                        crate::webdav::parent(store, &this.0.root).await?;
+                    }
+                }
+                for (index, entry) in this.0.tree.entries().iter().enumerate() {
+                    let key = this.key(index);
+                    if entry.kind == EntryKind::Directory && !key.is_empty() {
+                        store.mkdir(&key).await?;
                     }
                 }
                 Ok(())

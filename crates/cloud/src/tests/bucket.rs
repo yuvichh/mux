@@ -464,7 +464,7 @@ fn taken(
 }
 
 /// Reads a request as far as the empty line that ends its headers.
-async fn read_head(stream: &mut TcpStream) -> Option<String> {
+pub(super) async fn read_head(stream: &mut TcpStream) -> Option<String> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
@@ -478,7 +478,7 @@ async fn read_head(stream: &mut TcpStream) -> Option<String> {
 
 /// A part of an address with what was written as `%` and two digits put
 /// back.
-fn decoded(text: &str) -> String {
+pub(super) fn decoded(text: &str) -> String {
     let mut bytes = Vec::with_capacity(text.len());
     let mut rest = text.as_bytes();
     while let [first, after @ ..] = rest {

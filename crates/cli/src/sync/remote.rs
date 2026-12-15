@@ -128,6 +128,14 @@ impl Destination {
         })
     }
 
+    fn comparison(&self, compare: Compare) -> Compare {
+        #[cfg(feature = "cloud")]
+        if matches!(&self.backend, Backend::Cloud { place, .. } if place.scheme == "webdav") {
+            return compare.without_preserved_times();
+        }
+        compare
+    }
+
     fn plan(
         &self,
         source: &Tree,
@@ -325,7 +333,7 @@ impl Input<'_> {
                 .any(|p| matches!(p.step, Step::Add | Step::Replace))
         {
             let limits = options.limits.clone();
-            let force_replace = options.compare.method == Match::Checksum;
+            let force_replace = to.comparison(options.compare).method == Match::Checksum;
             synced.copied = Some(match &to.backend {
                 #[cfg(feature = "cloud")]
                 Backend::Cloud { store, staging, .. } => {
@@ -410,9 +418,9 @@ impl Input<'_> {
                 wanted.hard_links().len()
             )));
         }
-        let (was, mut plan, implicit_directories) =
-            to.plan(&wanted, options.remove, options.compare);
-        if options.compare.method == Match::Checksum
+        let compare = to.comparison(options.compare);
+        let (was, mut plan, implicit_directories) = to.plan(&wanted, options.remove, compare);
+        if compare.method == Match::Checksum
             && let Some(was_tree) = was.as_ref()
         {
             let candidates = plan.checksum_candidates(&wanted, Some(was_tree));
