@@ -323,6 +323,8 @@ pub struct Selection {
     pub follow_links: bool,
     /// Record hard links among the selected regular files.
     pub hard_links: bool,
+    /// Record portable user extended attributes.
+    pub xattrs: bool,
 }
 
 impl Selection {
@@ -352,6 +354,7 @@ impl Selection {
             excluded: BTreeSet::new(),
             follow_links,
             hard_links: false,
+            xattrs: false,
         }
     }
 

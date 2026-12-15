@@ -185,8 +185,12 @@ impl Selection {
         let manifest = Manifest::new(name, original.chunk_size(), selected, hashes);
         let links = HardLink::selected(original.hard_links(), entries);
         let artifact = Arc::new(
-            Artifact::with_hard_links(manifest, links)
-                .map_err(|e| Failure::Fatal(e.to_string()))?,
+            Artifact::with_metadata(
+                manifest,
+                links,
+                original.attributes().map(|attrs| attrs.selected(entries)),
+            )
+            .map_err(|e| Failure::Fatal(e.to_string()))?,
         );
         // Whole files in manifest order: if no chunks were skipped, even a
         // renamed snapshot can use the original suppliers and hints directly.

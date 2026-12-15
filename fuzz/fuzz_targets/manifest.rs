@@ -42,6 +42,30 @@ fn check_extension(data: &[u8]) {
     });
     let mut frame = BASE.encoded().to_vec();
     let offset = 9 + u64::from_le_bytes(frame[1..9].try_into().unwrap()) as usize;
+    // Exercise both metadata extensions with valid base content. Version 3
+    // starts with a zero-length hard-link table before the mutated rows.
+    if let Some((&3, table)) = data.split_first() {
+        frame[0] = 3;
+        frame.push(0);
+        frame.extend_from_slice(table);
+        let named = [&[3][..], BASE.content_id().as_bytes(), &frame[offset..]].concat();
+        if let Ok(read) = Artifact::decode(Hash::derive("mux 2026 manifest v3", &named), frame) {
+            let attrs = read.attributes().unwrap();
+            let mut count = 0;
+            for i in 0..read.entries().len() {
+                let rows = attrs.at(i);
+                count += rows.len();
+                assert!(rows.windows(2).all(|w| w[0].name < w[1].name));
+                for row in rows {
+                    assert!(row.name.starts_with(b"user.") && !row.name.contains(&0));
+                    assert!((6..=255).contains(&row.name.len()));
+                    assert!(row.value.len() <= 65_536);
+                }
+            }
+            assert_eq!(count, attrs.len());
+        }
+        return;
+    }
     frame[0] = 2;
     frame.extend_from_slice(data);
     let named = [&[2][..], BASE.content_id().as_bytes(), &frame[offset..]].concat();

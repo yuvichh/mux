@@ -396,6 +396,9 @@ impl Folder {
         let written = OpenOptions::new().write(true).open(&part)?;
         // Whatever was noted beside the file is not part of it.
         written.set_len(self.size_of(file)?)?;
+        if let Some(attrs) = self.0.tree.attributes() {
+            crate::attrs::restore(&written, attrs.at(file))?;
+        }
         if let Some(metadata) = self.0.tree.metadata(file) {
             if let Some(time) = metadata.modified.and_then(io::system_time) {
                 written.set_modified(time)?;
@@ -475,6 +478,11 @@ impl Folder {
         else {
             return Ok(false);
         };
+        if let Some(attrs) = self.0.tree.attributes()
+            && !crate::attrs::matches(&found, attrs.at(file))?
+        {
+            return Ok(false);
+        }
         let found = found.metadata()?;
         Ok(found.len() == self.size_of(file)? && io::modified_of(&found) == Some(recorded))
     }
@@ -518,7 +526,12 @@ impl Folder {
                 if described.kind == EntryKind::Directory
                     && let Some(metadata) = self.0.tree.metadata(entry)
                 {
-                    io::restore_directory(&self.final_path(entry), metadata)?;
+                    let path = self.final_path(entry);
+                    if let Some(attrs) = self.0.tree.attributes() {
+                        ensure_directory(&path)?;
+                        crate::attrs::restore(&File::open(&path)?, attrs.at(entry))?;
+                    }
+                    io::restore_directory(&path, metadata)?;
                 }
             }
         }
@@ -674,6 +687,10 @@ impl Folder {
             && existing.is_some()
             && reusable.len() as u64 == chunks.end - chunks.start
             && old_size == size
+            && match (tree.attributes(), &existing) {
+                (Some(attrs), Some(old)) => crate::attrs::matches(old, attrs.at(file))?,
+                _ => true,
+            }
         {
             // A part file beside a whole file is left over from a download
             // of something else.
@@ -849,6 +866,10 @@ fn placed<T>(done: Result<T>) -> Placed<T> {
 }
 
 impl Source for Folder {
+    fn attributes(&self) -> Option<&model::artifact::Attributes> {
+        self.0.tree.attributes()
+    }
+
     fn hard_links(&self) -> &[model::artifact::HardLink] {
         self.0.tree.hard_links()
     }
@@ -1048,6 +1069,15 @@ impl Sink for Folder {
             Err(e) => return Err(Failure::Fatal(e.to_string())),
         };
         if !meta.is_file() {
+            return Ok(None);
+        }
+        // Equal digests cannot make up for different requested attributes.
+        if let Some(attrs) = self.0.tree.attributes()
+            && !placed(crate::attrs::matches(
+                &placed(File::open(&path))?,
+                attrs.at(file),
+            ))?
+        {
             return Ok(None);
         }
         Ok(Some(Existing {

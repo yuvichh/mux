@@ -121,6 +121,11 @@ impl Description {
 
 /// A place data can be read from.
 pub trait Source: fmt::Debug + Send + Sync {
+    /// The selected user attributes, when requested.
+    fn attributes(&self) -> Option<&crate::artifact::Attributes> {
+        None
+    }
+
     /// Regular files that are additional names for earlier entries.
     fn hard_links(&self) -> &[crate::artifact::HardLink] {
         &[]

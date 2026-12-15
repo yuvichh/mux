@@ -75,6 +75,26 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Stage changed file attributes on a fresh inode, since the previous
+    /// one may also be a backup. Directories are updated after their children.
+    pub fn preserve_attributes(&mut self, source: &Tree, destination: &Tree) {
+        let (Some(a), Some(b)) = (source.attributes(), destination.attributes()) else {
+            return;
+        };
+        for step in &mut self.steps {
+            if matches!(step.step, Step::Keep | Step::Touch)
+                && let (Some(i), Some(j)) = (step.source, step.destination)
+                && !a.matches(i, b, j)
+            {
+                step.step = if source.entries()[i].is_file() {
+                    Step::Replace
+                } else {
+                    Step::Touch
+                };
+            }
+        }
+    }
+
     /// Keep a group together in the selected transfer. Matching size and
     /// time alone say nothing about whether the destination names share
     /// an inode. Also split groups whose source names are now independent.

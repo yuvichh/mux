@@ -1,5 +1,5 @@
-use super::Hash;
 use super::layout::{ChunkLocation, Layout};
+use super::{Attributes, Hash};
 use super::{hard_link, path, to_usize};
 use crate::error::{Error, Result};
 use alloc::collections::BTreeSet;
@@ -25,6 +25,7 @@ pub const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 pub const FORMAT_VERSION: u8 = 1;
 /// Manifest format with a nonempty hard-link table appended to the metadata.
 pub const HARD_LINK_VERSION: u8 = 2;
+const XATTR_VERSION: u8 = 3;
 
 /// One additional name for an earlier file. Both indices refer to entries
 /// in this manifest, never paths supplied separately by a peer.
@@ -398,6 +399,7 @@ pub struct Tree {
     entries: Vec<Entry>,
     metadata: Vec<EntryMetadata>,
     hard_links: Vec<HardLink>,
+    attributes: Option<Attributes>,
     layout: Layout,
 }
 
@@ -423,6 +425,7 @@ impl Tree {
             entries,
             metadata,
             hard_links: Vec::new(),
+            attributes: None,
             layout,
         })
     }
@@ -440,7 +443,7 @@ impl Tree {
             .iter()
             .cloned()
             .zip(self.metadata.iter().copied());
-        Artifact::with_hard_links(
+        Artifact::with_metadata(
             Manifest::new(
                 self.name.clone(),
                 self.chunk_size,
@@ -448,6 +451,7 @@ impl Tree {
                 chunks,
             ),
             self.hard_links.clone(),
+            self.attributes.clone(),
         )
     }
 
@@ -464,7 +468,28 @@ impl Tree {
     /// Refuses invalid indices, chains or incompatible metadata.
     pub fn with_hard_links(mut self, links: Vec<HardLink>) -> Result<Self> {
         check_links(&self.entries, &self.metadata, &links, |_, _| true)?;
+        if let Some(attrs) = &self.attributes {
+            attrs.check(&self.entries, &links)?;
+        }
         self.hard_links = links;
+        Ok(self)
+    }
+
+    /// User attributes if requested, including a deliberately empty table.
+    pub fn attributes(&self) -> Option<&Attributes> {
+        self.attributes.as_ref()
+    }
+
+    /// Attach the user attributes of files and directories to this tree.
+    ///
+    /// # Errors
+    ///
+    /// Rejects missing entries, symlinks or inconsistent hard-link groups.
+    pub fn with_attributes(mut self, attrs: Option<Attributes>) -> Result<Self> {
+        if let Some(table) = &attrs {
+            table.check(&self.entries, &self.hard_links)?;
+        }
+        self.attributes = attrs;
         Ok(self)
     }
 
@@ -569,6 +594,7 @@ impl Deref for Artifact {
 // kind or one format can never be taken for another.
 const ID_CONTEXT: &str = "mux 2026 manifest v1";
 const LINK_ID_CONTEXT: &str = "mux 2026 manifest v2";
+const ATTR_ID_CONTEXT: &str = "mux 2026 manifest v3";
 const CONTENT_CONTEXT: &str = "mux 2026 content v1";
 
 /// The bytes of an encoded manifest before the content: the format version,
@@ -592,9 +618,25 @@ impl Artifact {
     /// As for [`Self::new`]. Also rejects unordered or duplicate aliases,
     /// chains, and pairs that do not describe the same regular file.
     pub fn with_hard_links(manifest: Manifest, links: Vec<HardLink>) -> Result<Self> {
+        Self::with_metadata(manifest, links, None)
+    }
+
+    /// Pin user attributes and optional hard links without changing the content ID.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::with_hard_links`], also rejects inconsistent attributes.
+    pub fn with_metadata(
+        manifest: Manifest,
+        links: Vec<HardLink>,
+        attrs: Option<Attributes>,
+    ) -> Result<Self> {
         let layout = manifest.checked_layout()?;
         manifest.check_links(&layout, &links)?;
-        let version = if links.is_empty() {
+        let version = if let Some(table) = &attrs {
+            table.check(&manifest.content.entries, &links)?;
+            XATTR_VERSION
+        } else if links.is_empty() {
             FORMAT_VERSION
         } else {
             HARD_LINK_VERSION
@@ -608,8 +650,11 @@ impl Artifact {
         encoded.extend_from_slice(&content);
         let mut encoded =
             postcard::to_extend(&manifest.metadata, encoded).map_err(cannot_encode)?;
-        if !links.is_empty() {
+        if version != FORMAT_VERSION {
             encoded = postcard::to_extend(&links, encoded).map_err(cannot_encode)?;
+        }
+        if let Some(table) = &attrs {
+            encoded = postcard::to_extend(table, encoded).map_err(cannot_encode)?;
         }
         if encoded.len() > MAX_MANIFEST_BYTES {
             return Err(invalid(
@@ -618,7 +663,7 @@ impl Artifact {
         }
         let (content_id, id) = ids(version, &content, &encoded[HEADER_BYTES + content.len()..]);
         Ok(Self::assembled(
-            id, content_id, manifest, layout, links, encoded,
+            id, content_id, manifest, layout, links, attrs, encoded,
         ))
     }
 
@@ -628,6 +673,7 @@ impl Artifact {
         manifest: Manifest,
         layout: Layout,
         hard_links: Vec<HardLink>,
+        attributes: Option<Attributes>,
         encoded: Vec<u8>,
     ) -> Self {
         let Content {
@@ -648,6 +694,7 @@ impl Artifact {
                 entries,
                 metadata,
                 hard_links,
+                attributes,
                 layout,
             }),
             chunks,
@@ -668,11 +715,11 @@ impl Artifact {
             return Err(invalid("manifest exceeds the size limit"));
         }
         let version = match encoded.first() {
-            Some(&v @ (FORMAT_VERSION | HARD_LINK_VERSION)) => v,
+            Some(&v @ (FORMAT_VERSION | HARD_LINK_VERSION | XATTR_VERSION)) => v,
             Some(&version) => {
                 return Err(invalid(format!(
                     "format version {version} is not supported: this build reads versions \
-                     {FORMAT_VERSION} and {HARD_LINK_VERSION}"
+                     {FORMAT_VERSION} through {XATTR_VERSION}"
                 )));
             }
             None => return Err(invalid("manifest is empty")),
@@ -697,26 +744,33 @@ impl Artifact {
             metadata: base,
         };
         let layout = manifest.checked_layout()?;
-        let links = if version == HARD_LINK_VERSION {
+        let (links, tail) = if version == FORMAT_VERSION {
+            (Vec::new(), extension)
+        } else {
             // A table needs a root and at least one non-alias file. Bound
             // the sequence length before allocating from a peer's count.
             let (count, rest) =
                 postcard::take_from_bytes::<usize>(extension).map_err(cannot_decode)?;
-            if count == 0
+            if (count == 0 && version == HARD_LINK_VERSION)
                 || count > manifest.content.entries.len().saturating_sub(2)
                 || count > rest.len() / 2
             {
                 return Err(invalid("invalid hard-link table length"));
             }
-            let links: Vec<HardLink> =
-                whole(postcard::take_from_bytes(extension).map_err(cannot_decode)?)?;
+            let (links, tail) =
+                postcard::take_from_bytes::<Vec<HardLink>>(extension).map_err(cannot_decode)?;
             manifest.check_links(&layout, &links)?;
-            links
+            (links, tail)
+        };
+        let attrs = if version == XATTR_VERSION {
+            let table = Attributes::decode(tail)?;
+            table.check(&manifest.content.entries, &links)?;
+            Some(table)
         } else {
-            whole((Vec::new(), extension))?
+            whole((None, tail))?
         };
         Ok(Self::assembled(
-            id, content_id, manifest, layout, links, encoded,
+            id, content_id, manifest, layout, links, attrs, encoded,
         ))
     }
 
@@ -770,10 +824,10 @@ fn ids(version: u8, content: &[u8], metadata: &[u8]) -> (Hash, Hash) {
     named.push(version);
     named.extend_from_slice(content_id.as_bytes());
     named.extend_from_slice(metadata);
-    let domain = if version == HARD_LINK_VERSION {
-        LINK_ID_CONTEXT
-    } else {
-        ID_CONTEXT
+    let domain = match version {
+        HARD_LINK_VERSION => LINK_ID_CONTEXT,
+        XATTR_VERSION => ATTR_ID_CONTEXT,
+        _ => ID_CONTEXT,
     };
     (content_id, Hash::derive(domain, &named))
 }
@@ -1143,12 +1197,12 @@ mod tests {
         let mut bytes = artifact.encoded().to_vec();
         assert_eq!(bytes[0], FORMAT_VERSION);
 
-        bytes[0] = 3;
+        bytes[0] = 4;
         let error = Artifact::decode(artifact.id(), bytes)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("format version 3 is not supported"),
+            error.contains("format version 4 is not supported"),
             "{error}"
         );
 

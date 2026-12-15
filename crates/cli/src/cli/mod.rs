@@ -52,27 +52,36 @@ struct Cli {
     command: Command,
 }
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum Preserve {
     /// Keep additional names for the same regular file
     HardLinks,
+    /// Keep extended attributes in the user namespace
+    Xattrs,
+    /// Keep all supported metadata
+    All,
 }
 
-#[derive(Clone, Copy, Default, clap::Args)]
+#[derive(Clone, Default, clap::Args)]
 struct Links {
     /// Follow symbolic links on local and SSH sources and copy their targets
     #[arg(short = 'L', long)]
     copy_links: bool,
 
     /// Keep extra metadata from a local source, including on peer offers
-    #[arg(long, value_enum, value_name = "LIST")]
-    preserve: Option<Preserve>,
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "LIST")]
+    preserve: Vec<Preserve>,
 }
 
 impl Links {
-    fn selection(self, rules: &mux::filter::Rules) -> mux::filter::Selection {
+    fn keeps(&self, kind: Preserve) -> bool {
+        self.preserve.contains(&kind) || self.preserve.contains(&Preserve::All)
+    }
+
+    fn selection(&self, rules: &mux::filter::Rules) -> mux::filter::Selection {
         let mut selection = mux::filter::Selection::with_links(rules, self.copy_links);
-        selection.hard_links = self.preserve.is_some();
+        selection.hard_links = self.keeps(Preserve::HardLinks);
+        selection.xattrs = self.keeps(Preserve::Xattrs);
         selection
     }
 }

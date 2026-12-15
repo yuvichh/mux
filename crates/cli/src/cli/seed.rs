@@ -85,7 +85,7 @@ pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::R
             path,
             chunk_size: args.chunk_size,
             rules: &rules,
-            links: args.links,
+            links: args.links.clone(),
             json,
             origins: &[],
         };

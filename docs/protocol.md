@@ -169,8 +169,9 @@ for byte.
 
 ## Manifest
 
-This is manifest format version 1. It remains the default when no hard
-links are recorded. Version 2 extends only the metadata.
+This is manifest format version 1. It remains the default when neither
+hard links nor extended attributes are recorded. Versions 2 and 3 extend
+only the metadata.
 
 ```
 Manifest { content: Content, metadata: Metadata }
@@ -222,6 +223,21 @@ of chunk digests. The receiver rejects the entire manifest on any mismatch.
 Both files still have their own chunk indices in the content, so a node
 that holds the bytes in separate files can serve the same swarm.
 
+### Extended attributes (version 3)
+
+Set byte 0 to `3`. Append two postcard sequences to the version 1 metadata:
+the version 2 hard-link table (now allowed to be empty), then rows of
+`(entry: u32, name: [u8], value: [u8])`. An empty attribute table asks the
+receiver to remove stale user attributes. Earlier formats do not ask it to
+reconcile attributes.
+
+There are at most 131,072 rows in strictly increasing order by entry
+index and raw name bytes. Each index must name a regular file or directory.
+Names begin with the five bytes `user.` followed by at least one byte,
+contain no NUL and are at most 255 bytes in total. Values may be empty
+and contain up to 65,536 bytes. Every name in a hard-link group has the
+same attributes. The whole encoded manifest still has a 64 MiB limit.
+
 ### Identifiers
 
 Both are BLAKE3 in key-derivation mode. Each context names the format, so an
@@ -232,6 +248,7 @@ identifier of one kind or one format cannot be taken for another.
 | content id | the encoded content | `mux 2026 content v1` |
 | artifact id | the byte `1`, then the content id, then the encoded metadata | `mux 2026 manifest v1` |
 | artifact id (version 2) | the byte `2`, then the content id, then the encoded metadata including the hard-link table | `mux 2026 manifest v2` |
+| artifact id (version 3) | the byte `3`, then the content id, then the encoded metadata including both tables | `mux 2026 manifest v3` |
 
 A ticket carries the artifact id, so it pins the metadata as well as the
 content. Changing only a name, a permission or a time changes the artifact

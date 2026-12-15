@@ -321,6 +321,185 @@ fn get(key: &Path, ticket: &str, out: &Path) -> Command {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn xattrs_copy_and_sync_detect_metadata_only_edits_and_keep_old_attributes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let run = |args: &[&str]| {
+        mux(&root.join("key"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let get = |path: &str| xattr::get(root.join(path), "user.mux").unwrap();
+    std::fs::create_dir_all(root.join("a/sub")).unwrap();
+    std::fs::write(root.join("a/sub/data"), b"contents").unwrap();
+    for path in ["a", "a/sub", "a/sub/data"] {
+        xattr::set(root.join(path), "user.mux", &[0, 255, 0]).unwrap();
+    }
+    assert!(run(&["cp", "a", "ordinary"]).status.success());
+    assert_eq!(get("ordinary/sub/data"), None);
+    let cp = run(&["cp", "a", "b", "--preserve", "xattrs"]);
+    assert!(cp.status.success(), "{cp:?}");
+    for path in ["b", "b/sub", "b/sub/data"] {
+        assert_eq!(get(path), Some(vec![0, 255, 0]));
+    }
+    let sync = || {
+        run(&[
+            "sync",
+            "--preserve",
+            "xattrs",
+            "a",
+            "b",
+            "--backup-dir",
+            "history",
+        ])
+    };
+    xattr::set(root.join("a/sub/data"), "user.mux", b"changed").unwrap();
+    xattr::remove(root.join("a/sub"), "user.mux").unwrap();
+    let preview = run(&["sync", "--preserve", "xattrs", "a", "b", "--dry-run"]);
+    assert!(
+        String::from_utf8_lossy(&preview.stdout).contains("sub/data"),
+        "{preview:?}"
+    );
+    assert_eq!(get("b/sub/data"), Some(vec![0, 255, 0]));
+    let result = sync();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(get("b/sub"), None);
+    assert_eq!(get("b/sub/data"), Some(b"changed".to_vec()));
+    assert_eq!(get("history/sub/data"), Some(vec![0, 255, 0]));
+    let again = sync();
+    assert!(
+        again.status.success() && again.stdout.is_empty(),
+        "{again:?}"
+    );
+    xattr::remove(root.join("a/sub/data"), "user.mux").unwrap();
+    assert!(sync().status.success());
+    assert_eq!(get("b/sub/data"), None);
+    assert_eq!(get("history/sub/data"), Some(b"changed".to_vec()));
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn xattrs_checksum_copy_repairs_attributes_and_probe_counts_without_printing_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for file in ["a", "b"] {
+        std::fs::write(root.join(file), b"same").unwrap();
+    }
+    xattr::set(root.join("a"), "user.private", b"sample-value").unwrap();
+    let run = |args: &[&str]| {
+        mux(&root.join("key"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let copy = run(&["cp", "a", "b", "--preserve", "xattrs", "--checksum"]);
+    assert!(copy.status.success(), "{copy:?}");
+    assert_eq!(
+        xattr::get(root.join("b"), "user.private").unwrap(),
+        Some(b"sample-value".to_vec())
+    );
+    let probe = run(&["probe", "--json", "b"]);
+    let line: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(line["xattrs"], 1);
+    assert!(!line.to_string().contains("sample-value"));
+    assert!(!line.to_string().contains("user.private"));
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn xattrs_peer_sync_remaps_attributes_after_omitting_an_unchanged_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["src", "dst"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        for name in ["a", "b"] {
+            let path = root.join(dir).join(name);
+            std::fs::write(&path, b"bytes").unwrap();
+            set_mtime(&path, 1_700_000_000);
+            xattr::set(&path, "user.label", name.as_bytes()).unwrap();
+        }
+    }
+    xattr::set(root.join("dst/b"), "user.label", b"old").unwrap();
+    let (_sender, ticket) = ticket_from(mux(&root.join("sender")).current_dir(root).args([
+        "send",
+        "--ticket",
+        "src",
+        "--preserve",
+        "all",
+    ]));
+    let result = mux(&root.join("reader"))
+        .current_dir(root)
+        .args([
+            "sync",
+            &ticket,
+            "dst",
+            "--no-relay",
+            "--listen",
+            "127.0.0.1:0",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let summary: serde_json::Value = serde_json::from_str(
+        std::str::from_utf8(&result.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(summary["replace"], 1);
+    assert_eq!(summary["fetched"], 0);
+    for name in ["a", "b"] {
+        assert_eq!(
+            xattr::get(root.join("dst").join(name), "user.label")
+                .unwrap()
+                .unwrap(),
+            name.as_bytes()
+        );
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn xattrs_peer_offer_carries_empty_values_and_hard_links() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let file = root.join("src/a");
+    std::fs::write(&file, b"bytes").unwrap();
+    xattr::set(&file, "user.empty", b"").unwrap();
+    xattr::set(&file, "user.binary", &[0, 255, 10]).unwrap();
+    std::fs::hard_link(&file, root.join("src/b")).unwrap();
+    let (sender, ticket) = ticket_from(mux(&root.join("sender")).current_dir(root).args([
+        "seed",
+        "src",
+        "--once",
+        "--preserve",
+        "hard-links,xattrs",
+    ]));
+    let received = get(&root.join("reader"), &ticket, &root.join("out"))
+        .output()
+        .unwrap();
+    assert!(received.status.success(), "{received:?}");
+    assert!(ended(sender).success());
+    let a = root.join("out/src/a");
+    let b = root.join("out/src/b");
+    assert_eq!(a.metadata().unwrap().ino(), b.metadata().unwrap().ino());
+    assert_eq!(xattr::get(a, "user.empty").unwrap(), Some(vec![]));
+    assert_eq!(
+        xattr::get(b, "user.binary").unwrap(),
+        Some(vec![0, 255, 10])
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn hard_links_survive_a_filtered_copy_and_a_peer_ticket() {
     use std::os::unix::fs::MetadataExt;

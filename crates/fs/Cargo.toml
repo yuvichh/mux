@@ -23,6 +23,7 @@ nix.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 fuser = { workspace = true, optional = true }
+xattr.workspace = true
 
 [dev-dependencies]
 engine = { workspace = true, features = ["conformance"] }

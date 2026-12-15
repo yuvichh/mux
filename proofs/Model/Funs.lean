@@ -25,6 +25,26 @@ noncomputable section
 
 namespace model
 
+/-- [model::artifact::attr_limit::accepts]:
+    Source: 'crates/model/src/artifact/attr_limit.rs', lines 6:0-14:1 -/
+def artifact.attr_limit.accepts
+  (index : Std.Usize) (entries : Std.Usize) (allowed : Bool)
+  («name» : Std.Usize) (value : Std.Usize) :
+  Result Bool
+  := do
+  if index < entries
+  then
+    if allowed
+    then
+      if 5#usize < «name»
+      then
+        if «name» <= 255#usize
+        then ok (value <= 65536#usize)
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
 /-- [model::artifact::bitfield::{impl core::clone::Clone for model::artifact::bitfield::Bitfield}::clone]:
     Source: 'crates/model/src/artifact/bitfield.rs', lines 13:9-13:14
     Visibility: public -/
@@ -110,7 +130,7 @@ def artifact.bitfield.Bitfield.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [model::artifact::to_usize]:
-    Source: 'crates/model/src/artifact/mod.rs', lines 30:0-32:1
+    Source: 'crates/model/src/artifact/mod.rs', lines 33:0-35:1
     Visibility: public -/
 def artifact.to_usize (n : Std.U64) : Result Std.Usize := do
   let r ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from n

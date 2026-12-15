@@ -78,7 +78,7 @@ pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::R
             let offered = seed::Offered {
                 path,
                 rules: &rules,
-                links: args.links,
+                links: args.links.clone(),
                 json,
                 chunk_size: DEFAULT_CHUNK_SIZE,
                 origins: &[],
