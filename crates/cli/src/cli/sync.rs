@@ -77,19 +77,8 @@ pub(super) struct Args {
     #[arg(long)]
     delete: bool,
 
-    /// Merge additions and edits in both folders. Add --delete to propagate removals.
-    #[arg(long)]
-    two_way: bool,
-
-    /// How --two-way handles conflicts [default: stop]
-    #[arg(
-        long,
-        value_enum,
-        default_value = "stop",
-        requires = "two_way",
-        value_name = "POLICY"
-    )]
-    conflict: ConflictPolicy,
+    #[command(flatten)]
+    pair: PairFlags,
 
     /// Say what would be done, and do none of it
     #[arg(long)]
@@ -108,6 +97,31 @@ pub(super) struct Args {
     /// Give up after this long without receiving any data
     #[arg(long, default_value_t = 60, value_name = "SECONDS")]
     stall_timeout: u64,
+
+    /// Cap average transfer speed (e.g. 500K, 10M, 2MB/s)
+    #[arg(long, value_name = "RATE", value_parser = mux::filter::parse_rate)]
+    bwlimit: Option<u64>,
+
+    /// Follow symbolic links on local and SSH sources and copy their targets
+    #[arg(short = 'L', long, conflicts_with = "two_way")]
+    copy_links: bool,
+}
+
+#[derive(clap::Args, Clone)]
+struct PairFlags {
+    /// Merge additions and edits in both folders. Add --delete to propagate removals.
+    #[arg(long)]
+    two_way: bool,
+
+    /// How --two-way handles conflicts [default: stop]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "stop",
+        requires = "two_way",
+        value_name = "POLICY"
+    )]
+    conflict: ConflictPolicy,
 }
 
 /// The rules that keep a sync from losing what a person would want
@@ -122,6 +136,14 @@ struct Care {
     /// moved to a folder named `.mux-trash` inside the destination.
     #[arg(long)]
     no_trash: bool,
+
+    /// Move replaced or deleted files into this directory instead of `.mux-trash`
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["no_trash", "two_way"])]
+    backup_dir: Option<String>,
+
+    /// Append this suffix to each backed-up filename (e.g. `.bak`)
+    #[arg(long, value_name = "EXT", conflicts_with_all = ["no_trash", "two_way"])]
+    suffix: Option<String>,
 
     /// Go on though more than half of what the destination has would be
     /// removed
@@ -145,6 +167,11 @@ enum Told<'a> {
 
 pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::Result<()> {
     let rules = args.filters.read()?;
+    if let Some(suffix) = args.care.suffix.as_deref()
+        && (suffix.is_empty() || !mux::artifact::is_safe_component(&format!("file{suffix}")))
+    {
+        return misuse("Give a non-empty --suffix without path separators (for example `.bak`).");
+    }
     let source = mux::locate(&args.source)?;
     if !rules.is_empty() && matches!(source, Location::Ticket(_) | Location::Web(_)) {
         return misuse(
@@ -152,6 +179,9 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         );
     }
     let destination = mux::locate(&args.destination)?;
+    if let Some(raw) = &args.care.backup_dir {
+        mux::sync::check_backup(&source, &destination, raw)?;
+    }
     if let (Location::Cloud(from), Location::Cloud(to)) = (&source, &destination)
         && from.scheme == to.scheme
         && from.bucket == to.bucket
@@ -167,7 +197,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
     {
         return misuse("For sync on a single SSH host, run mux there with two local paths.");
     }
-    if args.two_way {
+    if args.pair.two_way {
         if args.compare.size_only || args.compare.update || args.compare.ignore_existing {
             return misuse(
                 "--size-only, --update and --ignore-existing are for one-way sync. Two-way sync \
@@ -206,19 +236,14 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
     } else {
         cp::Listing::Available
     };
-    let sources = cp::sync_filtered(
-        &source,
-        inside.as_deref(),
-        listing,
-        &mut Selection::new(&rules),
-        json,
-    )
-    .await
-    .with_context(|| format!("cannot look at {source}"))?;
+    let mut selection = Selection::with_links(&rules, args.copy_links);
+    let sources = cp::sync_filtered(&source, inside.as_deref(), listing, &mut selection, json)
+        .await
+        .with_context(|| format!("cannot look at {source}"))?;
     let protected = if args.care.delete_excluded {
         Rules::default()
     } else {
-        rules
+        selection.destination_rules()
     };
     direction(
         args,
@@ -272,7 +297,7 @@ async fn two_way(
     let second = cp::sync_filtered(right, None, cp::Listing::Resuming, &mut b, json).await?;
     let policy = Policy {
         delete: args.delete,
-        conflict: args.conflict.into(),
+        conflict: args.pair.conflict.into(),
     };
     let mut pair = mux::sync::Pair::compare_with(
         state,
@@ -362,11 +387,14 @@ fn options(args: &Args) -> Options {
     Options {
         remove: args.delete,
         trash: !args.care.no_trash,
+        backup_dir: args.care.backup_dir.clone(),
+        suffix: args.care.suffix.clone().unwrap_or_default(),
         force: args.care.force,
         compare: args.compare.to_compare(),
         limits: engine::Options {
             requests_per_supplier: args.streams.max(1),
             stall_timeout: Duration::from_secs(args.stall_timeout),
+            bandwidth_limit: args.bwlimit,
             ..engine::Options::default()
         },
     }
@@ -472,7 +500,7 @@ fn say_steps(json: bool, looked: &Looked) {
 /// Says what there was to do: a line for each path where there was
 /// something, and then how much of each.
 fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
-    if !args.two_way {
+    if !args.pair.two_way {
         super::filters::report(json, &args.destination, &looked.excluded);
     }
     say_steps(json, looked);

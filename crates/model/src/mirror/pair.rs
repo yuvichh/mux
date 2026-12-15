@@ -232,10 +232,11 @@ pub fn merge_filtered_with(
             plan.conflicts.push(copy.path.clone());
         }
     }
-    plan.common.extend(
-        last.into_iter()
-            .filter(|(name, _)| left.2.rules.excluded_root(name, false).is_some()),
-    );
+    plan.common.extend(last.into_iter().filter(|(name, _)| {
+        left.2.rules.excluded_root(name, false).is_some()
+            || left.2.excluded.contains(name)
+            || right.2.excluded.contains(name)
+    }));
     plan
 }
 

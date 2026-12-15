@@ -365,6 +365,9 @@ async fn walk_drive_folder(
                     continue;
                 };
                 let object = Found::of_drive(crate::join(root, &rel), &item, size);
+                if selection.skip_file(&rel, size, object.modified) {
+                    continue;
+                }
                 objects.push(Listed {
                     path: rel,
                     size,
@@ -482,6 +485,9 @@ impl Looked {
                 }
             };
             let object = Found::of(key, &said);
+            if said.is_file() && selection.skip_file(&below, object.size, object.modified) {
+                continue;
+            }
             objects.push(Listed {
                 path: below,
                 size: object.size,

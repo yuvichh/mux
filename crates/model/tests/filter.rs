@@ -82,3 +82,102 @@ fn filters_never_reenter_an_excluded_directory() {
     assert_eq!(rules.excluded_root("cache/keep", false), Some("cache"));
     assert!(rules.excluded_root("cache", false).is_none());
 }
+
+#[test]
+fn size_rate_duration_and_file_entry_parsers_handle_valid_and_invalid_inputs() {
+    use model::filter::{normalize_file_entry, parse_duration, parse_rate, parse_size};
+
+    assert_eq!(parse_size("0").unwrap(), 0);
+    assert_eq!(parse_size("512").unwrap(), 512);
+    assert_eq!(parse_size("10K").unwrap(), 10 * 1024);
+    assert_eq!(parse_size("10KiB").unwrap(), 10 * 1024);
+    assert_eq!(parse_size("10KB").unwrap(), 10_000);
+    assert_eq!(parse_size("1.5M").unwrap(), 1536 * 1024);
+    assert_eq!(parse_size("2MB").unwrap(), 2_000_000);
+    assert_eq!(parse_size("1G").unwrap(), 1024_u64.pow(3));
+    assert_eq!(parse_size("1GB").unwrap(), 1_000_000_000);
+    assert!(parse_size("").is_err());
+    assert!(parse_size("-5M").is_err());
+    assert!(parse_size("10Z").is_err());
+
+    assert_eq!(parse_rate("500K").unwrap(), 500 * 1024);
+    assert_eq!(parse_rate("2MB/s").unwrap(), 2_000_000);
+    assert_eq!(parse_rate("1M/S").unwrap(), 1024 * 1024);
+    assert!(parse_rate("0").is_err());
+    assert!(parse_rate("0K/s").is_err());
+
+    assert_eq!(parse_duration("45").unwrap(), 45);
+    assert_eq!(parse_duration("30s").unwrap(), 30);
+    assert_eq!(parse_duration("5m").unwrap(), 300);
+    assert_eq!(parse_duration("1h30m").unwrap(), 5400);
+    assert_eq!(parse_duration("7d").unwrap(), 7 * 86_400);
+    assert_eq!(parse_duration("2w").unwrap(), 14 * 86_400);
+    assert_eq!(parse_duration("1y").unwrap(), 31_536_000);
+    assert!(parse_duration("").is_err());
+    assert!(parse_duration("5q").is_err());
+    assert!(parse_duration("1h30").is_err());
+
+    assert_eq!(normalize_file_entry("./a/b.txt").unwrap(), "a/b.txt");
+    assert_eq!(normalize_file_entry("/a/b/").unwrap(), "a/b");
+    assert!(normalize_file_entry("").is_err());
+    assert!(normalize_file_entry("../secret").is_err());
+    assert!(normalize_file_entry("a//b").is_err());
+}
+
+#[test]
+fn constraints_filter_by_files_from_size_and_age() {
+    use model::artifact::Timestamp;
+    use model::filter::{Constraints, Selection};
+    use std::collections::BTreeSet;
+
+    let constraints = Constraints {
+        files: Some(BTreeSet::from(["a/keep.txt".into(), "docs".into()])),
+        min_size: Some(10),
+        max_size: Some(100),
+        modified_after: Some(Timestamp {
+            seconds: 1_000,
+            nanos: 0,
+        }),
+        modified_before: Some(Timestamp {
+            seconds: 2_000,
+            nanos: 0,
+        }),
+    };
+    let rules = Rules::new(Vec::new(), constraints);
+    assert!(rules.has_file_bounds());
+    // Ancestor dir "a" is traversed, listed dir "docs" and children are traversed, "other" is pruned.
+    assert!(!rules.excludes("a", true));
+    assert!(!rules.excludes("a/keep.txt", false));
+    assert!(rules.excludes("a/drop.txt", false));
+    assert!(rules.excludes("other", true));
+    assert!(!rules.excludes("docs", true));
+    assert!(!rules.excludes("docs/sub", true));
+    assert!(!rules.excludes("docs/sub/guide.md", false));
+
+    let ok_time = Some(Timestamp {
+        seconds: 1_500,
+        nanos: 0,
+    });
+    assert!(!rules.excludes_file(50, ok_time));
+    assert!(rules.excludes_file(9, ok_time));
+    assert!(rules.excludes_file(101, ok_time));
+    assert!(rules.excludes_file(
+        50,
+        Some(Timestamp {
+            seconds: 999,
+            nanos: 0
+        })
+    ));
+    assert!(rules.excludes_file(
+        50,
+        Some(Timestamp {
+            seconds: 2_001,
+            nanos: 0
+        })
+    ));
+    assert!(rules.excludes_file(50, None));
+
+    let mut sel = Selection::new(&rules);
+    assert!(sel.skip_file("a/keep.txt", 5, ok_time));
+    assert!(sel.excluded.contains("a/keep.txt"));
+}

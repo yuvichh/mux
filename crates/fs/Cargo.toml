@@ -15,6 +15,7 @@ model.workspace = true
 rayon.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
+tempfile.workspace = true
 
 # A flush that covers many files at once: see `src/io.rs`.
 [target.'cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))'.dependencies]
@@ -26,7 +27,6 @@ fuser = { workspace = true, optional = true }
 [dev-dependencies]
 engine = { workspace = true, features = ["conformance"] }
 proptest.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

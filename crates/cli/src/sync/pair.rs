@@ -808,6 +808,8 @@ mod tests {
                 &super::super::Options {
                     remove: false,
                     trash: false,
+                    backup_dir: None,
+                    suffix: String::new(),
                     force: false,
                     compare: crate::mirror::Compare::default(),
                     limits: engine::Options::default(),
@@ -867,6 +869,8 @@ mod tests {
                 &super::super::Options {
                     remove: true,
                     trash: false,
+                    backup_dir: None,
+                    suffix: String::new(),
                     force: true,
                     compare: crate::mirror::Compare::default(),
                     limits: engine::Options::default(),

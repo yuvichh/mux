@@ -1322,3 +1322,83 @@ async fn cloud_file_management_and_server_side_move_work() {
     assert!(trial.bucket.object("site/empty").is_none());
     assert!(trial.bucket.object("site/css/main.css").is_some());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_filters_copy_links_and_backup_dir_work() {
+    let trial = Trial::new().await;
+    trial.bucket.put("data/small.txt", b"ab");
+    trial.bucket.put("data/big.bin", &vec![b'z'; 4096]);
+
+    // Size filter on S3 listing.
+    let ls = trial
+        .mux(&["ls", "s3://box/data", "--min-size", "1K"], &[])
+        .await;
+    assert!(ls.status.success(), "{}", said(&ls));
+    let out = String::from_utf8(ls.stdout).unwrap();
+    assert!(out.contains("big.bin"), "{out}");
+    assert!(!out.contains("small.txt"), "{out}");
+
+    // Sync local folder with internal + external symlinks into S3:
+    // internal link is refused without -L (hinting --copy-links); with -L both targets upload!
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(trial.path("ext")).unwrap();
+        std::fs::write(trial.path("ext/real.txt"), b"from-external").unwrap();
+        std::fs::create_dir_all(trial.path("src")).unwrap();
+        std::fs::write(trial.path("src/inside.txt"), b"from-internal").unwrap();
+        std::os::unix::fs::symlink("inside.txt", trial.path("src/internal.txt")).unwrap();
+        std::os::unix::fs::symlink(trial.path("ext/real.txt"), trial.path("src/linked.txt"))
+            .unwrap();
+        let no_follow = trial.mux(&["sync", "src", "s3://box/dst"], &[]).await;
+        assert!(!no_follow.status.success());
+        assert!(
+            said(&no_follow).contains("--copy-links"),
+            "{}",
+            said(&no_follow)
+        );
+
+        let follow = trial.mux(&["sync", "-L", "src", "s3://box/dst"], &[]).await;
+        assert!(follow.status.success(), "{}", said(&follow));
+        assert_eq!(
+            trial.bucket.object("dst/internal.txt").unwrap(),
+            b"from-internal"
+        );
+        assert_eq!(
+            trial.bucket.object("dst/linked.txt").unwrap(),
+            b"from-external"
+        );
+    }
+
+    // --backup-dir and --suffix on S3 sync --delete use server-side copies (0 downloads).
+    std::fs::create_dir_all(trial.path("next")).unwrap();
+    std::fs::write(trial.path("next/small.txt"), b"updated-content").unwrap();
+    let reads_before = trial.reads_of("");
+    let synced = trial
+        .mux(
+            &[
+                "sync",
+                "next",
+                "s3://box/data",
+                "--delete",
+                "--force",
+                "--backup-dir",
+                "s3://box/archive",
+                "--suffix",
+                ".old",
+            ],
+            &[],
+        )
+        .await;
+    assert!(synced.status.success(), "{}", said(&synced));
+    assert_eq!(trial.reads_of(""), reads_before);
+    assert_eq!(
+        trial.bucket.object("data/small.txt").unwrap(),
+        b"updated-content"
+    );
+    assert!(trial.bucket.object("data/big.bin").is_none());
+    assert_eq!(trial.bucket.object("archive/small.txt.old").unwrap(), b"ab");
+    assert_eq!(
+        trial.bucket.object("archive/big.bin.old").unwrap().len(),
+        4096
+    );
+}

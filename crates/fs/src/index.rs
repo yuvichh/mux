@@ -238,9 +238,14 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
     }
 
     // Decide in the parent, before asking the OS to open a directory.
-    let mut pending = vec![root.to_owned()];
-    while let Some(directory) = pending.pop() {
-        if !directory.symlink_metadata()?.is_dir() {
+    let mut pending = vec![(root.to_owned(), vec![root.to_owned()])];
+    while let Some((directory, ancestors)) = pending.pop() {
+        let dir_meta = if selection.follow_links {
+            std::fs::metadata(&directory)?
+        } else {
+            directory.symlink_metadata()?
+        };
+        if !dir_meta.is_dir() {
             return Err(unsupported(
                 &directory,
                 "changed while being listed. Try again",
@@ -253,16 +258,12 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
                 continue;
             }
             let on_disk = entry.path();
-            let relative = on_disk
-                .strip_prefix(root)
-                .map_err(|_| unsupported(&on_disk, "is outside the indexed directory"))?;
-            let names: Vec<&str> = relative
-                .iter()
-                .map(|c| c.to_str())
-                .collect::<Option<_>>()
-                .ok_or_else(|| unsupported(&on_disk, "has a non-UTF-8 name"))?;
-            let path = names.join("/");
-            if selection.skip(&path, file_type.is_dir()) {
+            let path = relative_path(root, &on_disk)?;
+            // Directory-only rules can depend on the link's target type.
+            let follow = selection.follow_links && file_type.is_symlink();
+            if (!follow || selection.rules.excludes(&path, true))
+                && selection.skip(&path, file_type.is_dir())
+            {
                 continue;
             }
             if entry.file_name().to_str().is_some_and(is_part_name) {
@@ -273,16 +274,26 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
             // Asked of the file system directly, not taken from the walk. On
             // Windows the walk hands back what the parent directory has on
             // record for the entry, which can be out of date for a moment after
-            // the entry changes. A link is not followed: this describes the link
-            // itself.
-            let found = std::fs::symlink_metadata(&on_disk)?;
-
-            let kind = if file_type.is_dir() {
-                pending.push(on_disk.clone());
+            // the entry changes.
+            let found = if follow {
+                let target = link_metadata(&on_disk)?;
+                if selection.skip(&path, target.is_dir()) {
+                    continue;
+                }
+                target
+            } else {
+                std::fs::symlink_metadata(&on_disk)?
+            };
+            let kind = if found.is_dir() {
+                let next = next_ancestors(&on_disk, &ancestors, selection.follow_links)?;
+                pending.push((on_disk.clone(), next));
                 EntryKind::Directory
-            } else if file_type.is_file() {
+            } else if found.is_file() {
+                if selection.skip_file(&path, found.len(), io::modified_of(&found)) {
+                    continue;
+                }
                 EntryKind::File { size: found.len() }
-            } else if let Some(target) = link_target(&on_disk, &path) {
+            } else if !follow && let Some(target) = link_target(&on_disk, &path) {
                 EntryKind::Symlink { target }
             } else {
                 skipped += 1;
@@ -293,6 +304,45 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
     }
     sources[1..].sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
     Ok((sources, skipped, unfinished))
+}
+
+fn relative_path(root: &Path, on_disk: &Path) -> Result<String> {
+    let relative = on_disk
+        .strip_prefix(root)
+        .map_err(|_| unsupported(on_disk, "is outside the indexed directory"))?;
+    let names: Vec<&str> = relative
+        .iter()
+        .map(|c| c.to_str())
+        .collect::<Option<_>>()
+        .ok_or_else(|| unsupported(on_disk, "has a non-UTF-8 name"))?;
+    Ok(names.join("/"))
+}
+
+fn next_ancestors(dir: &Path, ancestors: &[PathBuf], track: bool) -> Result<Vec<PathBuf>> {
+    if !track {
+        return Ok(Vec::new());
+    }
+    let canon = dir.canonicalize()?;
+    if ancestors.contains(&canon) {
+        return Err(unsupported(
+            dir,
+            "is a symbolic link loop. Remove the cycle or omit --copy-links",
+        ));
+    }
+    let mut next = ancestors.to_vec();
+    next.push(canon);
+    Ok(next)
+}
+
+fn link_metadata(on_disk: &Path) -> Result<std::fs::Metadata> {
+    match std::fs::metadata(on_disk) {
+        Ok(meta) => Ok(meta),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(unsupported(
+            on_disk,
+            "is a broken symbolic link. Fix its target or omit --copy-links",
+        )),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// Where the link at `on_disk` points, if it is a link whose target stays

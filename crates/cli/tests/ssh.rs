@@ -735,3 +735,121 @@ fn ssh_file_management_commands_and_moves_work() {
     assert!(!trial.path("box/moved.txt").exists());
     assert_eq!(std::fs::read(trial.path("pulled.txt")).unwrap(), b"hello");
 }
+
+#[test]
+fn ssh_backup_rejects_an_absolute_alias_of_a_relative_destination() {
+    let Some(trial) = Trial::new() else { return };
+    std::fs::create_dir(trial.path("local")).unwrap();
+    std::fs::create_dir(trial.path("remote")).unwrap();
+    std::fs::write(trial.path("remote/file"), b"keep").unwrap();
+    let backup = format!("server:{}", trial.path("remote").display());
+    let result = trial.mux(&[
+        "sync",
+        "local",
+        "server:remote",
+        "--delete",
+        "--force",
+        "--backup-dir",
+        &backup,
+    ]);
+    assert!(!result.status.success(), "{result:?}");
+    assert_eq!(std::fs::read(trial.path("remote/file")).unwrap(), b"keep");
+}
+
+#[test]
+fn ssh_copy_links_filters_and_backup_dir_work() {
+    let Some(trial) = Trial::new() else { return };
+    let r = |rel: &str| format!("server:{}", trial.path(rel).display());
+
+    // Set up remote folder with external symlink + files of different sizes.
+    std::fs::create_dir_all(trial.path("ext")).unwrap();
+    std::fs::write(trial.path("ext/real.txt"), b"external-ssh").unwrap();
+    std::fs::create_dir_all(trial.path("remote_src")).unwrap();
+    std::fs::write(trial.path("remote_src/small.txt"), b"x").unwrap();
+    std::fs::write(trial.path("remote_src/large.bin"), vec![b'q'; 2048]).unwrap();
+    std::os::unix::fs::symlink(
+        trial.path("ext/real.txt"),
+        trial.path("remote_src/link.txt"),
+    )
+    .unwrap();
+
+    // --min-size filters over SFTP.
+    let ls = trial.mux(&["ls", &r("remote_src"), "--min-size", "1K"]);
+    assert!(ls.status.success(), "{}", text(&ls.stderr));
+    let listed = text(&ls.stdout);
+    assert!(listed.contains("large.bin"), "{listed}");
+    assert!(!listed.contains("small.txt"), "{listed}");
+
+    // -L follows the external symlink over SFTP and copies its target bytes.
+    let copied = trial.mux(&["cp", "-L", &r("remote_src"), "fetched"]);
+    assert!(copied.status.success(), "{}", text(&copied.stderr));
+    assert!(
+        !trial
+            .path("fetched/link.txt")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read(trial.path("fetched/link.txt")).unwrap(),
+        b"external-ssh"
+    );
+
+    // Symlink loop on SFTP host is caught with -L.
+    std::fs::create_dir_all(trial.path("loop_ssh")).unwrap();
+    std::os::unix::fs::symlink(trial.path("loop_ssh"), trial.path("loop_ssh/again")).unwrap();
+    let looped = trial.mux(&["ls", "-L", &r("loop_ssh")]);
+    assert!(!looped.status.success());
+    assert!(
+        text(&looped.stderr).contains("loop"),
+        "{}",
+        text(&looped.stderr)
+    );
+
+    // --backup-dir and --suffix on SSH sync --delete.
+    std::fs::create_dir_all(trial.path("local_v2")).unwrap();
+    std::fs::write(trial.path("local_v2/keep.txt"), b"version-2").unwrap();
+    std::fs::create_dir_all(trial.path("remote_dst")).unwrap();
+    std::fs::write(trial.path("remote_dst/keep.txt"), b"v1").unwrap();
+    std::fs::write(trial.path("remote_dst/extra.txt"), b"old-extra").unwrap();
+    let synced = trial.mux(&[
+        "sync",
+        "local_v2",
+        &r("remote_dst"),
+        "--delete",
+        "--force",
+        "--backup-dir",
+        &r("remote_bak"),
+        "--suffix",
+        ".bak",
+    ]);
+    assert!(synced.status.success(), "{}", text(&synced.stderr));
+    assert_eq!(
+        std::fs::read(trial.path("remote_dst/keep.txt")).unwrap(),
+        b"version-2"
+    );
+    assert!(!trial.path("remote_dst/extra.txt").exists());
+    assert_eq!(
+        std::fs::read(trial.path("remote_bak/keep.txt.bak")).unwrap(),
+        b"v1"
+    );
+    assert_eq!(
+        std::fs::read(trial.path("remote_bak/extra.txt.bak")).unwrap(),
+        b"old-extra"
+    );
+    std::fs::write(trial.path("local_v2/keep.txt"), b"third").unwrap();
+    let again = trial.mux(&[
+        "sync",
+        "local_v2",
+        &r("remote_dst"),
+        "--backup-dir",
+        &r("remote_bak"),
+        "--suffix",
+        ".bak",
+    ]);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(
+        std::fs::read(trial.path("remote_bak/keep.txt.bak")).unwrap(),
+        b"version-2"
+    );
+}

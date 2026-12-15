@@ -100,6 +100,8 @@ has. Otherwise it is the name the copy is given.
 | `--mirror <URL>` | For a source on the web. Another address that holds the same file, read together with the source. Repeatable. It needs a digest of the file, from `--hash` or from a server that sends one: nothing else tells that two servers hold the same bytes. |
 | `--streams <N>` | The most requests to make at once to each source, each for a part of a file. The default is 8. A server that refuses some of them is used with those it takes. With 1, a file is one request. |
 | `--stall-timeout <SECONDS>` | Give up after this long with next to nothing received: under about a kilobyte a second on every stream. A slow link is waited for. The default is 60. |
+| `--bwlimit <RATE>` | Limit bytes fetched per second across all streams, one chunk at a time (for example `500K`, `10M`, `2MB/s`). Also available on `sync`, `mv` and `get`. For a peer offer, set it on the receiver. Server-side moves and copies of backups do not fetch data. |
+| `--copy-links`, `-L` | Follow symbolic links on local and SSH sources and copy their targets instead of storing links. Stops on broken links or directory loops. Also available on `sync`, `send`, `seed`, `ls`, `du`, `tree`, `hash` and `check`. |
 | `--checksum`, `-c` | Compare existing destination files by SHA-256 content digest instead of size and modification time. Conflicts with `--size-only`. Reuses Google Drive's `sha256Checksum` without downloading bytes. |
 | `--size-only` | Skip an existing destination file whenever its byte size matches, ignoring modification times. Conflicts with `--checksum`. |
 | `--update`, `-u` | Skip files where the destination is strictly newer than the source. |
@@ -139,10 +141,29 @@ platform. Names are case-sensitive, including names starting with a dot.
 | `**` between slashes | `src/**/test` | A test entry anywhere under src, including directly under it. |
 | Leading or trailing `**` | `**/log`, `docs/**` | A log entry at any depth, or everything inside docs. |
 
-`--exclude-from <FILE>` inserts a UTF-8 file of exclusions at that point
-in the command. Each nonblank line is one pattern. Lines beginning with
-`#` are comments. Mux reads only the files you specify. Brackets and
-exclamation marks are literal.
+`--exclude-from <FILE>` and `--include-from <FILE>` insert UTF-8 pattern
+files at that point in the command. Each nonblank line is one pattern.
+Lines beginning with `#` are comments. Mux reads only the files you
+specify. Brackets and exclamation marks are literal.
+
+You can also narrow a folder by exact path list, size or age (repeatable
+flags combine in order; size and age apply to regular files under a
+folder):
+
+| Option | Meaning |
+| --- | --- |
+| `--include-from <FILE>` | Read inclusion patterns from a file in rule order, one per line (repeatable). |
+| `--files-from <FILE>` | Restrict to the listed paths relative to the root, one per line, skipping `#` comments and blank lines (repeatable). A listed folder includes its contents. Mux skips unrelated folders before opening them. |
+| `--min-size <SIZE>` | Only include regular files of at least this size (for example `10K`, `5MiB`, `2MB`). |
+| `--max-size <SIZE>` | Only include regular files of at most this size (for example `100M`, `1GiB`). |
+| `--min-age <DURATION>` | Only include regular files older than or equal to this age (units `s`, `m`, `h`, `d`, `w`, `y`, for example `7d` or `1h30m`). |
+| `--max-age <DURATION>` | Only include regular files newer than or equal to this age (for example `24h` or `30m`). |
+
+Sizes and rates use bytes by default. `K` and `KiB` mean 1,024 bytes;
+`KB` means 1,000. The same distinction applies through `P`. Age filters
+skip files with no known modification time. A file omitted on the source
+by size or age is protected from `sync --delete` even if its destination
+copy would pass the filter. `--delete-excluded` removes that protection.
 
 These rules work with local, SSH and cloud folders for `cp` and `sync`.
 The root itself is always included, even when it is a single file. Once a
@@ -679,7 +700,7 @@ mux mount gdrive://Projects ./mnt
   bytes. Moves across different places or with filters copy and verify the
   destination first before removing the source, preserving any symbolic
   links the destination cannot represent. Accepts `--dry-run`, filter
-  flags, `--streams` and `--stall-timeout`.
+  flags, `--streams`, `--stall-timeout` and `--bwlimit`.
 - `mux mount PLACE FOLDER` shows a folder read-only through an existing
   empty directory outside the source. Mux lists the tree once and reads
   file ranges on demand. Press Ctrl-C to unmount. Mount again to refresh
@@ -753,11 +774,14 @@ with a tab between the step and the path. `.` is the destination itself.
 | `--two-way` | Merge files in two existing folders. Add `--delete` to propagate removals. |
 | `--conflict <POLICY>` | How `--two-way` handles conflicts: `stop`, `newer`, `older`, `larger`, `smaller`, `left`, `right` or `keep-both`. The default is `stop`. |
 | `--delete` | Take away what the destination has and the source has not. With `--two-way`, remove an unchanged copy whose counterpart was deleted since the last sync. Without it nothing is ever removed. |
-| `--include`, `--exclude`, `--exclude-from` | [Filter both listings](#filter-a-folder) before comparing them. |
+| `--include`, `--exclude`, `--include-from`, `--exclude-from`, `--files-from`, `--min-size`, `--max-size`, `--min-age`, `--max-age` | [Filter both listings](#filter-a-folder) before comparing them. |
 | `--delete-excluded` | With `--delete`, also remove excluded entries at the destination. |
 | `--force` | Go on though more than half of what the destination has would be removed. |
 | `--no-trash` | Keep nothing of what is replaced or removed. |
-| `--streams`, `--stall-timeout` | As for `cp`. |
+| `--backup-dir <DIR>` | Save replaced or removed files under their relative paths in this directory instead of `.mux-trash`. Use a separate directory outside both sync paths on the destination host or in its bucket. Reusing a path can replace an earlier backup. Conflicts with `--no-trash` and `--two-way`. |
+| `--suffix <EXT>` | Append this suffix (for example `.bak`) to each backed-up filename inside `--backup-dir` or `.mux-trash`. Conflicts with `--no-trash` and `--two-way`. |
+| `--copy-links`, `-L` | Follow symbolic links on local and SSH sources and sync their targets (one-way only). |
+| `--streams`, `--stall-timeout`, `--bwlimit` | As for `cp`. |
 | `--listen`, `--relay`, `--no-relay`, `--congestion` | How to reach the peers of a ticket, as for `cp`. |
 | `--json` | Write for a program: a `step` line for each step, the lines of the copy, and a `synced` line at the end, or `sync_plan` with `--dry-run`. |
 

@@ -242,12 +242,18 @@ enum Command {
         /// Maximum directory depth to list (1 lists immediate children)
         #[arg(long, value_name = "N")]
         max_depth: Option<usize>,
+        /// Follow symbolic links on local and SSH sources
+        #[arg(short = 'L', long)]
+        copy_links: bool,
         #[command(flatten)]
         filters: filters::Args,
     },
     /// Count files, folders and total bytes recursively
     Du {
         place: String,
+        /// Follow symbolic links on local and SSH sources
+        #[arg(short = 'L', long)]
+        copy_links: bool,
         #[command(flatten)]
         filters: filters::Args,
     },
@@ -257,6 +263,9 @@ enum Command {
         /// Maximum directory depth to display (1 shows immediate children)
         #[arg(long, value_name = "N")]
         max_depth: Option<usize>,
+        /// Follow symbolic links on local and SSH sources
+        #[arg(short = 'L', long)]
+        copy_links: bool,
         #[command(flatten)]
         filters: filters::Args,
     },
@@ -265,6 +274,9 @@ enum Command {
     /// Compute the SHA-256 of each file
     Hash {
         place: String,
+        /// Follow symbolic links on local and SSH sources
+        #[arg(short = 'L', long)]
+        copy_links: bool,
         #[command(flatten)]
         filters: filters::Args,
     },
@@ -275,6 +287,9 @@ enum Command {
         /// Compare paths, entry kinds and file sizes without reading file contents
         #[arg(long)]
         size_only: bool,
+        /// Follow symbolic links on local and SSH sources
+        #[arg(short = 'L', long)]
+        copy_links: bool,
         #[command(flatten)]
         filters: filters::Args,
     },
@@ -345,22 +360,33 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Ls {
             place,
             max_depth,
+            copy_links,
             filters,
-        } => files::list(&place, max_depth, &filters, cli.json).await,
-        Command::Du { place, filters } => files::du(&place, &filters, cli.json).await,
+        } => files::list(&place, max_depth, copy_links, &filters, cli.json).await,
+        Command::Du {
+            place,
+            copy_links,
+            filters,
+        } => files::du(&place, copy_links, &filters, cli.json).await,
         Command::Tree {
             place,
             max_depth,
+            copy_links,
             filters,
-        } => files::tree(&place, max_depth, &filters, cli.json).await,
+        } => files::tree(&place, max_depth, copy_links, &filters, cli.json).await,
         Command::Cat { place } => files::cat(&place, cli.json).await,
-        Command::Hash { place, filters } => files::hash(&place, &filters, cli.json).await,
+        Command::Hash {
+            place,
+            copy_links,
+            filters,
+        } => files::hash(&place, copy_links, &filters, cli.json).await,
         Command::Check {
             left,
             right,
             size_only,
+            copy_links,
             filters,
-        } => files::check(&left, &right, size_only, &filters, cli.json).await,
+        } => files::check(&left, &right, size_only, copy_links, &filters, cli.json).await,
         Command::Mount {
             place,
             folder,
