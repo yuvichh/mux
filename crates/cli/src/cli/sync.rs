@@ -14,9 +14,47 @@ use mux::artifact::Tree;
 use mux::engine;
 use mux::filter::{Rules, Selection};
 use mux::mirror::Step;
+use mux::mirror::pair::Policy;
+use mux::mirror::reconcile::Conflict;
 use mux::sync::{Input, Looked, Options};
 use std::path::Path;
 use std::time::Duration;
+
+/// How `--two-way` handles a conflicting edit or delete-vs-edit.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum ConflictPolicy {
+    /// Stop before changing either folder
+    Stop,
+    /// Keep the newer copy by modification time, or stop on a tie
+    Newer,
+    /// Keep the older copy by modification time, or stop on a tie
+    Older,
+    /// Keep the larger copy in bytes, or stop on a tie
+    Larger,
+    /// Keep the smaller copy in bytes, or stop on a tie
+    Smaller,
+    /// Let the first folder win
+    Left,
+    /// Let the second folder win
+    Right,
+    /// Keep both copies under deterministic conflict names on both sides
+    KeepBoth,
+}
+
+impl From<ConflictPolicy> for Conflict {
+    fn from(policy: ConflictPolicy) -> Self {
+        match policy {
+            ConflictPolicy::Stop => Self::Stop,
+            ConflictPolicy::Newer => Self::Newer,
+            ConflictPolicy::Older => Self::Older,
+            ConflictPolicy::Larger => Self::Larger,
+            ConflictPolicy::Smaller => Self::Smaller,
+            ConflictPolicy::Left => Self::Left,
+            ConflictPolicy::Right => Self::Right,
+            ConflictPolicy::KeepBoth => Self::KeepBoth,
+        }
+    }
+}
 
 #[derive(clap::Args, Clone)]
 pub(super) struct Args {
@@ -35,9 +73,19 @@ pub(super) struct Args {
     #[arg(long)]
     delete: bool,
 
-    /// Merge additions and edits in both folders. Stop on conflicts and restore missing files.
-    #[arg(long, conflicts_with_all = ["delete", "force"])]
+    /// Merge additions and edits in both folders. Add --delete to propagate removals.
+    #[arg(long)]
     two_way: bool,
+
+    /// How --two-way handles conflicts [default: stop]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "stop",
+        requires = "two_way",
+        value_name = "POLICY"
+    )]
+    conflict: ConflictPolicy,
 
     /// Say what would be done, and do none of it
     #[arg(long)]
@@ -63,7 +111,7 @@ pub(super) struct Args {
 #[derive(clap::Args, Clone)]
 struct Care {
     /// Also delete excluded entries at the destination (requires --delete)
-    #[arg(long, requires = "delete")]
+    #[arg(long, requires = "delete", conflicts_with = "two_way")]
     delete_excluded: bool,
 
     /// Keep nothing of what is taken away or replaced. Without this it is
@@ -209,9 +257,34 @@ async fn two_way(
     let (mut a, mut b) = (Selection::new(rules), Selection::new(rules));
     let first = cp::sync_filtered(left, None, cp::Listing::Resuming, &mut a, json).await?;
     let second = cp::sync_filtered(right, None, cp::Listing::Resuming, &mut b, json).await?;
-    let pair = mux::sync::Pair::compare_filtered(state, (&first, &a), (&second, &b)).await?;
+    let policy = Policy {
+        delete: args.delete,
+        conflict: args.conflict.into(),
+    };
+    let pair =
+        mux::sync::Pair::compare_filtered_with(state, (&first, &a), (&second, &b), policy).await?;
+    if !args.dry_run {
+        pair.check_deletions(args.care.force)?;
+    }
     let mut reverse = args.clone();
     std::mem::swap(&mut reverse.source, &mut reverse.destination);
+    for (from_left, batch) in pair.conflict_batches()? {
+        let origin = if from_left {
+            args.source.as_str()
+        } else {
+            args.destination.as_str()
+        };
+        for (target_name, to) in [
+            (args.source.as_str(), left),
+            (args.destination.as_str(), right),
+        ] {
+            let mut copy_args = args.clone();
+            copy_args.source = origin.to_owned();
+            copy_args.destination = target_name.to_owned();
+            copy_args.delete = false;
+            direction(&copy_args, json, to, batch.input(), rules).await?;
+        }
+    }
     for (args, to, input) in [
         (args, right, pair.to_right()),
         (&reverse, left, pair.to_left()),

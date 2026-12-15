@@ -17,7 +17,7 @@ mod pair;
 use crate::store::{self, Folder, Trash};
 use crate::swarm::{self, Found, Node, Ticket};
 use crate::{engine, engine::Copied};
-pub use pair::Pair;
+pub use pair::{ConflictBatch, Pair};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};

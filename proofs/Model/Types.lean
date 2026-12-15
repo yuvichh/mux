@@ -66,23 +66,61 @@ inductive listing.fate.Fate where
 | InTheWay : listing.fate.Fate
 
 /-- [model::mirror::reconcile::State]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 6:0-13:1
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:0-14:1
     Visibility: public -/
 @[discriminant isize]
 inductive mirror.reconcile.State where
-| Missing : mirror.reconcile.State
+| Absent : mirror.reconcile.State
+| Deleted : mirror.reconcile.State
 | Original : mirror.reconcile.State
 | Changed : mirror.reconcile.State
 
 /-- [model::mirror::reconcile::Action]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:0-26:1
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 18:0-31:1
     Visibility: public -/
 @[discriminant isize]
 inductive mirror.reconcile.Action where
 | Keep : mirror.reconcile.Action
 | ToLeft : mirror.reconcile.Action
 | ToRight : mirror.reconcile.Action
+| DeleteLeft : mirror.reconcile.Action
+| DeleteRight : mirror.reconcile.Action
 | Conflict : mirror.reconcile.Action
+
+/-- [model::mirror::reconcile::Conflict]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 35:0-53:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mirror.reconcile.Conflict where
+| Stop : mirror.reconcile.Conflict
+| Left : mirror.reconcile.Conflict
+| Right : mirror.reconcile.Conflict
+| Newer : mirror.reconcile.Conflict
+| Older : mirror.reconcile.Conflict
+| Larger : mirror.reconcile.Conflict
+| Smaller : mirror.reconcile.Conflict
+| KeepBoth : mirror.reconcile.Conflict
+
+/-- [model::mirror::reconcile::Order]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 57:0-64:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mirror.reconcile.Order where
+| LeftGreater : mirror.reconcile.Order
+| RightGreater : mirror.reconcile.Order
+| EqualOrUnknown : mirror.reconcile.Order
+
+/-- [model::mirror::reconcile::Resolution]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 68:0-81:1
+    Visibility: public -/
+@[discriminant isize]
+inductive mirror.reconcile.Resolution where
+| Stop : mirror.reconcile.Resolution
+| KeepLeft : mirror.reconcile.Resolution
+| KeepRight : mirror.reconcile.Resolution
+| DeleteLeft : mirror.reconcile.Resolution
+| DeleteRight : mirror.reconcile.Resolution
+| KeepBoth : mirror.reconcile.Resolution
 
 /-- [model::mirror::step::Kind]
     Source: 'crates/model/src/mirror/step.rs', lines 11:0-18:1

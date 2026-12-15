@@ -710,8 +710,9 @@ with a tab between the step and the path. `.` is the destination itself.
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Say what would be done, and do none of it. |
-| `--two-way` | Merge files in two existing folders and stop if their edits conflict. |
-| `--delete` | Take away what the destination has and the source has not. Without it nothing is ever removed. |
+| `--two-way` | Merge files in two existing folders. Add `--delete` to propagate removals. |
+| `--conflict <POLICY>` | How `--two-way` handles conflicts: `stop`, `newer`, `older`, `larger`, `smaller`, `left`, `right` or `keep-both`. The default is `stop`. |
+| `--delete` | Take away what the destination has and the source has not. With `--two-way`, remove an unchanged copy whose counterpart was deleted since the last sync. Without it nothing is ever removed. |
 | `--include`, `--exclude`, `--exclude-from` | [Filter both listings](#filter-a-folder) before comparing them. |
 | `--delete-excluded` | With `--delete`, also remove excluded entries at the destination. |
 | `--force` | Go on though more than half of what the destination has would be removed. |
@@ -748,22 +749,42 @@ is permanent. Use a dry run before requesting deletions.
 ```sh
 mux sync ./projects gdrive://Projects --two-way --dry-run
 mux sync ./projects gdrive://Projects --two-way
+mux sync ./projects gdrive://Projects --two-way --delete --conflict keep-both
 ```
 
 Use two existing local, SSH or cloud folders. Use local paths for
 two folders on the same SSH server. Mux hashes every file on both
 sides with SHA-256, including during a dry run. This can download the
-entire remote folder. Mux reads files selected for replacement again
-before each direction to check for late edits. A new file is copied to
-the other folder. An edit replaces the other copy only when it still
-matches the last successful sync. Differing copies on the first run
-and conflicting edits stop both directions before writing. Resolve the
-differences and run again.
+entire remote folder. Mux reads files selected for replacement or
+removal again before each direction to check for late edits. A new file
+is copied to the other folder. An edit replaces the other copy only when
+it still matches the last successful sync.
 
-Missing files are restored. Two-way mode rejects `--delete`, `--force`,
-links, overlapping roots and ambiguous names. Keep both folders idle
-while syncing. Each direction has its own report. If the second fails,
-the first may already have copied files. Run the command again.
+Without `--delete`, missing files are restored from the other folder and
+nothing is ever removed. With `--delete`, removing a file that was
+present at the last sync removes the unchanged copy on the other side
+(into `.mux-trash` unless `--no-trash`). Deleting more than half of the
+files in either folder stops before either folder changes unless
+`--force` is given. Deleting a file while the other side edited it is a
+conflict.
+
+By default (`--conflict stop`), differing copies on the first run,
+conflicting edits and delete-vs-edit conflicts stop both directions
+before writing. Choose another `--conflict <POLICY>` to resolve them
+automatically:
+
+| Policy | How conflicts are resolved |
+| --- | --- |
+| `stop` | Default. Stop before changing either folder. |
+| `newer`, `older` | Keep the newer or older file by modification time. Stop on equal or missing times; preserve the edited file on delete-vs-edit. |
+| `larger`, `smaller` | Keep the larger or smaller file in bytes. Stop on equal sizes; preserve the edited file on delete-vs-edit. |
+| `left`, `right` | Let the first or second folder win, including propagating its deletion on delete-vs-edit. |
+| `keep-both` | Keep the newer copy (tie-broken deterministically by digest) at the original path and save the other copy on both sides as `<name>.conflict-<hash8><ext>`. Preserve the edited file on delete-vs-edit. |
+
+Two-way mode rejects `--delete-excluded`, links, overlapping roots and
+ambiguous names. Keep both folders idle while syncing. Each direction
+has its own report. If the second fails, the first may already have
+copied files. Run the command again.
 
 Mux saves only the common file hashes and relative paths locally under
 `MUX_STAGING/pairs` or in the user's mux staging cache. Keep that folder

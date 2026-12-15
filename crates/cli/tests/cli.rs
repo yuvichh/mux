@@ -1559,9 +1559,16 @@ fn failed_second_direction_preserves_the_last_common_digests_for_retry() {
             .output()
             .unwrap()
     };
-    for flag in ["--delete", "--force"] {
-        assert_eq!(sync(&[flag]).status.code(), Some(2));
-    }
+    assert_eq!(
+        sync(&["--delete", "--delete-excluded"]).status.code(),
+        Some(2)
+    );
+    let bad_conflict = mux(&root.join("no-key"))
+        .current_dir(root)
+        .args(["sync", "a", "b", "--conflict", "newer"])
+        .output()
+        .unwrap();
+    assert_eq!(bad_conflict.status.code(), Some(2));
     assert!(!root.join("stage").exists());
     let first = sync(&[]);
     assert!(first.status.success(), "{first:?}");
@@ -1625,4 +1632,254 @@ fn filters_leave_excluded_content_out_of_each_offered_manifest() {
         );
         assert!(!out.join("tree/cache").exists());
     }
+}
+
+#[test]
+fn two_way_delete_propagates_removals_with_trash_and_mass_delete_guard() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    for folder in ["a", "b"] {
+        std::fs::create_dir(root.join(folder)).unwrap();
+        for (name, body) in [("f1", "1"), ("f2", "2"), ("f3", "3"), ("f4", "4")] {
+            std::fs::write(root.join(folder).join(name), body).unwrap();
+        }
+    }
+    let run = |flags: &[&str]| {
+        mux(&key)
+            .current_dir(root)
+            .env("MUX_STAGING", root.join("stage"))
+            .args(["sync", "a", "b", "--two-way"])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&[]).status.success());
+
+    // Delete f1 in a, delete f2 in b, edit f3 in a, add f5 in b.
+    std::fs::remove_file(root.join("a/f1")).unwrap();
+    std::fs::remove_file(root.join("b/f2")).unwrap();
+    std::fs::write(root.join("a/f3"), "3-edited").unwrap();
+    std::fs::write(root.join("b/f5"), "5").unwrap();
+
+    // Dry run reports removals without changing either folder.
+    let dry = run(&["--delete", "--dry-run"]);
+    assert!(dry.status.success(), "{dry:?}");
+    assert!(root.join("b/f1").exists());
+    assert!(root.join("a/f2").exists());
+    assert!(!root.join("a/f5").exists());
+
+    // Real run propagates deletions to trash and merges the edits.
+    let done = run(&["--delete"]);
+    assert!(done.status.success(), "{done:?}");
+    assert!(!root.join("b/f1").exists());
+    assert!(!root.join("a/f2").exists());
+    assert_eq!(std::fs::read(root.join("b/f3")).unwrap(), b"3-edited");
+    assert_eq!(std::fs::read(root.join("a/f5")).unwrap(), b"5");
+    assert!(root.join("b/.mux-trash").is_dir());
+    assert!(root.join("a/.mux-trash").is_dir());
+
+    // Second run is idempotent.
+    let again = run(&["--delete"]);
+    assert!(again.status.success(), "{again:?}");
+    assert!(again.stdout.is_empty(), "{again:?}");
+
+    // Deleting more than half of a folder stops before either folder changes.
+    for name in ["f3", "f4", "f5"] {
+        std::fs::remove_file(root.join("a").join(name)).unwrap();
+    }
+    std::fs::write(root.join("b/extra"), "unsent").unwrap();
+    let stopped = run(&["--delete"]);
+    assert!(!stopped.status.success());
+    assert!(String::from_utf8_lossy(&stopped.stderr).contains("--force"));
+    assert!(root.join("b/f3").exists());
+    assert!(!root.join("a/extra").exists());
+
+    // With --force --no-trash, deletions proceed and b/extra still syncs to a.
+    let forced = run(&["--delete", "--force", "--no-trash"]);
+    assert!(forced.status.success(), "{forced:?}");
+    for name in ["f3", "f4", "f5"] {
+        assert!(!root.join("b").join(name).exists());
+    }
+    assert_eq!(std::fs::read(root.join("a/extra")).unwrap(), b"unsent");
+}
+
+#[test]
+fn two_way_conflict_policies_resolve_edits_and_delete_vs_edit() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(root.join(folder).join("sub")).unwrap();
+        std::fs::write(root.join(folder).join("sub/notes.txt"), "base").unwrap();
+    }
+    let run = |left: &str, right: &str, flags: &[&str]| {
+        mux(&key)
+            .current_dir(root)
+            .env("MUX_STAGING", root.join("stage"))
+            .args(["sync", left, right, "--two-way"])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    let set_time = |path: &std::path::Path, secs: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    assert!(run("a", "b", &[]).status.success());
+
+    // Equal mtime: newer stops rather than guessing; larger picks the longer file.
+    std::fs::write(root.join("a/sub/notes.txt"), "short").unwrap();
+    std::fs::write(root.join("b/sub/notes.txt"), "much-longer").unwrap();
+    set_time(&root.join("a/sub/notes.txt"), 1_700_000_000);
+    set_time(&root.join("b/sub/notes.txt"), 1_700_000_000);
+    assert!(!run("a", "b", &["--conflict", "newer"]).status.success());
+    let larger = run("a", "b", &["--conflict", "larger"]);
+    assert!(larger.status.success(), "{larger:?}");
+    assert_eq!(
+        std::fs::read(root.join("a/sub/notes.txt")).unwrap(),
+        b"much-longer"
+    );
+
+    // Strictly newer wins under --conflict newer.
+    std::fs::write(root.join("a/sub/notes.txt"), "newer-a").unwrap();
+    std::fs::write(root.join("b/sub/notes.txt"), "older-b").unwrap();
+    set_time(&root.join("a/sub/notes.txt"), 1_700_000_200);
+    set_time(&root.join("b/sub/notes.txt"), 1_700_000_100);
+    let newer = run("a", "b", &["--conflict", "newer"]);
+    assert!(newer.status.success(), "{newer:?}");
+    assert_eq!(
+        std::fs::read(root.join("b/sub/notes.txt")).unwrap(),
+        b"newer-a"
+    );
+
+    // Keep-both writes both versions symmetrically on both folders.
+    std::fs::write(root.join("a/sub/notes.txt"), "version-a").unwrap();
+    std::fs::write(root.join("b/sub/notes.txt"), "version-b").unwrap();
+    set_time(&root.join("a/sub/notes.txt"), 1_700_000_300);
+    set_time(&root.join("b/sub/notes.txt"), 1_700_000_400);
+    let dry = run("b", "a", &["--conflict", "keep-both", "--dry-run"]);
+    assert!(dry.status.success(), "{dry:?}");
+    assert_eq!(
+        std::fs::read(root.join("a/sub/notes.txt")).unwrap(),
+        b"version-a"
+    );
+    let kept = run("b", "a", &["--conflict", "keep-both"]);
+    assert!(kept.status.success(), "{kept:?}");
+    assert_eq!(
+        std::fs::read(root.join("a/sub/notes.txt")).unwrap(),
+        b"version-b"
+    );
+    assert_eq!(
+        std::fs::read(root.join("b/sub/notes.txt")).unwrap(),
+        b"version-b"
+    );
+    let mut a_entries: Vec<String> = std::fs::read_dir(root.join("a/sub"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let mut b_entries: Vec<String> = std::fs::read_dir(root.join("b/sub"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    a_entries.sort();
+    b_entries.sort();
+    assert_eq!(a_entries, b_entries);
+    assert_eq!(a_entries.len(), 2);
+    let conflict_file = a_entries
+        .iter()
+        .find(|n| {
+            n.starts_with("notes.conflict-")
+                && std::path::Path::new(n)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+        })
+        .unwrap();
+    assert_eq!(
+        std::fs::read(root.join("a/sub").join(conflict_file)).unwrap(),
+        b"version-a"
+    );
+    assert_eq!(
+        std::fs::read(root.join("b/sub").join(conflict_file)).unwrap(),
+        b"version-a"
+    );
+    let idempotent = run("a", "b", &["--conflict", "keep-both"]);
+    assert!(idempotent.status.success(), "{idempotent:?}");
+    assert!(idempotent.stdout.is_empty(), "{idempotent:?}");
+}
+
+#[test]
+fn two_way_delete_vs_edit_respects_conflict_policy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(root.join(folder).join("sub")).unwrap();
+        std::fs::write(root.join(folder).join("sub/notes.txt"), "base").unwrap();
+        std::fs::write(root.join(folder).join("sub/stay.txt"), "stay").unwrap();
+    }
+    let run = |flags: &[&str]| {
+        mux(&key)
+            .current_dir(root)
+            .env("MUX_STAGING", root.join("stage"))
+            .args(["sync", "a", "b", "--two-way"])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&[]).status.success());
+
+    // Delete-vs-edit conflicts on stop, keeps edit on keep-both, deletes on explicit side win.
+    std::fs::remove_file(root.join("a/sub/notes.txt")).unwrap();
+    std::fs::write(root.join("b/sub/notes.txt"), "edited-after-delete").unwrap();
+    assert!(!run(&["--delete"]).status.success());
+    let preserved = run(&["--delete", "--conflict", "keep-both"]);
+    assert!(preserved.status.success(), "{preserved:?}");
+    assert_eq!(
+        std::fs::read(root.join("a/sub/notes.txt")).unwrap(),
+        b"edited-after-delete"
+    );
+    std::fs::remove_file(root.join("a/sub/notes.txt")).unwrap();
+    std::fs::write(root.join("b/sub/notes.txt"), "deleted-by-left").unwrap();
+    let left_wins = run(&["--delete", "--conflict", "left"]);
+    assert!(left_wins.status.success(), "{left_wins:?}");
+    assert!(!root.join("b/sub/notes.txt").exists());
+}
+
+#[test]
+fn two_way_delete_keeps_excluded_files_and_their_baseline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    for folder in ["a", "b"] {
+        std::fs::create_dir_all(root.join(folder).join("cache")).unwrap();
+        std::fs::write(root.join(folder).join("cache/keep"), "cached").unwrap();
+        std::fs::write(root.join(folder).join("one"), "1").unwrap();
+        std::fs::write(root.join(folder).join("two"), "2").unwrap();
+    }
+    let run = |flags: &[&str]| {
+        mux(&key)
+            .current_dir(root)
+            .env("MUX_STAGING", root.join("stage"))
+            .args(["sync", "a", "b", "--two-way"])
+            .args(flags)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&[]).status.success());
+    std::fs::remove_file(root.join("a/one")).unwrap();
+    std::fs::remove_file(root.join("a/cache/keep")).unwrap();
+    let filtered = run(&["--delete", "--exclude", "cache/"]);
+    assert!(filtered.status.success(), "{filtered:?}");
+    assert!(!root.join("b/one").exists());
+    assert_eq!(std::fs::read(root.join("b/cache/keep")).unwrap(), b"cached");
+    // Unfiltered later run still knows cache/keep was in baseline and deletes it from b.
+    let later = run(&["--delete"]);
+    assert!(later.status.success(), "{later:?}");
+    assert!(!root.join("b/cache/keep").exists());
 }

@@ -3,13 +3,13 @@
 
 use super::Input;
 use crate::Location;
-use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Hash, Tree};
+use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, FileDigest, Hash, Tree};
 use crate::engine;
 use crate::filter;
-use crate::mirror::pair::{Files, Merge, Updates, merge_filtered};
-use crate::place::Source;
+use crate::mirror::pair::{ConflictCopy, Files, Merge, Policy, Updates, merge_filtered_with};
+use crate::place::{Capabilities, Description, Failure, Pending, Reader, Source};
 use anyhow::{Context, bail};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tempfile::NamedTempFile;
@@ -29,38 +29,198 @@ struct Side<'a> {
     tree: Arc<Tree>,
 }
 
+/// Conflict copies sourced from one side, ready to be written to both folders
+/// before either winning copy overwrites the original path.
+#[derive(Debug)]
+pub struct ConflictBatch {
+    sources: [Arc<dyn Source>; 1],
+    updates: Updates,
+}
+
+impl ConflictBatch {
+    /// Input carrying only the renamed conflict copies to add on a destination.
+    pub fn input(&self) -> Input<'_> {
+        Input {
+            selected: Some(Selection {
+                updates: &self.updates,
+                before: None,
+            }),
+            ..Input::places(&self.sources)
+        }
+    }
+}
+
 /// Keep the compared source and destination together with the plan.
 #[derive(Debug)]
 pub(super) struct Selection<'a> {
     pub(super) updates: &'a Updates,
-    before: &'a Side<'a>,
+    before: Option<&'a Side<'a>>,
 }
 
 impl Selection<'_> {
     /// An edited destination can still have its original size and timestamp.
-    /// Re-read only the files that this direction would overwrite.
+    /// Re-read only the files that this direction would overwrite or remove.
     pub(super) async fn unchanged(&self, current: Option<&Tree>) -> Result<bool, engine::Error> {
-        for (path, expected) in &self.updates.replace {
+        let mut checks = self
+            .updates
+            .replace
+            .iter()
+            .chain(&self.updates.remove)
+            .peekable();
+        if checks.peek().is_none() {
+            return Ok(true);
+        }
+        let Some(before) = self.before else {
+            return Ok(false);
+        };
+        for (path, expected) in checks {
             let Some(now) = current else { return Ok(false) };
             let find = |tree: &Tree| {
                 tree.entries()
                     .binary_search_by(|entry| entry.path.cmp(path))
             };
-            let (Ok(old), Ok(new)) = (find(&self.before.tree), find(now)) else {
+            let (Ok(old), Ok(new)) = (find(&before.tree), find(now)) else {
                 return Ok(false);
             };
-            if self.before.tree.entries()[old].kind != now.entries()[new].kind {
+            if before.tree.entries()[old].kind != now.entries()[new].kind {
                 return Ok(false);
             }
-            let source = &self.before.sources[0];
+            let source = &before.sources[0];
             let digest =
-                engine::inspect::stream(source.as_ref(), &self.before.tree, old, |_| Ok(()))
-                    .await?;
+                engine::inspect::stream(source.as_ref(), &before.tree, old, |_| Ok(())).await?;
             if digest != *expected {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+}
+
+/// Present selected entries of a source under new conflict paths.
+#[derive(Debug)]
+struct RenamedSource {
+    source: Arc<dyn Source>,
+    specs: Vec<RenamedEntry>,
+}
+
+#[derive(Debug)]
+enum RenamedEntry {
+    Dir(usize),
+    File {
+        orig: usize,
+        path: String,
+        digest: FileDigest,
+    },
+}
+
+impl RenamedSource {
+    fn new(source: Arc<dyn Source>, tree: &Tree, copies: &[&ConflictCopy]) -> anyhow::Result<Self> {
+        let mut dirs = BTreeSet::from([0usize]);
+        let mut file_specs = Vec::with_capacity(copies.len());
+        for copy in copies {
+            let orig = tree
+                .entries()
+                .binary_search_by(|e| e.path.as_str().cmp(copy.source.as_str()))
+                .ok()
+                .context("Conflict source disappeared from snapshot.")?;
+            for (i, _) in copy.source.match_indices('/') {
+                let parent = &copy.source[..i];
+                let idx = tree
+                    .entries()
+                    .binary_search_by(|e| e.path.as_str().cmp(parent))
+                    .ok()
+                    .context("Conflict parent directory missing from snapshot.")?;
+                dirs.insert(idx);
+            }
+            file_specs.push((
+                copy.path.clone(),
+                RenamedEntry::File {
+                    orig,
+                    path: copy.path.clone(),
+                    digest: copy.digest,
+                },
+            ));
+        }
+        let mut items: Vec<(String, RenamedEntry)> = dirs
+            .into_iter()
+            .filter(|&i| i != 0)
+            .map(|i| (tree.entries()[i].path.clone(), RenamedEntry::Dir(i)))
+            .chain(file_specs)
+            .collect();
+        items.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let mut specs = Vec::with_capacity(items.len() + 1);
+        specs.push(RenamedEntry::Dir(0));
+        specs.extend(items.into_iter().map(|(_, spec)| spec));
+        Ok(Self { source, specs })
+    }
+
+    fn orig(&self, file: usize) -> Result<usize, Failure> {
+        match self.specs.get(file) {
+            Some(RenamedEntry::Dir(orig) | RenamedEntry::File { orig, .. }) => Ok(*orig),
+            None => Err(Failure::Absent(format!("there is no file {file}"))),
+        }
+    }
+}
+
+impl Source for RenamedSource {
+    fn capabilities(&self) -> Capabilities {
+        self.source.capabilities()
+    }
+
+    fn describe(&self) -> Pending<'_, Description> {
+        Box::pin(async move {
+            let whole = self.source.describe().await?;
+            let missing =
+                |place: usize| Failure::Fatal(format!("the source has no entry {place} to pick"));
+            let mut entries = Vec::with_capacity(self.specs.len());
+            let mut known = Vec::with_capacity(self.specs.len());
+            for spec in &self.specs {
+                match spec {
+                    RenamedEntry::Dir(orig) => {
+                        let entry = whole.entries.get(*orig).ok_or_else(|| missing(*orig))?;
+                        let info = whole.known.get(*orig).ok_or_else(|| missing(*orig))?;
+                        entries.push(entry.clone());
+                        known.push(info.clone());
+                    }
+                    RenamedEntry::File { orig, path, digest } => {
+                        let (mut entry, meta) = whole
+                            .entries
+                            .get(*orig)
+                            .ok_or_else(|| missing(*orig))?
+                            .clone();
+                        let mut info = whole
+                            .known
+                            .get(*orig)
+                            .ok_or_else(|| missing(*orig))?
+                            .clone();
+                        entry.path.clone_from(path);
+                        info.digest = Some(*digest);
+                        info.validator = digest.to_string().into_bytes();
+                        entries.push((entry, meta));
+                        known.push(info);
+                    }
+                }
+            }
+            Ok(Description {
+                name: whole.name,
+                entries,
+                known,
+            })
+        })
+    }
+
+    fn open(&self, file: usize, offset: u64, len: u64) -> Pending<'_, Box<dyn Reader>> {
+        match self.orig(file) {
+            Ok(orig) => self.source.open(orig, offset, len),
+            Err(failure) => Box::pin(std::future::ready(Err(failure))),
+        }
+    }
+
+    fn read(&self, file: usize, offset: u64, len: u32) -> Pending<'_, Vec<u8>> {
+        match self.orig(file) {
+            Ok(orig) => self.source.read(orig, offset, len),
+            Err(failure) => Box::pin(std::future::ready(Err(failure))),
+        }
     }
 }
 
@@ -129,27 +289,46 @@ impl<'a> Pair<'a> {
         right: &'a [Arc<dyn Source>],
     ) -> anyhow::Result<Self> {
         let all = filter::Selection::default();
-        Self::compare_filtered(path, (left, &all), (right, &all)).await
+        Self::compare_filtered_with(path, (left, &all), (right, &all), Policy::default()).await
     }
 
-    /// Compare two selected snapshots. Carry forward the previous digest
-    /// for every excluded file until both sides are compared again.
+    /// Compare two selected snapshots under the default policy.
     ///
     /// # Errors
     ///
     /// As for [`Self::compare`].
     pub async fn compare_filtered(
         path: PathBuf,
+        left: (&'a [Arc<dyn Source>], &filter::Selection),
+        right: (&'a [Arc<dyn Source>], &filter::Selection),
+    ) -> anyhow::Result<Self> {
+        Self::compare_filtered_with(path, left, right, Policy::default()).await
+    }
+
+    /// Compare two selected snapshots under `policy`. Carry forward the
+    /// previous digest for every excluded file until both sides are compared again.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::compare`].
+    pub async fn compare_filtered_with(
+        path: PathBuf,
         (left, first_walk): (&'a [Arc<dyn Source>], &filter::Selection),
         (right, second_walk): (&'a [Arc<dyn Source>], &filter::Selection),
+        policy: Policy,
     ) -> anyhow::Result<Self> {
         let last = read(&path)
             .with_context(|| format!("Cannot read the last sync. Check {}", path.display()))?;
         let ((a, first), (b, second)) = tokio::try_join!(snapshot(left), snapshot(right))?;
-        let plan = merge_filtered((&a, &first, first_walk), (&b, &second, second_walk), last);
+        let plan = merge_filtered_with(
+            (&a, &first, first_walk),
+            (&b, &second, second_walk),
+            last,
+            policy,
+        );
         if !plan.conflicts.is_empty() {
             bail!(
-                "Two-way sync conflict at {:?}. Resolve the differences and retry. Neither folder was changed.",
+                "Two-way sync conflict at {:?}. Resolve the differences or choose a --conflict policy, then retry. Neither folder was changed.",
                 plan.conflicts
             );
         }
@@ -167,26 +346,96 @@ impl<'a> Pair<'a> {
         })
     }
 
-    /// The selected files from the first folder.
-    pub fn to_right(&self) -> Input<'_> {
+    /// Check the >50% mass-deletion guard across both sides before mutating
+    /// either folder.
+    ///
+    /// # Errors
+    ///
+    /// Stops before either direction runs if either side would lose more than
+    /// half of its files without `--force`.
+    pub fn check_deletions(&self, force: bool) -> anyhow::Result<()> {
+        if force {
+            return Ok(());
+        }
+        for (side, remove) in [
+            (&self.right, &self.plan.to_right.remove),
+            (&self.left, &self.plan.to_left.remove),
+        ] {
+            let had = side
+                .tree
+                .entries()
+                .iter()
+                .skip(1)
+                .filter(|entry| entry.is_file())
+                .count();
+            if remove.len() * 2 > had {
+                bail!(
+                    "This would remove {} of the {} files in one folder, which is more than half. \
+                     If the deletions are intended, pass --force. Neither folder was changed.",
+                    remove.len(),
+                    had
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Conflict copies to materialize on both folders before winners overwrite
+    /// the original paths, tagged with whether the bytes come from the first folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a conflict source is missing from its snapshot.
+    pub fn conflict_batches(&self) -> anyhow::Result<Vec<(bool, ConflictBatch)>> {
+        let mut batches = Vec::new();
+        for (from_left, side) in [(true, &self.left), (false, &self.right)] {
+            let group: Vec<&ConflictCopy> = self
+                .plan
+                .conflict_copies
+                .iter()
+                .filter(|c| c.from_left == from_left)
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            let source = side
+                .sources
+                .first()
+                .context("Missing source for conflict copy.")?;
+            let renamed = Arc::new(RenamedSource::new(Arc::clone(source), &side.tree, &group)?);
+            let mut updates = Updates::default();
+            for copy in group {
+                updates.files.insert(copy.path.clone(), copy.digest);
+            }
+            batches.push((
+                from_left,
+                ConflictBatch {
+                    sources: [renamed],
+                    updates,
+                },
+            ));
+        }
+        Ok(batches)
+    }
+
+    fn direction<'b>(from: &'b Side<'b>, to: &'b Side<'b>, updates: &'b Updates) -> Input<'b> {
         Input {
             selected: Some(Selection {
-                updates: &self.plan.to_right,
-                before: &self.right,
+                updates,
+                before: Some(to),
             }),
-            ..Input::places(self.left.sources)
+            ..Input::places(from.sources)
         }
     }
 
-    /// The selected files from the second folder.
+    /// The selected updates and removals for the second folder.
+    pub fn to_right(&self) -> Input<'_> {
+        Self::direction(&self.left, &self.right, &self.plan.to_right)
+    }
+
+    /// The selected updates and removals for the first folder.
     pub fn to_left(&self) -> Input<'_> {
-        Input {
-            selected: Some(Selection {
-                updates: &self.plan.to_left,
-                before: &self.left,
-            }),
-            ..Input::places(self.right.sources)
-        }
+        Self::direction(&self.right, &self.left, &self.plan.to_left)
     }
 
     /// Publish a baseline only after both directions have succeeded.
@@ -349,6 +598,64 @@ mod tests {
                     remove: false,
                     trash: false,
                     force: false,
+                    limits: engine::Options::default(),
+                },
+                Arc::new(|_| {}),
+                |_| {},
+            )
+            .await;
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_late_destination_edit_is_not_deleted_by_two_way_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join("pair.json");
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        for root in [&a, &b] {
+            std::fs::create_dir(root).unwrap();
+            std::fs::write(root.join("file"), b"one").unwrap();
+            std::fs::write(root.join("stay"), b"keep").unwrap();
+        }
+        Pair::compare(state.clone(), &folder(&a), &folder(&b))
+            .await
+            .unwrap()
+            .save()
+            .unwrap();
+        std::fs::remove_file(a.join("file")).unwrap();
+        let left = folder(&a);
+        let right = folder(&b);
+        let all = filter::Selection::default();
+        let pair = Pair::compare_filtered_with(
+            state,
+            (&left, &all),
+            (&right, &all),
+            Policy {
+                delete: true,
+                conflict: crate::mirror::reconcile::Conflict::Stop,
+            },
+        )
+        .await
+        .unwrap();
+        let path = b.join("file");
+        let time = path.metadata().unwrap().modified().unwrap();
+        std::fs::write(&path, b"new").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let result = pair
+            .to_right()
+            .sync(
+                &b,
+                &super::super::Options {
+                    remove: true,
+                    trash: false,
+                    force: true,
                     limits: engine::Options::default(),
                 },
                 Arc::new(|_| {}),

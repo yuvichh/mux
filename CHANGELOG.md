@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Propagate deletions in `mux sync --two-way --delete` with trash and
+  mass-deletion protection, and resolve two-way conflicts with
+  `--conflict` (`stop`, `newer`, `older`, `larger`, `smaller`, `left`,
+  `right`, `keep-both`).
 - Filter copies, syncs and offers with `--include`, `--exclude` and
   `--exclude-from`. Sync protects excluded files from deletion by default.
 - Upload binary files and folders to Google Drive with `mux cp`. Rerun
