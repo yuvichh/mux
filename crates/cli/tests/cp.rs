@@ -1661,3 +1661,24 @@ async fn interrupted_ticket_sync_resumes_verified_web_chunks_under_the_chosen_na
     assert_eq!(std::fs::read(&to).unwrap(), file);
     node.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn inspection_streams_a_web_file_and_fails_on_a_cut_stream() {
+    let bytes = file();
+    let server = Server::start(serving(bytes.clone())).await;
+    let url = server.url("/sample.bin");
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("renamed.bin");
+    std::fs::write(&path, &bytes).unwrap();
+    let cat = mux(["cat", &url]).await;
+    assert!(cat.status.success(), "{}", said(&cat));
+    assert_eq!(cat.stdout, bytes);
+    let check = mux(["check", &url, text(&path)]).await;
+    assert!(check.status.success(), "{}", said(&check));
+    assert_eq!(result(&check), ["match", "."]);
+    server.fail(Fault::Cut(512), 8);
+    let cut = mux(["hash", &url, "--json"]).await;
+    assert!(!cut.status.success(), "{}", said(&cut));
+    let error: serde_json::Value = serde_json::from_slice(&cut.stdout).unwrap();
+    assert_eq!(error["event"], "error");
+}

@@ -1,7 +1,7 @@
 # Commands
 
 This describes the commands of release 0.5.
-Drive uploads, remote sync and two-way sync
+Drive uploads, remote sync, two-way sync and file inspection
 are available in the source tree after 0.5.0. Release 0.4 talks to this
 version, and knows nothing of cloud storage. Release 0.3 had `cp`, `sync`
 and `probe`, with tickets that carried no secret, and it does not talk to
@@ -550,6 +550,30 @@ each other too. There is a `holder` line for each machine the ticket names:
 that did not answer. If the ticket names web addresses, each has an
 `origin` line that says whether a copy would read from it, and if not, why.
 
+## Inspect files
+
+```sh
+mux ls gdrive://Projects
+mux cat s3://my-bucket/site/index.html > index.html
+mux hash ./photos
+mux check ./photos gdrive://Archive/Photos
+```
+
+- `mux ls PLACE` lists kind, bytes and relative path recursively.
+- `mux cat FILE` streams one file to standard output. With `--json`,
+  decode each chunk of base64 separately and concatenate the bytes.
+  A failed read can leave partial output. Check the exit status before
+  using it.
+- `mux hash PLACE` reads each regular file and prints its SHA-256 and
+  path, separated by a tab.
+- `mux check LEFT RIGHT` compares paths, types, symbolic link targets and
+  file contents. It reads matching-size files on both sides and ignores
+  timestamps, permissions and sync trash. Differences give exit code 1.
+  A comparison stops if the listing is incomplete.
+
+These commands read local, SSH and cloud places. A web address can stand
+for a file. Fetch a ticket first with `mux get`.
+
 ## `mux sync`
 
 ```console
@@ -746,6 +770,10 @@ field away or changes what one means.
 | `step` | One thing a sync does, or would do with `--dry-run`. | `step` and `path`, as on standard output without `--json` |
 | `synced` | A sync is finished. | `source`, `destination`, how many paths got each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files added or replaced, `fetched` bytes read from suppliers, `kept` bytes reused in those files, and `trash` holding replacements and deletions (or `null`) |
 | `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files to add or replace, and `stopped` with the reason a safety check would halt the sync or null |
+| `entry` | An item listed by `mux ls`. | `path`, `kind`, `bytes` |
+| `data` | A piece of a file from `mux cat`. | `base64` |
+| `hash` | A digest from `mux hash`. | `path`, `digest` |
+| `comparison` | A path compared by `mux check`. | `path`, `equal` |
 | `error` | The command failed. It is the last line. | `code`, the exit code; `kind`, the same in a word; `message`; `hint`, or `null` |
 
 `checked` is `verified`, `consistent` or `already there`, as on standard

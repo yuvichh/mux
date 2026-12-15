@@ -508,3 +508,28 @@ fn two_way_ssh_merges_independent_edits_and_refuses_a_trash_link() {
             .is_none()
     );
 }
+
+#[test]
+fn inspection_reads_sftp_files_and_compares_link_targets() {
+    let Some(trial) = Trial::new() else { return };
+    let remote = trial.site();
+    let path = format!("{remote}/assets/note.txt");
+    let listed = trial.mux(&["ls", &remote]);
+    assert!(listed.status.success(), "{}", text(&listed.stderr));
+    assert!(text(&listed.stdout).contains("file\t6\tassets/note.txt"));
+    assert!(text(&listed.stdout).contains("link\t0\tlatest"));
+    let cat = trial.mux(&["cat", &path]);
+    assert_eq!(cat.stdout, b"a note");
+    let hash = trial.mux(&["hash", &path, "--json"]);
+    let local = trial.mux(&["hash", "site/assets/note.txt", "--json"]);
+    assert!(hash.status.success(), "{}", text(&hash.stderr));
+    assert_eq!(hash.stdout, local.stdout);
+    let check = trial.mux(&["check", "site", &remote]);
+    assert!(check.status.success(), "{}", text(&check.stderr));
+    let copy = trial.path("other");
+    std::fs::create_dir(&copy).unwrap();
+    std::os::unix::fs::symlink("assets/note.txt", copy.join("latest")).unwrap();
+    let mismatch = trial.mux(&["check", "other", &remote]);
+    assert_eq!(mismatch.status.code(), Some(1));
+    assert!(text(&mismatch.stdout).contains("different\tlatest"));
+}
