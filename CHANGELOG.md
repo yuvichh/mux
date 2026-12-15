@@ -3,6 +3,11 @@
 What changed for someone who uses `mux`, release by release. The newest is
 first. Each line names the pull request that made the change.
 
+## Unreleased
+
+- Upload binary files and folders to Google Drive with `mux cp`. Rerun
+  interrupted uploads to resume. Mux checks Drive's SHA-256 on completion.
+
 ## 0.5.0
 
 [Release notes and downloads](https://github.com/yuvichh/mux/releases/tag/v0.5.0)

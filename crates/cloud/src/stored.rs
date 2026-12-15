@@ -4,7 +4,8 @@ use fs::Folder;
 use model::artifact::{EntryKind, Hash, Timestamp, Tree};
 use model::object::{self, Ask, Here, Known, Start};
 use model::place::{
-    Begun, Capabilities, Description, Expected, Failure, Naming, Pending, Reader, Sink, Source,
+    Arrived, Begun, Capabilities, Description, Expected, Failure, Naming, Pending, Reader, Sink,
+    Source,
 };
 use opendal::ErrorKind;
 use std::collections::HashMap;
@@ -17,7 +18,7 @@ use tokio::runtime::Handle;
 /// How many bytes of a file are read from this machine and handed to the
 /// store at a time, which is also the size of the parts a large object is
 /// sent in. A store takes no part smaller than 5 MiB but the last.
-const PART: usize = 8 * 1024 * 1024;
+pub(crate) const PART: usize = 8 * 1024 * 1024;
 
 /// How many parts of one object are on their way at a time.
 const PARTS_AT_ONCE: usize = 4;
@@ -39,9 +40,8 @@ const TIME: &str = "mtime";
 /// the engine says it is whole. What is in the store is then always a whole
 /// file that has been checked as far as the transfer checks.
 ///
-/// A store has no folders of its own, no links and no permissions. A link
-/// is left out, an empty folder is not made, and a file keeps its time and
-/// nothing else.
+/// Drive keeps empty folders. Buckets infer folders from object names.
+/// Both keep file modification times and leave out links and permissions.
 ///
 /// It is made, and its calls are made, where a Tokio runtime with more than
 /// one thread is running: a call waits here for what that runtime sends.
@@ -67,6 +67,7 @@ struct Inner {
     /// when it was looked at, which is done once.
     current: OnceLock<Vec<bool>>,
     runtime: Handle,
+    progress: Arrived,
 }
 
 impl Stored {
@@ -83,10 +84,7 @@ impl Stored {
     ///
     /// Panics if it is not called from within a Tokio runtime.
     pub fn inside(store: &Store, tree: Arc<Tree>, dir: &str, staging: &Path) -> Self {
-        let root = match dir {
-            "" => tree.name().to_owned(),
-            dir => format!("{dir}/{}", tree.name()),
-        };
+        let root = crate::join(dir, tree.name());
         let capability = store.operator.info().capability();
         Self(Arc::new(Inner {
             store: store.clone(),
@@ -98,6 +96,7 @@ impl Stored {
             keeps_times: capability.write_with_user_metadata,
             current: OnceLock::new(),
             runtime: Handle::current(),
+            progress: Arrived::default(),
             root,
             tree,
         }))
@@ -116,14 +115,14 @@ impl Stored {
     fn key(&self, file: usize) -> String {
         let path = self.0.tree.entries().get(file).map(|entry| &entry.path);
         match path {
-            Some(path) if !path.is_empty() => format!("{}/{path}", self.0.root),
+            Some(path) if !path.is_empty() => crate::join(&self.0.root, path),
             _ => self.0.root.clone(),
         }
     }
 
     /// How the object of entry `file` is written.
     fn named(&self, file: usize) -> String {
-        format!("{}/{}", self.0.store.before, self.key(file))
+        self.0.store.named(&self.key(file))
     }
 
     fn size(&self, file: usize) -> u64 {
@@ -169,13 +168,28 @@ impl Stored {
     /// Nothing is seen of it there until all of it has arrived.
     async fn send(self, file: usize) -> Result<(), Failure> {
         let (key, place, size) = (self.key(file), self.named(file), self.size(file));
+        let recorded = self.0.tree.metadata(file).and_then(|kept| kept.modified);
+        if let Some(drive) = &self.0.store.drive {
+            drive
+                .upload(crate::drive::Upload {
+                    key: &key,
+                    folder: &self.0.made,
+                    file,
+                    size,
+                    modified: recorded,
+                    staging: &self.0.staging,
+                    progress: &self.0.progress,
+                })
+                .await?;
+            self.set_there(file);
+            return Ok(());
+        }
         let refused = self.0.store.refused;
         let wrong = move |e: opendal::Error| failure(&e, &place, "written", refused);
 
         let mut writing = self.0.store.operator.writer_with(&key);
         // One request for a small file, and parts for a large one.
         writing = writing.chunk(PART).concurrent(PARTS_AT_ONCE);
-        let recorded = self.0.tree.metadata(file).and_then(|kept| kept.modified);
         if let Some(at) = recorded.filter(|_| self.0.keeps_times) {
             writing = writing.user_metadata([(TIME.to_owned(), Self::time_kept(at))]);
         }
@@ -205,11 +219,13 @@ impl Stored {
                 }
             };
             sent += bytes.len() as u64;
+            let count = bytes.len();
             if let Err(e) = writer.write(bytes).await {
                 // What the store was sent of it is thrown away there.
                 let _ = writer.abort().await;
                 return Err(wrong(e));
             }
+            self.0.progress.add(count);
         }
         writer.close().await.map_err(&wrong)?;
         self.set_there(file);
@@ -225,6 +241,22 @@ impl Stored {
     async fn look(self) -> Result<Vec<bool>, Failure> {
         let tree = &self.0.tree;
         let mut current = vec![false; tree.entries().len()];
+        if let Some(drive) = &self.0.store.drive {
+            for (file, entry) in tree
+                .entries()
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.is_file())
+            {
+                if let Some(time) = tree.metadata(file).and_then(|m| m.modified)
+                    && let Some(found) = drive.find(&self.key(file)).await?
+                {
+                    current[file] = found.size()? == entry.size()
+                        && model::mirror::same_time(Some(time), found.modified(), true);
+                }
+            }
+            return Ok(current);
+        }
         if !self.0.keeps_times {
             return Ok(current);
         }
@@ -237,7 +269,7 @@ impl Stored {
         if one_file {
             sizes.insert(self.0.root.clone(), self.size(0));
         } else {
-            let below = format!("{}/", self.0.root);
+            let below = crate::prefix(&self.0.root);
             let listed = match store.list_with(&below).recursive(true).await {
                 Ok(listed) => listed,
                 Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
@@ -300,6 +332,12 @@ impl Stored {
     /// gives.
     async fn has_an_object_of_the_size(self, file: usize) -> Result<bool, Failure> {
         let (key, place) = (self.key(file), self.named(file));
+        if let Some(drive) = &self.0.store.drive {
+            return Ok(match drive.find(&key).await? {
+                Some(found) => found.size()? == self.size(file),
+                None => false,
+            });
+        }
         match self.0.store.operator.stat(&key).await {
             Ok(found) => Ok(found.is_file() && found.content_length() == self.size(file)),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
@@ -364,6 +402,19 @@ impl Sink for Stored {
         expected: &Expected<'_>,
         examined: &(dyn Fn(u64) + Sync),
     ) -> Result<Begun, Failure> {
+        if self.0.store.drive.is_some() {
+            let this = self.clone();
+            self.wait(async move {
+                if let Some(drive) = &this.0.store.drive {
+                    for (index, entry) in this.0.tree.entries().iter().enumerate() {
+                        if entry.kind == EntryKind::Directory {
+                            drive.directory(&this.key(index), true).await?;
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+        }
         let mut begun = self.0.made.begin(expected, examined)?;
         let tree = &self.0.tree;
         let files = tree.entries().iter().enumerate();
@@ -421,7 +472,13 @@ impl Sink for Stored {
     }
 
     fn read_back(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
-        self.0.made.read_back(file, offset, len)
+        let data = self.0.made.read_back(file, offset, len)?;
+        self.0.progress.add(data.len());
+        Ok(data)
+    }
+
+    fn commit_progress(&self) -> u64 {
+        self.0.progress.so_far()
     }
 
     fn notes(&self, file: usize, limit: usize) -> Result<Vec<u8>, Failure> {

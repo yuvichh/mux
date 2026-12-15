@@ -174,3 +174,13 @@ fn same_manner(a: Recorded<'_>, b: Recorded<'_>) -> bool {
         EntryKind::Symlink { .. } => true,
     }
 }
+
+/// Compares the times at the precision supported by a store.
+pub fn same_time(
+    a: Option<crate::artifact::Timestamp>,
+    b: Option<crate::artifact::Timestamp>,
+    drive: bool,
+) -> bool {
+    let precision = if drive { 1_000_000 } else { 1 };
+    matches!((a,b),(Some(x),Some(y)) if x.seconds==y.seconds && x.nanos/precision==y.nanos/precision)
+}

@@ -52,6 +52,8 @@ impl Trial {
             .env("AWS_SHARED_CREDENTIALS_FILE", self.path("no-credentials"))
             .env("AWS_CONFIG_FILE", self.path("no-config"));
         for name in [
+            "MUX_GDRIVE_ACCESS_TOKEN",
+            "MUX_GDRIVE_REFRESH_TOKEN",
             "AWS_ACCESS_KEY_ID",
             "AWS_SECRET_ACCESS_KEY",
             "AWS_SESSION_TOKEN",
@@ -243,12 +245,12 @@ async fn what_is_not_in_a_bucket_ends_with_3_and_what_cannot_be_asked_of_one_wit
         .await;
     assert_eq!(mirrored.status.code(), Some(2), "{}", said(&mirrored));
 
-    // A drive is copied from, and not to yet.
+    // An upload requires a token, even when the source bucket is public.
     let to_a_drive = trial
         .mux(&["cp", "s3://box/site", "gdrive://new/"], &[])
         .await;
-    assert_eq!(to_a_drive.status.code(), Some(2), "{}", said(&to_a_drive));
-    assert!(said(&to_a_drive).contains("copying to a drive is not there yet"));
+    assert_eq!(to_a_drive.status.code(), Some(1), "{}", said(&to_a_drive));
+    assert!(said(&to_a_drive).contains("MUX_GDRIVE_ACCESS_TOKEN"));
 }
 
 impl Trial {

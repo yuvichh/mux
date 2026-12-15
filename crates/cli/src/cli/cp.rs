@@ -163,7 +163,7 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
             _ => {
                 return misuse(format!(
                     "`cp` cannot copy from {} to {written}. It copies into a folder, to a \
-                     machine reached by SSH, to a bucket, or to `peer:`, which offers a file \
+                     machine reached by SSH, to cloud storage, or to `peer:`, which offers a file \
                      or a folder to other machines.",
                     source.in_a_message()
                 ));
@@ -540,24 +540,18 @@ const AT_ONCE_AWAY: usize = 32;
 impl Away {
     /// Reaches the store `place` is in, if `sources` can be copied to one.
     async fn reach(place: &mux::Cloud, args: &Args, sources: &[Location]) -> anyhow::Result<Self> {
-        if place.scheme == "gdrive" {
-            return misuse(
-                "copying to a drive is not there yet. A drive is copied from, and a bucket \
-                 (`s3://`, `gs://`, `az://`) is copied to.",
-            );
-        }
         if sources
             .iter()
             .any(|source| matches!(source, Location::Ticket(_)))
         {
             return misuse(
                 "what a ticket names is fetched into a folder of this machine. Copying it on to \
-                 a bucket is not there yet: fetch it here, and copy the folder.",
+                 cloud storage requires fetching it here first and copying the folder.",
             );
         }
         if args.seed {
             return misuse(
-                "--seed offers what was copied to this machine, and this copy goes to a bucket",
+                "--seed offers what was copied to this machine, and this copy goes to cloud storage",
             );
         }
         let store = mux::cloud::Store::reach(place).await?;
@@ -951,7 +945,7 @@ impl Copy<'_> {
             let left_out = made.get().map_or(0, |place| place.left_out());
             if left_out > 0 {
                 eprintln!(
-                    "note: left out {}, which a bucket has nothing to hold as",
+                    "note: left out {}, which cloud storage cannot represent",
                     ui::plural(left_out, "link")
                 );
             }

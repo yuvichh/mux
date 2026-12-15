@@ -101,7 +101,7 @@ impl Found {
 }
 
 /// A time as a store gives it, as a manifest records one.
-fn time(at: opendal::raw::Timestamp) -> Timestamp {
+pub(crate) fn time(at: opendal::raw::Timestamp) -> Timestamp {
     let at = SystemTime::from(at);
     match at.duration_since(UNIX_EPOCH) {
         Ok(since) => Timestamp {

@@ -16,6 +16,7 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct Store {
     pub(crate) operator: Operator,
+    pub(crate) drive: Option<std::sync::Arc<crate::drive::Drive>>,
     /// How the store is written, before a path in it: `s3://bucket`.
     pub(crate) before: String,
     /// What to do when the store refuses access.
@@ -25,12 +26,21 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn named(&self, key: &str) -> String {
+        if self.before.ends_with('/') {
+            format!("{}{key}", self.before)
+        } else {
+            crate::join(&self.before, key)
+        }
+    }
+
     /// A store that is reached already, as `operator` reaches it, for the
     /// place `place`. The root of `operator` is the bucket of `place`, or
     /// what it has for one.
     pub fn over(operator: Operator, place: &Cloud) -> Self {
         Self {
             operator,
+            drive: None,
             before: before(place),
             refused: "",
             unsigned: false,
@@ -74,6 +84,9 @@ impl Store {
     ///
     /// Returns a failure if the store cannot be reached or refuses.
     pub async fn is_folder(&self, path: &str) -> Result<bool, Failure> {
+        if let Some(drive) = &self.drive {
+            return Ok(drive.find(path).await?.is_some_and(|item| item.folder()));
+        }
         let prefix = format!("{path}/");
         let below = self.operator.list_with(&prefix).limit(1);
         match below.await {
@@ -133,7 +146,7 @@ const GCS_REFUSED: &str = "A key is read from the file GOOGLE_APPLICATION_CREDEN
      from what `gcloud auth application-default login` leaves on this machine.";
 const AZURE_REFUSED: &str = "The account is read from AZURE_STORAGE_ACCOUNT, and its key from \
      AZURE_STORAGE_KEY or a token from AZURE_STORAGE_SAS_TOKEN, as `az` reads them.";
-const DRIVE_REFUSED: &str = "A token that is still good is needed in MUX_GDRIVE_ACCESS_TOKEN, \
+pub(crate) const DRIVE_REFUSED: &str = "A token that is still good is needed in MUX_GDRIVE_ACCESS_TOKEN, \
      or a refresh token in MUX_GDRIVE_REFRESH_TOKEN with MUX_GDRIVE_CLIENT_ID and \
      MUX_GDRIVE_CLIENT_SECRET.";
 
@@ -171,6 +184,10 @@ pub(crate) async fn store(
     let context = OperationContext::new().with_http_transport(transport);
     Ok(Store {
         operator: store.with_context(context),
+        drive: (place.scheme == "gdrive")
+            .then(|| crate::drive::Drive::new(said))
+            .transpose()?
+            .map(std::sync::Arc::new),
         before: before(place),
         refused,
         unsigned,

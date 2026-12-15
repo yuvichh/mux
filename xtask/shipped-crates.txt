@@ -140,6 +140,7 @@ jiff-tzdb-platform: x86_64-pc-windows-msvc
 lazy_static
 libc
 libm
+linux-raw-sys: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 litemap
 log
 lru
@@ -232,6 +233,7 @@ ring
 rsa
 rust-ini
 rustc-hash
+rustix: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin
 rustls
 rustls-native-certs: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 rustls-pki-types
@@ -278,6 +280,7 @@ sync_wrapper
 synstructure
 system-configuration: x86_64-apple-darwin, aarch64-apple-darwin
 system-configuration-sys: x86_64-apple-darwin, aarch64-apple-darwin
+tempfile
 thiserror
 thiserror-impl
 thread_local

@@ -1,0 +1,442 @@
+//! Drive v3 over a loopback socket. Each case scripts the exact sequence
+//! of responses, including a disconnect between two commands.
+use super::*;
+use crate::stored::PART;
+use fs::Folder;
+use model::artifact::DEFAULT_CHUNK_SIZE;
+use ring::digest::{SHA256, digest};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+async fn server() -> (Drive, TcpListener) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut drive =
+        Drive::new(&|name| (name == "MUX_GDRIVE_ACCESS_TOKEN").then(|| "test".to_owned())).unwrap();
+    drive.base = format!("http://{}", listener.local_addr().unwrap());
+    (drive, listener)
+}
+
+async fn answer(
+    listener: &TcpListener,
+    request: &str,
+    status: u16,
+    headers: &str,
+    body: &str,
+) -> (String, Vec<u8>) {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut raw = Vec::new();
+    while !raw.ends_with(b"\r\n\r\n") {
+        raw.push(socket.read_u8().await.unwrap());
+    }
+    let head = String::from_utf8(raw).unwrap();
+    assert!(head.starts_with(request), "{head}");
+    let head = head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer test"));
+    let len = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length: "))
+        .unwrap_or("0")
+        .parse()
+        .unwrap();
+    let mut sent = vec![0; len];
+    socket.read_exact(&mut sent).await.unwrap();
+    let response = format!(
+        "HTTP/1.1 {status} Answer\r\n{headers}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(response.as_bytes()).await.unwrap();
+    (head, sent)
+}
+
+async fn root(listener: &TcpListener) {
+    answer(
+        listener,
+        "GET /drive/v3/files/root?",
+        200,
+        "",
+        r#"{"id":"home"}"#,
+    )
+    .await;
+}
+
+fn file(sha: &str, size: usize) -> serde_json::Value {
+    json!({"id":"old", "name":"data", "mimeType":"application/octet-stream", "size":size.to_string(), "sha256Checksum":sha, "version":"1"})
+}
+
+async fn send(drive: &Drive, temp: &Path) -> Result<(), Failure> {
+    let scanned = fs::scan(&temp.join("data"), DEFAULT_CHUNK_SIZE).unwrap();
+    let size = scanned.tree.total_size();
+    let folder = Folder::whole(Arc::new(scanned.tree), scanned.root);
+    drive
+        .upload(Upload {
+            key: "data",
+            folder: &folder,
+            file: 0,
+            size,
+            modified: None,
+            staging: &temp.join("stage"),
+            progress: &model::place::Arrived::default(),
+        })
+        .await
+}
+
+use std::path::Path;
+
+#[tokio::test]
+async fn resume_uses_the_offset_drive_kept_even_after_a_restart() {
+    let (drive, listener) = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bytes = vec![42; PART + 13];
+    std::fs::write(tmp.path().join("data"), &bytes).unwrap();
+    let sha = model::hex::encode(digest(&SHA256, &bytes).as_ref());
+    let location = format!(
+        "Location: {}/upload/drive/v3/files?upload_id=secret\r\n",
+        drive.base
+    );
+    let count = bytes.len();
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        answer(
+            &listener,
+            "GET /drive/v3/files?",
+            200,
+            "",
+            r#"{"files":[]}"#,
+        )
+        .await;
+        let (head, fields) = answer(
+            &listener,
+            "POST /upload/drive/v3/files?",
+            200,
+            &location,
+            "",
+        )
+        .await;
+        assert!(head.contains("uploadtype=resumable"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&fields).unwrap()["parents"][0],
+            "home"
+        );
+        let (head, chunk) = answer(
+            &listener,
+            "PUT /upload/",
+            308,
+            "Range: bytes=0-8388607\r\n",
+            "",
+        )
+        .await;
+        assert!(head.contains(&format!("content-range: bytes 0-8388607/{count}")));
+        assert_eq!(chunk, bytes[..PART]);
+        answer(&listener, "PUT /upload/", 503, "", "").await;
+        root(&listener).await;
+        answer(
+            &listener,
+            "GET /drive/v3/files?",
+            200,
+            "",
+            r#"{"files":[]}"#,
+        )
+        .await;
+        let (head, empty) = answer(
+            &listener,
+            "PUT /upload/",
+            308,
+            "Range: bytes=0-8388609\r\n",
+            "",
+        )
+        .await;
+        assert!(head.contains(&format!("content-range: bytes */{count}")));
+        assert_eq!(empty, b"");
+        let (head, last) = answer(
+            &listener,
+            "PUT /upload/",
+            200,
+            "",
+            &file(&sha, count).to_string(),
+        )
+        .await;
+        assert!(head.contains(&format!("content-range: bytes 8388610-8388620/{count}")));
+        assert_eq!(last, bytes[PART + 2..]);
+    });
+    let error = send(&drive, tmp.path()).await.unwrap_err();
+    assert!(matches!(error, Failure::Unreachable(_)));
+    assert!(!error.to_string().contains("secret"));
+    let (mut next, _) = server().await;
+    next.base = drive.base;
+    send(&next, tmp.path()).await.unwrap();
+    replies.await.unwrap();
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn an_empty_update_uses_the_old_id_and_rejects_an_incorrect_digest() {
+    let (drive, listener) = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("data"), []).unwrap();
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        answer(
+            &listener,
+            "GET /drive/v3/files?",
+            200,
+            "",
+            &json!({"files":[file("wrong",3)]}).to_string(),
+        )
+        .await;
+        let (head, _) = answer(
+            &listener,
+            "PATCH /upload/drive/v3/files/old?",
+            200,
+            "",
+            &file("wrong", 0).to_string(),
+        )
+        .await;
+        assert!(head.contains("uploadtype=multipart"));
+    });
+    assert!(matches!(
+        send(&drive, tmp.path()).await,
+        Err(Failure::Corrupt(_))
+    ));
+    replies.await.unwrap();
+}
+
+#[tokio::test]
+async fn ambiguous_names_on_different_pages_stop_a_write() {
+    let (drive, listener) = server().await;
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        answer(
+            &listener,
+            "GET /drive/v3/files?",
+            200,
+            "",
+            &json!({"files":[file("a",1)],"nextPageToken":"next"}).to_string(),
+        )
+        .await;
+        let (head, _) = answer(
+            &listener,
+            "GET /drive/v3/files?",
+            200,
+            "",
+            &json!({"files":[file("b",1)]}).to_string(),
+        )
+        .await;
+        assert!(head.contains("pagetoken=next"));
+    });
+    assert!(
+        drive
+            .find("data")
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("duplicates")
+    );
+    replies.await.unwrap();
+    assert_eq!(escaped("it's\\here"), "it\\'s\\\\here");
+}
+
+/// The last chunk is committed only when Drive acknowledges the file.
+/// A large upload can outlast the supplier timeout many times over.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drive_upload_making_progress_outlasts_the_source_timeout() {
+    let (drive, listener) = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let bytes = vec![42; 3 * 256 * 1024];
+    let sha = model::hex::encode(digest(&SHA256, &bytes).as_ref());
+    let count = bytes.len();
+    let path = tmp.path().join("data");
+    std::fs::write(&path, bytes).unwrap();
+    let scanned = fs::scan(&path, DEFAULT_CHUNK_SIZE).unwrap();
+    let source = Arc::new(Folder::whole(Arc::new(scanned.tree), scanned.root));
+    let location = format!(
+        "Location: {}/upload/drive/v3/files?upload_id=test\r\n",
+        drive.base
+    );
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        for _ in 0..2 {
+            answer(
+                &listener,
+                "GET /drive/v3/files?",
+                200,
+                "",
+                r#"{"files":[]}"#,
+            )
+            .await;
+        }
+        answer(
+            &listener,
+            "POST /upload/drive/v3/files?",
+            200,
+            &location,
+            "",
+        )
+        .await;
+        for end in [262_143, 524_287] {
+            tokio::time::sleep(Duration::from_millis(550)).await;
+            answer(
+                &listener,
+                "PUT /upload/",
+                308,
+                &format!("Range: bytes=0-{end}\r\n"),
+                "",
+            )
+            .await;
+        }
+        tokio::time::sleep(Duration::from_millis(550)).await;
+        answer(
+            &listener,
+            "PUT /upload/",
+            200,
+            "",
+            &file(&sha, count).to_string(),
+        )
+        .await;
+    });
+    let place = model::location::Cloud {
+        scheme: "gdrive".into(),
+        bucket: String::new(),
+        path: String::new(),
+        folder: true,
+    };
+    let mut store = crate::Store::over(crate::Operator::new(crate::memory()).unwrap(), &place);
+    store.drive = Some(Arc::new(drive));
+    let staging = tmp.path().join("staging");
+    let result = engine::copy(
+        vec![source],
+        None,
+        DEFAULT_CHUNK_SIZE,
+        |tree| Arc::new(crate::Stored::inside(&store, tree.clone(), "", &staging)),
+        engine::Options {
+            stall_timeout: Duration::from_secs(1),
+            ..engine::Options::default()
+        },
+        Arc::new(|_| {}),
+    )
+    .await;
+    replies.await.unwrap();
+    assert_eq!(result.unwrap().fetched, count as u64);
+}
+
+#[test]
+fn drive_times_round_trip_to_milliseconds_on_either_side_of_the_epoch() {
+    for seconds in [-1, 0, 1_700_000_000] {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("data");
+        std::fs::write(&path, b"").unwrap();
+        let scanned = fs::scan(&path, DEFAULT_CHUNK_SIZE).unwrap();
+        let folder = Folder::whole(Arc::new(scanned.tree), scanned.root);
+        let upload = Upload {
+            key: "data",
+            folder: &folder,
+            file: 0,
+            size: 0,
+            modified: Some(Timestamp {
+                seconds,
+                nanos: 987_654_321,
+            }),
+            staging: tmp.path(),
+            progress: &model::place::Arrived::default(),
+        };
+        let mut item = file("checksum", 0);
+        item["modifiedTime"] = upload.metadata("data", "folder", true)["modifiedTime"].clone();
+        let answer: Item = serde_json::from_value(item).unwrap();
+        assert_eq!(
+            answer.modified(),
+            Some(Timestamp {
+                seconds,
+                nanos: 987_000_000
+            })
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_session_can_only_send_data_to_the_drive_upload_api() {
+    let (drive, _listener) = server().await;
+    for bad in [
+        "https://example.org/upload/drive/v3/files?upload_id=secret".to_owned(),
+        format!(
+            "{}/upload/drive/v3/files-other?upload_id=secret",
+            drive.base
+        ),
+        format!(
+            "{}/upload/drive/v3/files/id/permissions?upload_id=secret",
+            drive.base
+        ),
+        format!("{}/drive/v3/files", drive.base),
+    ] {
+        let error = drive.session(&bad).unwrap_err();
+        assert!(!error.to_string().contains("secret"));
+    }
+    for good in ["/upload/drive/v3/files", "/upload/drive/v3/files/abc_123-4"] {
+        assert!(
+            drive
+                .session(&format!("{}{good}?upload_id=session", drive.base))
+                .is_ok()
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_expired_session_restarts_at_byte_zero() {
+    let (drive, listener) = server().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let data = b"start over";
+    std::fs::write(tmp.path().join("data"), data).unwrap();
+    let sha = model::hex::encode(digest(&SHA256, data).as_ref());
+    let base = drive.base.clone();
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        for id in ["old", "new"] {
+            answer(
+                &listener,
+                "GET /drive/v3/files?",
+                200,
+                "",
+                r#"{"files":[]}"#,
+            )
+            .await;
+            if id == "new" {
+                let (head, body) = answer(
+                    &listener,
+                    "PUT /upload/drive/v3/files?upload_id=old ",
+                    404,
+                    "",
+                    "",
+                )
+                .await;
+                assert!(head.contains("content-range: bytes */10"));
+                assert_eq!(body, b"");
+            }
+            let location = format!("Location: {base}/upload/drive/v3/files?upload_id={id}\r\n");
+            answer(
+                &listener,
+                "POST /upload/drive/v3/files?",
+                200,
+                &location,
+                "",
+            )
+            .await;
+            let status = if id == "old" { 503 } else { 200 };
+            let (head, body) = answer(
+                &listener,
+                &format!("PUT /upload/drive/v3/files?upload_id={id} "),
+                status,
+                "",
+                &file(&sha, data.len()).to_string(),
+            )
+            .await;
+            assert!(head.contains("content-range: bytes 0-9/10"));
+            assert_eq!(body, data);
+        }
+    });
+    assert!(matches!(
+        send(&drive, tmp.path()).await,
+        Err(Failure::Unreachable(_))
+    ));
+    send(&drive, tmp.path()).await.unwrap();
+    replies.await.unwrap();
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+}

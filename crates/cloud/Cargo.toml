@@ -15,12 +15,15 @@ bytes.workspace = true
 futures-core.workspace = true
 opendal.workspace = true
 opendal-http-transport-reqwest.workspace = true
-reqwest.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+reqwest = { workspace = true, features = ["form", "json", "query"] }
 tokio.workspace = true
 
 [dev-dependencies]
 engine = { workspace = true, features = ["conformance"] }
-tempfile.workspace = true
 
 [lints]
 workspace = true
