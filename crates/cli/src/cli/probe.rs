@@ -38,6 +38,10 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         .with_context(|| format!("cannot look at {place}"))?;
 
     let tree = &planned.tree;
+    let xattrs = tree
+        .attributes()
+        .filter(|a| !a.is_empty())
+        .map(mux::artifact::Attributes::len);
     let hard_links = (!tree.hard_links().is_empty()).then(|| tree.hard_links().len());
     let kind = if tree.is_file() { "file" } else { "folder" };
     let checked = cp::checked(Some(planned.verification()));
@@ -63,6 +67,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
             bytes,
             files,
             hard_links,
+            xattrs,
             checked,
             parts,
             digests,
@@ -78,6 +83,9 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
     println!("files    {files}");
     if let Some(count) = hard_links {
         println!("hard links  {count}");
+    }
+    if let Some(count) = xattrs {
+        println!("xattrs   {count}");
     }
     println!("checked  {checked}, if it is copied");
     println!(
@@ -117,6 +125,7 @@ async fn on_other_machines(
     let origins = mux::origins::add(&mut found, ticket).await;
 
     let artifact = &found.artifact;
+    let xattrs = artifact.attributes().map(mux::artifact::Attributes::len);
     let hard_links = (!artifact.hard_links().is_empty()).then(|| artifact.hard_links().len());
     let kind = if artifact.is_file() { "file" } else { "folder" };
     let files = artifact.entries().iter().filter(|e| e.is_file()).count() as u64;
@@ -129,6 +138,7 @@ async fn on_other_machines(
             bytes,
             files,
             hard_links,
+            xattrs,
             // Every chunk of what a ticket names has its digest.
             checked: "verified",
             parts: true,
@@ -161,6 +171,9 @@ async fn on_other_machines(
     println!("files    {files}");
     if let Some(count) = hard_links {
         println!("hard links  {count}");
+    }
+    if let Some(count) = xattrs {
+        println!("xattrs   {count}");
     }
     println!("checked  verified, if it is copied");
     println!("parts    read several at once");

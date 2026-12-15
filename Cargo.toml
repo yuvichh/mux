@@ -58,6 +58,7 @@ thiserror = { version = "2", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
+xattr = "1.7"
 
 # Lints apply to every target of every crate. CI turns warnings into errors, so "warn" here
 # means "must be fixed before merging" while keeping local builds going.

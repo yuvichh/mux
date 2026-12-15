@@ -33,6 +33,11 @@ chunk digests, and the target cannot itself be an alias. As with the
 other decisions, tests check what the decoder supplies to the decision:
 the previous index, file sizes, earlier aliases and equality comparisons.
 
+`Model/AttrLimit.lean` proves the exact bounds on a version 3 attribute's
+row and entry indices, name length and value length, given the decoder's
+namespace and entry-kind checks. The byte comparisons, ordering and
+filesystem calls are tested separately.
+
 `Model/Types.lean` and `Model/Funs.lean` are generated from the Rust, by
 [Charon](https://github.com/AeneasVerif/charon) and
 [Aeneas](https://github.com/AeneasVerif/aeneas). Do not edit them by hand.

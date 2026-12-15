@@ -3,7 +3,7 @@
 //! A sync reads only what has changed. It names the entries it wants, and
 //! copies from this in place of the whole source.
 
-use model::artifact::HardLink;
+use model::artifact::{Attributes, HardLink};
 use model::place::{Capabilities, Description, Failure, Pending, Reader, Source};
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ use std::sync::Arc;
 pub fn part(source: Arc<dyn Source>, entries: Vec<usize>) -> Arc<dyn Source> {
     let links = HardLink::selected(source.hard_links(), &entries);
     Arc::new(Part {
+        attrs: source.attributes().map(|attrs| attrs.selected(&entries)),
         links,
         source,
         entries,
@@ -24,6 +25,7 @@ pub fn part(source: Arc<dyn Source>, entries: Vec<usize>) -> Arc<dyn Source> {
 
 #[derive(Debug)]
 struct Part {
+    attrs: Option<Attributes>,
     links: Vec<HardLink>,
     source: Arc<dyn Source>,
     /// For each entry of this part, its place in the source.
@@ -39,6 +41,10 @@ impl Part {
 }
 
 impl Source for Part {
+    fn attributes(&self) -> Option<&Attributes> {
+        self.attrs.as_ref()
+    }
+
     fn hard_links(&self) -> &[HardLink] {
         &self.links
     }

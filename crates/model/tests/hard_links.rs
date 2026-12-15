@@ -34,6 +34,23 @@ fn files(size: u64, count: u32) -> Manifest {
 
 proptest! {
     #[test]
+    fn user_attributes_change_only_the_artifact_id(value in proptest::collection::vec(any::<u8>(), 0..2048)) {
+        let manifest = files(42, 3);
+        let plain = Artifact::new(manifest.clone()).unwrap();
+        let mut attrs = model::artifact::Attributes::default();
+        for entry in [0, 1, 3] {
+            attrs.push(entry, b"user.test", &value).unwrap();
+        }
+        let linked = Artifact::with_metadata(manifest, vec![HardLink {alias: 3, target: 1}], Some(attrs.clone())).unwrap();
+        prop_assert_eq!(linked.encoded()[0], 3);
+        prop_assert_ne!(linked.id(), plain.id());
+        prop_assert_eq!(linked.content_id(), plain.content_id());
+        let decoded = Artifact::decode(linked.id(), linked.encoded().to_vec()).unwrap();
+        prop_assert_eq!(decoded.attributes(), Some(&attrs));
+        prop_assert_eq!(decoded, linked);
+    }
+
+    #[test]
     fn links_are_pinned_but_do_not_change_content(size in 0u64..20_000, count in 2u32..24, first in 1u32..23) {
         let manifest = files(size, count);
         let first = first.min(count - 1);
@@ -96,6 +113,43 @@ fn even_an_authenticated_table_must_be_valid_and_fully_consumed() {
         let (id, bytes) = frame(table);
         assert!(Artifact::decode(id, bytes).is_err(), "accepted {table:?}");
     }
+}
+
+#[test]
+fn attributes_reject_invalid_names_values_and_inconsistent_links() {
+    use model::artifact::Attributes;
+    let mut attrs = Attributes::default();
+    for name in [
+        &b"user."[..],
+        b"user.a\0b",
+        b"security.foo",
+        b"system.posix_acl_access",
+        b"com.apple.quarantine",
+    ] {
+        assert!(attrs.push(0, name, b"x").is_err());
+    }
+    assert!(attrs.push(0, b"user.a", &vec![1; 65537]).is_err());
+    attrs.push(1, b"user.a", &vec![1; 65536]).unwrap();
+    assert!(attrs.push(1, b"user.a", &[]).is_err());
+    assert!(attrs.push(0, b"user.b", &[]).is_err());
+    assert!(
+        Artifact::with_metadata(
+            files(1, 2),
+            vec![HardLink {
+                alias: 2,
+                target: 1
+            }],
+            Some(attrs.clone())
+        )
+        .is_err()
+    );
+    let mut manifest = files(0, 2);
+    manifest.content.entries[1].kind = EntryKind::Symlink {
+        target: "f002".into(),
+    };
+    assert!(Artifact::with_metadata(manifest, vec![], Some(attrs.clone())).is_err());
+    attrs.push(4, b"user.a", &[]).unwrap();
+    assert!(Artifact::with_metadata(files(0, 2), vec![], Some(attrs)).is_err());
 }
 
 #[test]

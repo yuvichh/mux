@@ -67,6 +67,8 @@ pub(super) enum Line<'a> {
         files: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         hard_links: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        xattrs: Option<usize>,
         checked: &'a str,
         parts: bool,
         digests: Vec<Digest>,
@@ -318,6 +320,7 @@ mod tests {
             bytes: 5,
             files: 1,
             hard_links: ticket.then_some(1),
+            xattrs: ticket.then_some(2),
             checked: "verified",
             parts: true,
             digests: vec![Digest {
@@ -768,6 +771,7 @@ mod tests {
                     bytes: 5,
                     files: 2,
                     hard_links: None,
+                    xattrs: None,
                     checked: "consistent",
                     parts: true,
                     digests: vec![Digest {
@@ -846,6 +850,7 @@ mod tests {
                     bytes: 5,
                     files: 1,
                     hard_links: None,
+                    xattrs: None,
                     checked: "verified",
                     parts: true,
                     digests: Vec::new(),

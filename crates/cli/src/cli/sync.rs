@@ -178,13 +178,11 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         );
     }
     let destination = mux::locate(&args.destination)?;
-    if args.links.preserve.is_some()
+    if !args.links.preserve.is_empty()
         && (!matches!(destination, Location::Local(_))
             || !matches!(source, Location::Local(_) | Location::Ticket(_)))
     {
-        return misuse(
-            "Use --preserve hard-links with a local folder or ticket and a local destination.",
-        );
+        return misuse("Use --preserve with a local folder or ticket and a local destination.");
     }
     if let Some(raw) = &args.care.backup_dir {
         mux::sync::check_backup(&source, &destination, raw)?;
@@ -278,7 +276,7 @@ async fn direction(
                 Path::new(path),
                 input
                     .protect(protected)
-                    .preserve_links(args.links.preserve.is_some()),
+                    .preserve_links(args.links.keeps(super::Preserve::HardLinks)),
             )
             .await
         }

@@ -119,6 +119,7 @@ pub async fn plan(
     let name = name.unwrap_or(described.name);
     let tree = Tree::new(name, chunk_size, described.entries)
         .and_then(|tree| tree.with_hard_links(sources[0].hard_links().to_vec()))
+        .and_then(|tree| tree.with_attributes(sources[0].attributes().cloned()))
         .map_err(|e| {
             Failure::Corrupt(format!(
                 "the source describes a tree that cannot be stored: {e}"

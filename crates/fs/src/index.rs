@@ -2,8 +2,8 @@ use super::io;
 use crate::error::{Error, Result};
 use model::artifact::path::{depth, is_safe_target};
 use model::artifact::{
-    Artifact, Entry, EntryKind, EntryMetadata, HardLink, Hash, Manifest, PERMISSION_BITS, Tree,
-    is_part_name, to_usize,
+    Artifact, Attributes, Entry, EntryKind, EntryMetadata, HardLink, Hash, Manifest,
+    PERMISSION_BITS, Tree, is_part_name, to_usize,
 };
 use model::filter::Selection;
 use model::mirror::TRASH;
@@ -97,6 +97,22 @@ fn hard_links(_: &[Source], selection: &Selection) -> Result<Vec<HardLink>> {
     Ok(Vec::new())
 }
 
+fn attributes(sources: &[Source], selection: &Selection) -> Result<Option<Attributes>> {
+    if !selection.xattrs {
+        return Ok(None);
+    }
+    let mut table = Attributes::default();
+    for (i, source) in sources.iter().enumerate() {
+        if !matches!(source.entry.kind, EntryKind::Symlink { .. }) {
+            let entry = u32::try_from(i).map_err(|_| {
+                unsupported(&source.path, "has too many entries to record attributes")
+            })?;
+            crate::attrs::read(&source.path, entry, &mut table)?;
+        }
+    }
+    Ok(Some(table))
+}
+
 /// Hashes `path` into an artifact without copying any data.
 ///
 /// Files, directories and links are recorded, with their permissions and
@@ -129,6 +145,7 @@ pub fn index_filtered(
     let (root, name) = named(path)?;
     let (sources, skipped, _) = walk(&root, selection)?;
     let links = hard_links(&sources, selection)?;
+    let attrs = attributes(&sources, selection)?;
 
     let per_file: Vec<Vec<Hash>> = sources
         .par_iter()
@@ -148,7 +165,7 @@ pub fn index_filtered(
         per_file.into_iter().flatten().collect(),
     );
     Ok(Indexed {
-        artifact: Artifact::with_hard_links(manifest, links)?,
+        artifact: Artifact::with_metadata(manifest, links, attrs)?,
         root,
         skipped,
     })
@@ -188,12 +205,15 @@ pub fn scan_filtered(path: &Path, chunk_size: u32, selection: &mut Selection) ->
     let (root, name) = named(path)?;
     let (sources, skipped, unfinished) = walk(&root, selection)?;
     let links = hard_links(&sources, selection)?;
+    let attrs = attributes(&sources, selection)?;
     let entries = sources
         .into_iter()
         .map(|source| (source.entry, source.metadata))
         .collect();
     Ok(Scanned {
-        tree: Tree::new(name, chunk_size, entries)?.with_hard_links(links)?,
+        tree: Tree::new(name, chunk_size, entries)?
+            .with_hard_links(links)?
+            .with_attributes(attrs)?,
         root,
         skipped,
         unfinished,
@@ -228,7 +248,9 @@ pub fn as_kept_under(tree: &Tree, name: &str) -> Result<Tree> {
         .zip(tree.recorded())
         .map(|(entry, &recorded)| (entry.clone(), io::as_kept(&entry.kind, recorded)))
         .collect();
-    Ok(Tree::new(name, tree.chunk_size(), entries)?.with_hard_links(tree.hard_links().to_vec())?)
+    Ok(Tree::new(name, tree.chunk_size(), entries)?
+        .with_hard_links(tree.hard_links().to_vec())?
+        .with_attributes(tree.attributes().cloned())?)
 }
 
 /// The canonical form of `path`, and the name of what is there.

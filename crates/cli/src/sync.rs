@@ -285,15 +285,22 @@ impl<'a> Input<'a> {
             }
         };
         let links = self.preserve_links || !wanted.hard_links().is_empty();
-        if links
+        let attrs = wanted.attributes().is_some();
+        if attrs && !cfg!(any(target_os = "linux", target_os = "macos")) {
+            return Err(Error::Stopped(
+                "Choose a local Linux or macOS destination for extended attributes.".into(),
+            ));
+        }
+        if (links || attrs)
             && (!cfg!(unix)
                 || compare.ignore_existing
                 || compare.update
                 || compare.method == Match::SizeOnly)
         {
-            return Err(Error::Stopped("Use a local Unix destination and default comparison or --checksum to preserve hard links.".into()));
+            return Err(Error::Stopped("Use a local Unix destination and default comparison or --checksum to preserve metadata.".into()));
         }
-        let (was, excluded) = there(destination.clone(), self.protected.clone(), links).await?;
+        let (was, excluded) =
+            there(destination.clone(), self.protected.clone(), links, attrs).await?;
         let reserved = |tree: &Tree| {
             tree.entries()
                 .iter()
@@ -325,6 +332,9 @@ impl<'a> Input<'a> {
                     .await?;
                 plan.apply_checksums(&wanted, was_tree, &matched, true);
             }
+        }
+        if attrs && let Some(tree) = &was {
+            plan.preserve_attributes(&wanted, tree);
         }
         if links && let Some(tree) = &was {
             plan.preserve_links(&wanted, tree).map_err(|path| {
@@ -448,6 +458,7 @@ impl<'a> Input<'a> {
             };
             let replace = options.compare.method == Match::Checksum
                 || self.preserve_links
+                || wanted.attributes().is_some()
                 || !wanted.hard_links().is_empty();
             let copied = self
                 .bring(
@@ -539,6 +550,7 @@ async fn there(
     path: PathBuf,
     rules: Rules,
     hard_links: bool,
+    xattrs: bool,
 ) -> Result<(Option<Tree>, BTreeSet<String>), Error> {
     tokio::task::spawn_blocking(move || {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
@@ -549,6 +561,7 @@ async fn there(
         }
         let mut selection = Selection::new(&rules);
         selection.hard_links = hard_links;
+        selection.xattrs = xattrs;
         let tree = match store::scan_filtered(&path, DEFAULT_CHUNK_SIZE, &mut selection) {
             Ok(scanned) => Some(store::as_kept(&scanned.tree)?),
             Err(store::Error::Io(e))

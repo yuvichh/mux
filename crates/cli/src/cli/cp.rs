@@ -321,21 +321,21 @@ fn options_refused(
     to: &Location,
     rules: &Rules,
 ) -> Option<&'static str> {
-    if args.links.preserve.is_some()
+    if !args.links.preserve.is_empty()
         && (!matches!(to, Location::Local(_))
             || sources
                 .iter()
                 .any(|s| !matches!(s, Location::Local(_) | Location::Ticket(_))))
     {
         return Some(
-            "Use --preserve hard-links with local folders or a peer offer. SFTP and cloud storage cannot report hard-link groups.",
+            "Use --preserve with local folders or a peer offer. SFTP and cloud storage cannot report this metadata.",
         );
     }
-    if args.links.preserve.is_some()
+    if !args.links.preserve.is_empty()
         && (args.compare.ignore_existing || args.compare.update || args.compare.size_only)
     {
         return Some(
-            "Use --preserve hard-links with the default comparison or --checksum. Skipping individual paths can split a group.",
+            "Use --preserve with the default comparison or --checksum. Skipping individual paths can leave metadata out of date.",
         );
     }
     if !rules.is_empty()
@@ -405,7 +405,7 @@ async fn keep_offering(
                 // links in the destination when offering the result.
                 links: super::Links {
                     copy_links: false,
-                    ..args.links
+                    ..args.links.clone()
                 },
                 json,
                 chunk_size: DEFAULT_CHUNK_SIZE,
@@ -483,6 +483,7 @@ pub(super) async fn sources(
         Listing::Available,
         &mut Selection {
             hard_links: cfg!(unix),
+            xattrs: cfg!(any(target_os = "linux", target_os = "macos")),
             ..Selection::default()
         },
     )
@@ -942,6 +943,25 @@ impl Copy<'_> {
         Ok(TicketFolder::Local(Path::new(self.to)))
     }
 
+    fn check_metadata(tree: &Tree, folder: &TicketFolder<'_>) -> anyhow::Result<()> {
+        let local = matches!(folder, TicketFolder::Local(_));
+        if let Some(attrs) = tree.attributes()
+            && (!cfg!(any(target_os = "linux", target_os = "macos")) || !local)
+        {
+            return misuse(format!(
+                "This ticket records {} extended attributes. Choose a local Linux or macOS destination.",
+                attrs.len()
+            ));
+        }
+        if !tree.hard_links().is_empty() && (!cfg!(unix) || !local) {
+            return misuse(format!(
+                "This ticket has {} hard links. Choose a local Unix destination to keep them.",
+                tree.hard_links().len()
+            ));
+        }
+        Ok(())
+    }
+
     /// Copies what a ticket names from the machines that hold it into
     /// `folder`. Every chunk is checked against the ticket's manifest, so
     /// the copy is verified.
@@ -959,14 +979,7 @@ impl Copy<'_> {
         }
         let mut found = found?;
         let artifact = found.artifact.clone();
-        if !artifact.hard_links().is_empty()
-            && (!cfg!(unix) || !matches!(folder, TicketFolder::Local(_)))
-        {
-            return misuse(format!(
-                "This ticket has {} hard links. Choose a local Unix destination to keep them.",
-                artifact.hard_links().len()
-            ));
-        }
+        Self::check_metadata(&artifact, &folder)?;
         let bytes = artifact.total_size();
         let checked = checked(Some(Verification::Verified));
         if args.dry_run {
@@ -1159,7 +1172,7 @@ impl Copy<'_> {
     }
 
     fn local_folder(&self, tree: &Arc<Tree>, folder: &Path) -> Arc<Folder> {
-        Arc::new(if self.args.links.preserve.is_some() {
+        Arc::new(if self.args.links.keeps(super::Preserve::HardLinks) {
             Folder::preserving(tree.clone(), folder)
         } else {
             Folder::inside(tree.clone(), folder)

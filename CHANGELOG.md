@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Copy portable `user.*` extended attributes on Linux and macOS with
+  `--preserve xattrs`, including in peer offers and one-way sync. Combine
+  them with hard links using `--preserve all`.
 - Keep hard links with `--preserve hard-links` on local Unix copies,
   one-way sync and peer offers. Receivers fetch shared bytes once and
   restore the other names. `mux probe` reports additional hard links.

@@ -2,6 +2,8 @@
 //!
 //! Nothing in this module touches the disk or the network.
 
+mod attr_limit;
+mod attrs;
 mod bitfield;
 mod digest;
 mod hard_link;
@@ -11,6 +13,7 @@ mod manifest;
 pub mod path;
 mod wire;
 
+pub use attrs::{Attribute, Attributes, MAX_ATTRIBUTES};
 pub use bitfield::Bitfield;
 pub use digest::FileDigest;
 pub use hash::{Hash, InvalidHash};

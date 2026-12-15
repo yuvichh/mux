@@ -18,6 +18,8 @@ pub(crate) fn copy_independent(from: &std::path::Path, to: &std::path::Path) -> 
             "File changed while copying. Retry the copy.",
         ));
     }
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    crate::attrs::copy(&original, temp.as_file())?;
     temp.as_file().set_modified(meta.modified()?)?;
     temp.as_file().set_permissions(meta.permissions())?;
     temp.as_file().sync_all()?;
