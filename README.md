@@ -95,7 +95,9 @@ mux mount gdrive://Projects ./mnt
 [Folder filters](docs/commands.md#filter-a-folder) also apply to sync and
 peer offers. Excluded files survive `sync --delete` by default.
 [Two-way sync](docs/commands.md#two-way-sync) checks selected files in
-both folders, stops on conflicting edits and restores missing files.
+both folders, restores missing files by default or propagates removals
+with `--delete`, and supports `--conflict` policies including keeping
+both copies.
 [Mounts](docs/commands.md#inspect-files-and-mount-folders) are read-only.
 Use FUSE on Linux or macFUSE 5.5 or later with FSKit on macOS 27 or later.
 

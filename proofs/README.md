@@ -15,12 +15,15 @@ names a manifest may use.
 
 The theorems are in `Model/`, one file per module, each beginning with a
 plain statement of what it proves. `Model/Reconcile.lean` proves exactly
-when two-way sync keeps both copies, copies in each direction or reports
-a conflict. For each path, swapping the arguments reverses the decision,
-an edit survives, and a successful step brings both copies into agreement
-so the next step does nothing. These results assume accurate digest
-comparisons and faithful reads and writes. They cover the decision for
-a single file. They do not cover filesystem operations or crash recovery.
+when two-way sync keeps both copies, copies in each direction, removes an
+unchanged counterpart under deletion propagation or reports a conflict,
+and proves how `--conflict` policies resolve conflicts. For each path,
+swapping the arguments reverses the decision, an edit survives, nothing
+is deleted unless requested and deleted by the other side while unchanged,
+and a successful step brings both copies into agreement so the next step
+does nothing. These results assume accurate digest comparisons and
+faithful reads, writes and removals. They cover the decision for a single
+file. They do not cover filesystem operations or crash recovery.
 
 `Model/Types.lean` and `Model/Funs.lean` are generated from the Rust, by
 [Charon](https://github.com/AeneasVerif/charon) and

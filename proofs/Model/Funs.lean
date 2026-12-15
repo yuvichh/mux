@@ -1538,14 +1538,14 @@ def listing.fate.is_left_out (fate : listing.fate.Fate) : Result Bool := do
   | listing.fate.Fate.InTheWay => ok true
 
 /-- [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::State}::clone]:
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:9-5:14
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:9-4:14
     Visibility: public -/
 def mirror.reconcile.State.Insts.CoreCloneClone.clone
   (self : mirror.reconcile.State) : Result mirror.reconcile.State := do
   ok self
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::State}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:9-5:14 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:9-4:14 -/
 @[reducible]
 def mirror.reconcile.State.Insts.CoreCloneClone : core.clone.Clone
   mirror.reconcile.State := {
@@ -1553,7 +1553,7 @@ def mirror.reconcile.State.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::marker::Copy for model::mirror::reconcile::State}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:16-5:20 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:16-4:20 -/
 @[reducible]
 def mirror.reconcile.State.Insts.CoreMarkerCopy : core.marker.Copy
   mirror.reconcile.State := {
@@ -1561,22 +1561,24 @@ def mirror.reconcile.State.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::State}::fmt]:
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:22-5:27
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:22-4:27
     Visibility: public -/
 def mirror.reconcile.State.Insts.CoreFmtDebug.fmt
   (self : mirror.reconcile.State) (f : core.fmt.Formatter) :
   Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
   := do
   match self with
-  | mirror.reconcile.State.Missing =>
-    core.fmt.Formatter.write_str f (toStr "Missing")
+  | mirror.reconcile.State.Absent =>
+    core.fmt.Formatter.write_str f (toStr "Absent")
+  | mirror.reconcile.State.Deleted =>
+    core.fmt.Formatter.write_str f (toStr "Deleted")
   | mirror.reconcile.State.Original =>
     core.fmt.Formatter.write_str f (toStr "Original")
   | mirror.reconcile.State.Changed =>
     core.fmt.Formatter.write_str f (toStr "Changed")
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::State}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:22-5:27 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:22-4:27 -/
 @[reducible]
 def mirror.reconcile.State.Insts.CoreFmtDebug : core.fmt.Debug
   mirror.reconcile.State := {
@@ -1584,14 +1586,14 @@ def mirror.reconcile.State.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::marker::StructuralPartialEq for model::mirror::reconcile::State}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:29-5:38 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:29-4:38 -/
 @[reducible]
 def mirror.reconcile.State.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq mirror.reconcile.State := {
 }
 
 /-- [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::State> for model::mirror::reconcile::State}::eq]:
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:29-5:38
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:29-4:38
     Visibility: public -/
 def mirror.reconcile.State.Insts.CoreCmpPartialEqState.eq
   (self : mirror.reconcile.State) (other : mirror.reconcile.State) :
@@ -1602,7 +1604,7 @@ def mirror.reconcile.State.Insts.CoreCmpPartialEqState.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::State> for model::mirror::reconcile::State}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:29-5:38 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:29-4:38 -/
 @[reducible]
 def mirror.reconcile.State.Insts.CoreCmpPartialEqState : core.cmp.PartialEq
   mirror.reconcile.State mirror.reconcile.State := {
@@ -1610,7 +1612,7 @@ def mirror.reconcile.State.Insts.CoreCmpPartialEqState : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::Eq for model::mirror::reconcile::State}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 5:40-5:42 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 4:40-4:42 -/
 @[reducible]
 impl_def mirror.reconcile.State.Insts.CoreCmpEq : core.cmp.Eq
   mirror.reconcile.State := {
@@ -1620,14 +1622,14 @@ impl_def mirror.reconcile.State.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Action}::clone]:
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:9-16:14
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:9-17:14
     Visibility: public -/
 def mirror.reconcile.Action.Insts.CoreCloneClone.clone
   (self : mirror.reconcile.Action) : Result mirror.reconcile.Action := do
   ok self
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Action}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:9-16:14 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:9-17:14 -/
 @[reducible]
 def mirror.reconcile.Action.Insts.CoreCloneClone : core.clone.Clone
   mirror.reconcile.Action := {
@@ -1635,7 +1637,7 @@ def mirror.reconcile.Action.Insts.CoreCloneClone : core.clone.Clone
 }
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::marker::Copy for model::mirror::reconcile::Action}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:16-16:20 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:16-17:20 -/
 @[reducible]
 def mirror.reconcile.Action.Insts.CoreMarkerCopy : core.marker.Copy
   mirror.reconcile.Action := {
@@ -1643,7 +1645,7 @@ def mirror.reconcile.Action.Insts.CoreMarkerCopy : core.marker.Copy
 }
 
 /-- [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Action}::fmt]:
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:22-16:27
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:22-17:27
     Visibility: public -/
 def mirror.reconcile.Action.Insts.CoreFmtDebug.fmt
   (self : mirror.reconcile.Action) (f : core.fmt.Formatter) :
@@ -1656,11 +1658,15 @@ def mirror.reconcile.Action.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "ToLeft")
   | mirror.reconcile.Action.ToRight =>
     core.fmt.Formatter.write_str f (toStr "ToRight")
+  | mirror.reconcile.Action.DeleteLeft =>
+    core.fmt.Formatter.write_str f (toStr "DeleteLeft")
+  | mirror.reconcile.Action.DeleteRight =>
+    core.fmt.Formatter.write_str f (toStr "DeleteRight")
   | mirror.reconcile.Action.Conflict =>
     core.fmt.Formatter.write_str f (toStr "Conflict")
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Action}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:22-16:27 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:22-17:27 -/
 @[reducible]
 def mirror.reconcile.Action.Insts.CoreFmtDebug : core.fmt.Debug
   mirror.reconcile.Action := {
@@ -1668,14 +1674,14 @@ def mirror.reconcile.Action.Insts.CoreFmtDebug : core.fmt.Debug
 }
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::marker::StructuralPartialEq for model::mirror::reconcile::Action}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:29-16:38 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:29-17:38 -/
 @[reducible]
 def mirror.reconcile.Action.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq mirror.reconcile.Action := {
 }
 
 /-- [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Action> for model::mirror::reconcile::Action}::eq]:
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:29-16:38
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:29-17:38
     Visibility: public -/
 def mirror.reconcile.Action.Insts.CoreCmpPartialEqAction.eq
   (self : mirror.reconcile.Action) (other : mirror.reconcile.Action) :
@@ -1686,7 +1692,7 @@ def mirror.reconcile.Action.Insts.CoreCmpPartialEqAction.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Action> for model::mirror::reconcile::Action}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:29-16:38 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:29-17:38 -/
 @[reducible]
 def mirror.reconcile.Action.Insts.CoreCmpPartialEqAction : core.cmp.PartialEq
   mirror.reconcile.Action mirror.reconcile.Action := {
@@ -1694,7 +1700,7 @@ def mirror.reconcile.Action.Insts.CoreCmpPartialEqAction : core.cmp.PartialEq
 }
 
 /-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::Eq for model::mirror::reconcile::Action}]
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 16:40-16:42 -/
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 17:40-17:42 -/
 @[reducible]
 impl_def mirror.reconcile.Action.Insts.CoreCmpEq : core.cmp.Eq
   mirror.reconcile.Action := {
@@ -1703,33 +1709,495 @@ impl_def mirror.reconcile.Action.Insts.CoreCmpEq : core.cmp.Eq
     mirror.reconcile.Action.Insts.CoreCmpEq
 }
 
+/-- [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Conflict}::clone]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:9-34:14
+    Visibility: public -/
+def mirror.reconcile.Conflict.Insts.CoreCloneClone.clone
+  (self : mirror.reconcile.Conflict) : Result mirror.reconcile.Conflict := do
+  ok self
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Conflict}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:9-34:14 -/
+@[reducible]
+def mirror.reconcile.Conflict.Insts.CoreCloneClone : core.clone.Clone
+  mirror.reconcile.Conflict := {
+  clone := mirror.reconcile.Conflict.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::Copy for model::mirror::reconcile::Conflict}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:16-34:20 -/
+@[reducible]
+def mirror.reconcile.Conflict.Insts.CoreMarkerCopy : core.marker.Copy
+  mirror.reconcile.Conflict := {
+  cloneInst := mirror.reconcile.Conflict.Insts.CoreCloneClone
+}
+
+/-- [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Conflict}::fmt]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:22-34:27
+    Visibility: public -/
+def mirror.reconcile.Conflict.Insts.CoreFmtDebug.fmt
+  (self : mirror.reconcile.Conflict) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mirror.reconcile.Conflict.Stop =>
+    core.fmt.Formatter.write_str f (toStr "Stop")
+  | mirror.reconcile.Conflict.Left =>
+    core.fmt.Formatter.write_str f (toStr "Left")
+  | mirror.reconcile.Conflict.Right =>
+    core.fmt.Formatter.write_str f (toStr "Right")
+  | mirror.reconcile.Conflict.Newer =>
+    core.fmt.Formatter.write_str f (toStr "Newer")
+  | mirror.reconcile.Conflict.Older =>
+    core.fmt.Formatter.write_str f (toStr "Older")
+  | mirror.reconcile.Conflict.Larger =>
+    core.fmt.Formatter.write_str f (toStr "Larger")
+  | mirror.reconcile.Conflict.Smaller =>
+    core.fmt.Formatter.write_str f (toStr "Smaller")
+  | mirror.reconcile.Conflict.KeepBoth =>
+    core.fmt.Formatter.write_str f (toStr "KeepBoth")
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Conflict}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:22-34:27 -/
+@[reducible]
+def mirror.reconcile.Conflict.Insts.CoreFmtDebug : core.fmt.Debug
+  mirror.reconcile.Conflict := {
+  fmt := mirror.reconcile.Conflict.Insts.CoreFmtDebug.fmt
+}
+
+/-- [model::mirror::reconcile::{impl core::default::Default for model::mirror::reconcile::Conflict}::default]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:29-34:36
+    Visibility: public -/
+def mirror.reconcile.Conflict.Insts.CoreDefaultDefault.default
+  : Result mirror.reconcile.Conflict := do
+  ok mirror.reconcile.Conflict.Stop
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::default::Default for model::mirror::reconcile::Conflict}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:29-34:36 -/
+@[reducible]
+def mirror.reconcile.Conflict.Insts.CoreDefaultDefault : core.default.Default
+  mirror.reconcile.Conflict := {
+  default := mirror.reconcile.Conflict.Insts.CoreDefaultDefault.default
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::StructuralPartialEq for model::mirror::reconcile::Conflict}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:38-34:47 -/
+@[reducible]
+def mirror.reconcile.Conflict.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mirror.reconcile.Conflict := {
+}
+
+/-- [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Conflict> for model::mirror::reconcile::Conflict}::eq]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:38-34:47
+    Visibility: public -/
+def mirror.reconcile.Conflict.Insts.CoreCmpPartialEqConflict.eq
+  (self : mirror.reconcile.Conflict) (other : mirror.reconcile.Conflict) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Conflict> for model::mirror::reconcile::Conflict}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:38-34:47 -/
+@[reducible]
+def mirror.reconcile.Conflict.Insts.CoreCmpPartialEqConflict :
+  core.cmp.PartialEq mirror.reconcile.Conflict mirror.reconcile.Conflict := {
+  eq := mirror.reconcile.Conflict.Insts.CoreCmpPartialEqConflict.eq
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::Eq for model::mirror::reconcile::Conflict}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 34:49-34:51 -/
+@[reducible]
+impl_def mirror.reconcile.Conflict.Insts.CoreCmpEq : core.cmp.Eq
+  mirror.reconcile.Conflict := {
+  partialEqInst := mirror.reconcile.Conflict.Insts.CoreCmpPartialEqConflict
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    mirror.reconcile.Conflict.Insts.CoreCmpEq
+}
+
+/-- [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Order}::clone]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:9-56:14
+    Visibility: public -/
+def mirror.reconcile.Order.Insts.CoreCloneClone.clone
+  (self : mirror.reconcile.Order) : Result mirror.reconcile.Order := do
+  ok self
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Order}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:9-56:14 -/
+@[reducible]
+def mirror.reconcile.Order.Insts.CoreCloneClone : core.clone.Clone
+  mirror.reconcile.Order := {
+  clone := mirror.reconcile.Order.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::Copy for model::mirror::reconcile::Order}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:16-56:20 -/
+@[reducible]
+def mirror.reconcile.Order.Insts.CoreMarkerCopy : core.marker.Copy
+  mirror.reconcile.Order := {
+  cloneInst := mirror.reconcile.Order.Insts.CoreCloneClone
+}
+
+/-- [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Order}::fmt]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:22-56:27
+    Visibility: public -/
+def mirror.reconcile.Order.Insts.CoreFmtDebug.fmt
+  (self : mirror.reconcile.Order) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mirror.reconcile.Order.LeftGreater =>
+    core.fmt.Formatter.write_str f (toStr "LeftGreater")
+  | mirror.reconcile.Order.RightGreater =>
+    core.fmt.Formatter.write_str f (toStr "RightGreater")
+  | mirror.reconcile.Order.EqualOrUnknown =>
+    core.fmt.Formatter.write_str f (toStr "EqualOrUnknown")
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Order}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:22-56:27 -/
+@[reducible]
+def mirror.reconcile.Order.Insts.CoreFmtDebug : core.fmt.Debug
+  mirror.reconcile.Order := {
+  fmt := mirror.reconcile.Order.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::StructuralPartialEq for model::mirror::reconcile::Order}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:29-56:38 -/
+@[reducible]
+def mirror.reconcile.Order.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mirror.reconcile.Order := {
+}
+
+/-- [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Order> for model::mirror::reconcile::Order}::eq]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:29-56:38
+    Visibility: public -/
+def mirror.reconcile.Order.Insts.CoreCmpPartialEqOrder.eq
+  (self : mirror.reconcile.Order) (other : mirror.reconcile.Order) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Order> for model::mirror::reconcile::Order}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:29-56:38 -/
+@[reducible]
+def mirror.reconcile.Order.Insts.CoreCmpPartialEqOrder : core.cmp.PartialEq
+  mirror.reconcile.Order mirror.reconcile.Order := {
+  eq := mirror.reconcile.Order.Insts.CoreCmpPartialEqOrder.eq
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::Eq for model::mirror::reconcile::Order}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 56:40-56:42 -/
+@[reducible]
+impl_def mirror.reconcile.Order.Insts.CoreCmpEq : core.cmp.Eq
+  mirror.reconcile.Order := {
+  partialEqInst := mirror.reconcile.Order.Insts.CoreCmpPartialEqOrder
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    mirror.reconcile.Order.Insts.CoreCmpEq
+}
+
+/-- [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Resolution}::clone]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:9-67:14
+    Visibility: public -/
+def mirror.reconcile.Resolution.Insts.CoreCloneClone.clone
+  (self : mirror.reconcile.Resolution) :
+  Result mirror.reconcile.Resolution
+  := do
+  ok self
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::Resolution}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:9-67:14 -/
+@[reducible]
+def mirror.reconcile.Resolution.Insts.CoreCloneClone : core.clone.Clone
+  mirror.reconcile.Resolution := {
+  clone := mirror.reconcile.Resolution.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::Copy for model::mirror::reconcile::Resolution}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:16-67:20 -/
+@[reducible]
+def mirror.reconcile.Resolution.Insts.CoreMarkerCopy : core.marker.Copy
+  mirror.reconcile.Resolution := {
+  cloneInst := mirror.reconcile.Resolution.Insts.CoreCloneClone
+}
+
+/-- [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Resolution}::fmt]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:22-67:27
+    Visibility: public -/
+def mirror.reconcile.Resolution.Insts.CoreFmtDebug.fmt
+  (self : mirror.reconcile.Resolution) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | mirror.reconcile.Resolution.Stop =>
+    core.fmt.Formatter.write_str f (toStr "Stop")
+  | mirror.reconcile.Resolution.KeepLeft =>
+    core.fmt.Formatter.write_str f (toStr "KeepLeft")
+  | mirror.reconcile.Resolution.KeepRight =>
+    core.fmt.Formatter.write_str f (toStr "KeepRight")
+  | mirror.reconcile.Resolution.DeleteLeft =>
+    core.fmt.Formatter.write_str f (toStr "DeleteLeft")
+  | mirror.reconcile.Resolution.DeleteRight =>
+    core.fmt.Formatter.write_str f (toStr "DeleteRight")
+  | mirror.reconcile.Resolution.KeepBoth =>
+    core.fmt.Formatter.write_str f (toStr "KeepBoth")
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::fmt::Debug for model::mirror::reconcile::Resolution}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:22-67:27 -/
+@[reducible]
+def mirror.reconcile.Resolution.Insts.CoreFmtDebug : core.fmt.Debug
+  mirror.reconcile.Resolution := {
+  fmt := mirror.reconcile.Resolution.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::marker::StructuralPartialEq for model::mirror::reconcile::Resolution}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:29-67:38 -/
+@[reducible]
+def mirror.reconcile.Resolution.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mirror.reconcile.Resolution := {
+}
+
+/-- [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Resolution> for model::mirror::reconcile::Resolution}::eq]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:29-67:38
+    Visibility: public -/
+def mirror.reconcile.Resolution.Insts.CoreCmpPartialEqResolution.eq
+  (self : mirror.reconcile.Resolution) (other : mirror.reconcile.Resolution) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::PartialEq<model::mirror::reconcile::Resolution> for model::mirror::reconcile::Resolution}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:29-67:38 -/
+@[reducible]
+def mirror.reconcile.Resolution.Insts.CoreCmpPartialEqResolution :
+  core.cmp.PartialEq mirror.reconcile.Resolution mirror.reconcile.Resolution
+  := {
+  eq := mirror.reconcile.Resolution.Insts.CoreCmpPartialEqResolution.eq
+}
+
+/-- Trait implementation: [model::mirror::reconcile::{impl core::cmp::Eq for model::mirror::reconcile::Resolution}]
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 67:40-67:42 -/
+@[reducible]
+impl_def mirror.reconcile.Resolution.Insts.CoreCmpEq : core.cmp.Eq
+  mirror.reconcile.Resolution := {
+  partialEqInst := mirror.reconcile.Resolution.Insts.CoreCmpPartialEqResolution
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    mirror.reconcile.Resolution.Insts.CoreCmpEq
+}
+
 /-- [model::mirror::reconcile::decide]:
-    Source: 'crates/model/src/mirror/reconcile.rs', lines 29:0-43:1
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 89:0-131:1
     Visibility: public -/
 def mirror.reconcile.decide
   (left : mirror.reconcile.State) (right : mirror.reconcile.State)
-  (equal : Bool) :
+  (equal : Bool) (propagate_deletes : Bool) :
   Result mirror.reconcile.Action
   := do
   if equal
   then ok mirror.reconcile.Action.Keep
   else
     match left with
-    | mirror.reconcile.State.Missing =>
+    | mirror.reconcile.State.Absent =>
       match right with
-      | mirror.reconcile.State.Missing => ok mirror.reconcile.Action.Keep
+      | mirror.reconcile.State.Absent => ok mirror.reconcile.Action.Keep
+      | mirror.reconcile.State.Deleted => ok mirror.reconcile.Action.Keep
       | mirror.reconcile.State.Original => ok mirror.reconcile.Action.ToLeft
       | mirror.reconcile.State.Changed => ok mirror.reconcile.Action.ToLeft
+    | mirror.reconcile.State.Deleted =>
+      match right with
+      | mirror.reconcile.State.Absent => ok mirror.reconcile.Action.Keep
+      | mirror.reconcile.State.Deleted => ok mirror.reconcile.Action.Keep
+      | mirror.reconcile.State.Original =>
+        if propagate_deletes
+        then ok mirror.reconcile.Action.DeleteRight
+        else ok mirror.reconcile.Action.ToLeft
+      | mirror.reconcile.State.Changed =>
+        if propagate_deletes
+        then ok mirror.reconcile.Action.Conflict
+        else ok mirror.reconcile.Action.ToLeft
     | mirror.reconcile.State.Original =>
       match right with
-      | mirror.reconcile.State.Missing => ok mirror.reconcile.Action.ToRight
+      | mirror.reconcile.State.Absent => ok mirror.reconcile.Action.ToRight
+      | mirror.reconcile.State.Deleted =>
+        if propagate_deletes
+        then ok mirror.reconcile.Action.DeleteLeft
+        else ok mirror.reconcile.Action.ToRight
       | mirror.reconcile.State.Original => ok mirror.reconcile.Action.Conflict
       | mirror.reconcile.State.Changed => ok mirror.reconcile.Action.ToLeft
     | mirror.reconcile.State.Changed =>
       match right with
-      | mirror.reconcile.State.Missing => ok mirror.reconcile.Action.ToRight
+      | mirror.reconcile.State.Absent => ok mirror.reconcile.Action.ToRight
+      | mirror.reconcile.State.Deleted =>
+        if propagate_deletes
+        then ok mirror.reconcile.Action.Conflict
+        else ok mirror.reconcile.Action.ToRight
       | mirror.reconcile.State.Original => ok mirror.reconcile.Action.ToRight
       | mirror.reconcile.State.Changed => ok mirror.reconcile.Action.Conflict
+
+/-- [model::mirror::reconcile::resolve]:
+    Source: 'crates/model/src/mirror/reconcile.rs', lines 138:0-199:1
+    Visibility: public -/
+def mirror.reconcile.resolve
+  (policy : mirror.reconcile.Conflict) (left_present : Bool)
+  (right_present : Bool) (order : mirror.reconcile.Order) :
+  Result mirror.reconcile.Resolution
+  := do
+  if left_present
+  then
+    match policy with
+    | mirror.reconcile.Conflict.Stop => ok mirror.reconcile.Resolution.Stop
+    | mirror.reconcile.Conflict.Left =>
+      if left_present
+      then ok mirror.reconcile.Resolution.KeepLeft
+      else ok mirror.reconcile.Resolution.DeleteRight
+    | mirror.reconcile.Conflict.Right =>
+      if right_present
+      then ok mirror.reconcile.Resolution.KeepRight
+      else ok mirror.reconcile.Resolution.DeleteLeft
+    | mirror.reconcile.Conflict.Newer =>
+      if right_present
+      then
+        if left_present
+        then
+          match order with
+          | mirror.reconcile.Order.LeftGreater =>
+            ok mirror.reconcile.Resolution.KeepLeft
+          | mirror.reconcile.Order.RightGreater =>
+            ok mirror.reconcile.Resolution.KeepRight
+          | mirror.reconcile.Order.EqualOrUnknown =>
+            ok mirror.reconcile.Resolution.Stop
+        else ok mirror.reconcile.Resolution.KeepRight
+      else ok mirror.reconcile.Resolution.KeepLeft
+    | mirror.reconcile.Conflict.Older =>
+      if right_present
+      then
+        if left_present
+        then
+          match order with
+          | mirror.reconcile.Order.LeftGreater =>
+            ok mirror.reconcile.Resolution.KeepRight
+          | mirror.reconcile.Order.RightGreater =>
+            ok mirror.reconcile.Resolution.KeepLeft
+          | mirror.reconcile.Order.EqualOrUnknown =>
+            ok mirror.reconcile.Resolution.Stop
+        else ok mirror.reconcile.Resolution.KeepRight
+      else ok mirror.reconcile.Resolution.KeepLeft
+    | mirror.reconcile.Conflict.Larger =>
+      if right_present
+      then
+        if left_present
+        then
+          match order with
+          | mirror.reconcile.Order.LeftGreater =>
+            ok mirror.reconcile.Resolution.KeepLeft
+          | mirror.reconcile.Order.RightGreater =>
+            ok mirror.reconcile.Resolution.KeepRight
+          | mirror.reconcile.Order.EqualOrUnknown =>
+            ok mirror.reconcile.Resolution.Stop
+        else ok mirror.reconcile.Resolution.KeepRight
+      else ok mirror.reconcile.Resolution.KeepLeft
+    | mirror.reconcile.Conflict.Smaller =>
+      if right_present
+      then
+        if left_present
+        then
+          match order with
+          | mirror.reconcile.Order.LeftGreater =>
+            ok mirror.reconcile.Resolution.KeepRight
+          | mirror.reconcile.Order.RightGreater =>
+            ok mirror.reconcile.Resolution.KeepLeft
+          | mirror.reconcile.Order.EqualOrUnknown =>
+            ok mirror.reconcile.Resolution.Stop
+        else ok mirror.reconcile.Resolution.KeepRight
+      else ok mirror.reconcile.Resolution.KeepLeft
+    | mirror.reconcile.Conflict.KeepBoth =>
+      if right_present
+      then
+        if left_present
+        then ok mirror.reconcile.Resolution.KeepBoth
+        else ok mirror.reconcile.Resolution.KeepRight
+      else ok mirror.reconcile.Resolution.KeepLeft
+  else
+    if right_present
+    then
+      match policy with
+      | mirror.reconcile.Conflict.Stop => ok mirror.reconcile.Resolution.Stop
+      | mirror.reconcile.Conflict.Left =>
+        if left_present
+        then ok mirror.reconcile.Resolution.KeepLeft
+        else ok mirror.reconcile.Resolution.DeleteRight
+      | mirror.reconcile.Conflict.Right =>
+        if right_present
+        then ok mirror.reconcile.Resolution.KeepRight
+        else ok mirror.reconcile.Resolution.DeleteLeft
+      | mirror.reconcile.Conflict.Newer =>
+        if right_present
+        then
+          if left_present
+          then
+            match order with
+            | mirror.reconcile.Order.LeftGreater =>
+              ok mirror.reconcile.Resolution.KeepLeft
+            | mirror.reconcile.Order.RightGreater =>
+              ok mirror.reconcile.Resolution.KeepRight
+            | mirror.reconcile.Order.EqualOrUnknown =>
+              ok mirror.reconcile.Resolution.Stop
+          else ok mirror.reconcile.Resolution.KeepRight
+        else ok mirror.reconcile.Resolution.KeepLeft
+      | mirror.reconcile.Conflict.Older =>
+        if right_present
+        then
+          if left_present
+          then
+            match order with
+            | mirror.reconcile.Order.LeftGreater =>
+              ok mirror.reconcile.Resolution.KeepRight
+            | mirror.reconcile.Order.RightGreater =>
+              ok mirror.reconcile.Resolution.KeepLeft
+            | mirror.reconcile.Order.EqualOrUnknown =>
+              ok mirror.reconcile.Resolution.Stop
+          else ok mirror.reconcile.Resolution.KeepRight
+        else ok mirror.reconcile.Resolution.KeepLeft
+      | mirror.reconcile.Conflict.Larger =>
+        if right_present
+        then
+          if left_present
+          then
+            match order with
+            | mirror.reconcile.Order.LeftGreater =>
+              ok mirror.reconcile.Resolution.KeepLeft
+            | mirror.reconcile.Order.RightGreater =>
+              ok mirror.reconcile.Resolution.KeepRight
+            | mirror.reconcile.Order.EqualOrUnknown =>
+              ok mirror.reconcile.Resolution.Stop
+          else ok mirror.reconcile.Resolution.KeepRight
+        else ok mirror.reconcile.Resolution.KeepLeft
+      | mirror.reconcile.Conflict.Smaller =>
+        if right_present
+        then
+          if left_present
+          then
+            match order with
+            | mirror.reconcile.Order.LeftGreater =>
+              ok mirror.reconcile.Resolution.KeepRight
+            | mirror.reconcile.Order.RightGreater =>
+              ok mirror.reconcile.Resolution.KeepLeft
+            | mirror.reconcile.Order.EqualOrUnknown =>
+              ok mirror.reconcile.Resolution.Stop
+          else ok mirror.reconcile.Resolution.KeepRight
+        else ok mirror.reconcile.Resolution.KeepLeft
+      | mirror.reconcile.Conflict.KeepBoth =>
+        if right_present
+        then
+          if left_present
+          then ok mirror.reconcile.Resolution.KeepBoth
+          else ok mirror.reconcile.Resolution.KeepRight
+        else ok mirror.reconcile.Resolution.KeepLeft
+    else ok mirror.reconcile.Resolution.Stop
 
 /-- [model::mirror::step::{impl core::clone::Clone for model::mirror::step::Kind}::clone]:
     Source: 'crates/model/src/mirror/step.rs', lines 10:9-10:14

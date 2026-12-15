@@ -1092,3 +1092,55 @@ async fn filters_skip_cloud_objects_and_protect_them_during_sync() {
     assert!(cleared.status.success(), "{}", said(&cleared));
     assert!(trial.bucket.object("dest/old/keep.tmp").is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_way_delete_and_keep_both_work_with_cloud_storage() {
+    let trial = Trial::new().await;
+    let site = trial.with_a_site_here();
+    let base = ["sync", "site", "s3://box/site", "--two-way"];
+    let first = trial.mux(&base, &[]).await;
+    assert!(first.status.success(), "{}", said(&first));
+
+    // Delete one local file and one cloud object; both propagate under --delete.
+    std::fs::remove_file(site.join("empty")).unwrap();
+    trial.bucket.put("site/added", b"fresh");
+    let deleted = trial.mux(&[&base[..], &["--delete"]].concat(), &[]).await;
+    assert!(deleted.status.success(), "{}", said(&deleted));
+    assert!(trial.bucket.object("site/empty").is_none());
+    assert_eq!(read(&site.join("added")), b"fresh");
+
+    // Edit both sides and converge with --conflict keep-both.
+    std::fs::write(site.join("added"), b"local-edit").unwrap();
+    trial.bucket.put("site/added", b"cloud-edit");
+    let kept = trial
+        .mux(
+            &[&base[..], &["--delete", "--conflict", "keep-both"]].concat(),
+            &[],
+        )
+        .await;
+    assert!(kept.status.success(), "{}", said(&kept));
+    let local_main = read(&site.join("added"));
+    let cloud_main = trial.bucket.object("site/added").unwrap();
+    assert_eq!(local_main, cloud_main);
+    let conflict_file = std::fs::read_dir(&site)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .find(|name| name.starts_with("added.conflict-"))
+        .expect("conflict copy on local disk");
+    let local_copy = read(&site.join(&conflict_file));
+    let cloud_copy = trial
+        .bucket
+        .object(&format!("site/{conflict_file}"))
+        .expect("conflict copy in bucket");
+    assert_eq!(local_copy, cloud_copy);
+    assert_ne!(local_main, local_copy);
+
+    let again = trial
+        .mux(
+            &[&base[..], &["--delete", "--conflict", "keep-both"]].concat(),
+            &[],
+        )
+        .await;
+    assert!(again.status.success(), "{}", said(&again));
+    assert!(again.stdout.is_empty(), "{}", said(&again));
+}

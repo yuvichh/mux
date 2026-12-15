@@ -615,3 +615,47 @@ fn filters_skip_ssh_folders_and_protect_local_and_remote_files() {
     );
     assert!(!trial.path("local/other/dir/cache").exists());
 }
+
+#[test]
+fn two_way_delete_and_keep_both_work_over_ssh() {
+    let Some(trial) = Trial::new() else { return };
+    for root in ["left", "right"] {
+        std::fs::create_dir(trial.path(root)).unwrap();
+        std::fs::write(trial.path(&format!("{root}/keep")), b"stay").unwrap();
+        std::fs::write(trial.path(&format!("{root}/gone")), b"bye").unwrap();
+    }
+    let to = format!("server:{}", trial.path("right").display());
+    let first = trial.mux(&["sync", "left", &to, "--two-way"]);
+    assert!(first.status.success(), "{}", text(&first.stderr));
+
+    std::fs::remove_file(trial.path("left/gone")).unwrap();
+    let del = trial.mux(&["sync", "left", &to, "--two-way", "--delete"]);
+    assert!(del.status.success(), "{}", text(&del.stderr));
+    assert!(!trial.path("right/gone").exists());
+
+    std::fs::write(trial.path("left/keep"), b"ssh-left").unwrap();
+    std::fs::write(trial.path("right/keep"), b"ssh-right").unwrap();
+    let both = trial.mux(&[
+        "sync",
+        "left",
+        &to,
+        "--two-way",
+        "--delete",
+        "--conflict",
+        "keep-both",
+    ]);
+    assert!(both.status.success(), "{}", text(&both.stderr));
+    assert_eq!(
+        std::fs::read(trial.path("left/keep")).unwrap(),
+        std::fs::read(trial.path("right/keep")).unwrap()
+    );
+    let conflict = std::fs::read_dir(trial.path("left"))
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .find(|n| n.starts_with("keep.conflict-"))
+        .expect("conflict copy on left");
+    assert_eq!(
+        std::fs::read(trial.path("left").join(&conflict)).unwrap(),
+        std::fs::read(trial.path("right").join(&conflict)).unwrap()
+    );
+}
