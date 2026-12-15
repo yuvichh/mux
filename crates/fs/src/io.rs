@@ -6,6 +6,25 @@ use std::fs::File;
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Give `to` its own inode without truncating any of the old names. The
+/// two paths may even be the same when separating a previous hard link.
+pub(crate) fn copy_independent(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+    let parent = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut original = File::open(from)?;
+    let meta = original.metadata()?;
+    if io::copy(&mut original, &mut temp)? != meta.len() {
+        return Err(io::Error::other(
+            "File changed while copying. Retry the copy.",
+        ));
+    }
+    temp.as_file().set_modified(meta.modified()?)?;
+    temp.as_file().set_permissions(meta.permissions())?;
+    temp.as_file().sync_all()?;
+    temp.persist(to).map_err(|e| e.error)?;
+    Ok(())
+}
+
 #[cfg(unix)]
 pub(crate) fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(file, buf, offset)

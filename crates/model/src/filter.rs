@@ -321,6 +321,8 @@ pub struct Selection {
     pub excluded: BTreeSet<String>,
     /// Follow symbolic links when reading a source (`-L` / `--copy-links`).
     pub follow_links: bool,
+    /// Record hard links among the selected regular files.
+    pub hard_links: bool,
 }
 
 impl Selection {
@@ -349,6 +351,7 @@ impl Selection {
             rules: rules.clone(),
             excluded: BTreeSet::new(),
             follow_links,
+            hard_links: false,
         }
     }
 

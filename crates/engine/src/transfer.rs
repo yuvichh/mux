@@ -233,6 +233,7 @@ pub async fn transfer(
     // Every file is whole. Those the place still holds back get their names
     // now, so that each has been told of when the transfer ends.
     run.store.settle().await?;
+    run.store.link_files().await?;
     run.tell_of_named();
     Ok(Summary {
         sources: run.stored_from(),
@@ -348,7 +349,7 @@ impl Run {
         found: mpsc::UnboundedSender<Arc<dyn Supplier>>,
     ) -> Arc<Self> {
         let wake = Arc::new(Notify::new());
-        let claims = Claims::new(&store.held(), {
+        let claims = Claims::new(&store.not_needed(), {
             let wake = wake.clone();
             move || wake.notify_waiters()
         });

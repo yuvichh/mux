@@ -117,11 +117,13 @@ pub async fn plan(
 ) -> Result<Plan, Failure> {
     let described = describe(sources).await?;
     let name = name.unwrap_or(described.name);
-    let tree = Tree::new(name, chunk_size, described.entries).map_err(|e| {
-        Failure::Corrupt(format!(
-            "the source describes a tree that cannot be stored: {e}"
-        ))
-    })?;
+    let tree = Tree::new(name, chunk_size, described.entries)
+        .and_then(|tree| tree.with_hard_links(sources[0].hard_links().to_vec()))
+        .map_err(|e| {
+            Failure::Corrupt(format!(
+                "the source describes a tree that cannot be stored: {e}"
+            ))
+        })?;
     Ok(Plan {
         tree: Arc::new(tree),
         known: described.known,
@@ -235,11 +237,17 @@ where
         }
     }
     let tree = planned.tree.clone();
+    let place = open(&tree);
+    let linking = place.links_files() && !tree.hard_links().is_empty();
+    let bytes = if linking {
+        tree.unique_bytes()
+    } else {
+        tree.total_size()
+    };
     observer(Event::Planned {
-        bytes: tree.total_size(),
+        bytes,
         files: planned.files(),
     });
-    let place = open(&tree);
 
     let there = match mode {
         CopyMode::Selected(_) | CopyMode::Replacing => vec![false; tree.entries().len()],
@@ -247,7 +255,7 @@ where
             current_with(&sources, &tree, &planned.known, &place, compare).await?
         }
     };
-    if all_of_them(&tree, &there) {
+    if !linking && all_of_them(&tree, &there) {
         put_the_rest_right(&tree, &place).await?;
         observer(Event::Kept {
             bytes: tree.total_size(),
@@ -291,7 +299,7 @@ where
     Ok(Copied {
         artifact: store.artifact(),
         verification: Some(summary.verification),
-        fetched: tree.total_size() - held,
+        fetched: bytes - held,
         resumed: held,
         from: (0..count).map(stored_from).collect(),
         tree,

@@ -165,6 +165,11 @@ impl Store {
     ) -> Result<Arc<Self>, Failure> {
         let (opened, expected) = (place.clone(), artifact.clone());
         let (mut begun, examined) = waiting(move || {
+            if opened.links_files() {
+                for link in expected.hard_links() {
+                    opened.keep(link.alias as usize)?;
+                }
+            }
             let begun = opened.begin(&|index| expected.chunk_hash(index), &examined)?;
             Ok((begun, examined))
         })
@@ -308,6 +313,59 @@ impl Store {
     /// A snapshot of which chunks are in the place.
     pub fn held(&self) -> Bitfield {
         sync::read(&self.assembly).held().clone()
+    }
+
+    /// Exclude aliases from scheduling, but never advertise those chunks
+    /// to another peer until the corresponding name exists on disk.
+    pub(crate) fn not_needed(&self) -> Bitfield {
+        let mut skip = self.held();
+        if self.sink.as_ref().is_some_and(|sink| sink.links_files()) {
+            for link in self.tree.hard_links() {
+                for i in self.tree.file_chunks(link.alias as usize) {
+                    skip.set(i);
+                }
+            }
+        }
+        skip
+    }
+
+    pub(crate) async fn link_files(self: &Arc<Self>) -> Result<(), Failure> {
+        if self.tree.hard_links().is_empty() {
+            return Ok(());
+        }
+        let Some(sink) = self.sink.clone().filter(|s| s.links_files()) else {
+            return Ok(());
+        };
+        let store = self.clone();
+        waiting(move || {
+            for link in store.tree.hard_links() {
+                let (alias, target) = (link.alias as usize, link.target as usize);
+                if !sync::read(&store.assembly).is_whole(target) {
+                    return Err(Failure::Fatal(
+                        "Incomplete hard-link target. Retry the copy.".into(),
+                    ));
+                }
+                sink.link_file(alias, target)?;
+                if let Digests::Learned(learned) = &store.digests {
+                    let mut digests = sync::lock(&learned.digests);
+                    for (a, t) in store
+                        .tree
+                        .file_chunks(alias)
+                        .zip(store.tree.file_chunks(target))
+                    {
+                        digests[model::artifact::to_usize(a)] =
+                            digests[model::artifact::to_usize(t)];
+                    }
+                }
+                let mut assembly = sync::write(&store.assembly);
+                for i in store.tree.file_chunks(alias) {
+                    assembly.add(i);
+                }
+                sync::lock(&store.named).push(alias);
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Whether every chunk is in the place, which is also when every file
@@ -514,7 +572,8 @@ impl Learned {
         let mut digests = vec![None; usize::try_from(tree.chunk_count()).unwrap_or(usize::MAX)];
         let mut described = Vec::with_capacity(tree.entries().len());
         let mut files = files.into_iter();
-        let is_kept = |file: usize| kept.get(file).copied().unwrap_or(false);
+        let alias = |file: usize| sink.links_files() && tree.primary(file) != file;
+        let is_kept = |file: usize| !alias(file) && kept.get(file).copied().unwrap_or(false);
         let mut kept_unread = false;
         for (file, entry) in tree.entries().iter().enumerate() {
             let known = files.next().unwrap_or_default();
@@ -522,12 +581,11 @@ impl Learned {
                 described.push((known, None));
                 continue;
             };
-            if is_kept(file) {
-                // It is there as it should be, as far as size and time
-                // tell. The place is told before it is made ready, so that
-                // it looks at nothing of the file.
+            if is_kept(file) || alias(file) {
+                // Neither kept files nor deferred aliases need a part file.
+                // Only the former count as held before transfer.
                 sink.keep(file)?;
-                kept_unread |= size > 0;
+                kept_unread |= size > 0 && !alias(file);
                 described.push((known, None));
                 continue;
             }

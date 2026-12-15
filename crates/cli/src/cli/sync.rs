@@ -102,15 +102,14 @@ pub(super) struct Args {
     #[arg(long, value_name = "RATE", value_parser = mux::filter::parse_rate)]
     bwlimit: Option<u64>,
 
-    /// Follow symbolic links on local and SSH sources and copy their targets
-    #[arg(short = 'L', long, conflicts_with = "two_way")]
-    copy_links: bool,
+    #[command(flatten)]
+    links: super::Links,
 }
 
 #[derive(clap::Args, Clone)]
 struct PairFlags {
     /// Merge additions and edits in both folders. Add --delete to propagate removals.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["copy_links", "preserve"])]
     two_way: bool,
 
     /// How --two-way handles conflicts [default: stop]
@@ -179,6 +178,14 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         );
     }
     let destination = mux::locate(&args.destination)?;
+    if args.links.preserve.is_some()
+        && (!matches!(destination, Location::Local(_))
+            || !matches!(source, Location::Local(_) | Location::Ticket(_)))
+    {
+        return misuse(
+            "Use --preserve hard-links with a local folder or ticket and a local destination.",
+        );
+    }
     if let Some(raw) = &args.care.backup_dir {
         mux::sync::check_backup(&source, &destination, raw)?;
     }
@@ -236,7 +243,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
     } else {
         cp::Listing::Available
     };
-    let mut selection = Selection::with_links(&rules, args.copy_links);
+    let mut selection = args.links.selection(&rules);
     let sources = cp::sync_filtered(&source, inside.as_deref(), listing, &mut selection, json)
         .await
         .with_context(|| format!("cannot look at {source}"))?;
@@ -265,7 +272,15 @@ async fn direction(
 ) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     match to {
         Location::Local(path) => {
-            run_from(args, json, Path::new(path), input.protect(protected)).await
+            run_from(
+                args,
+                json,
+                Path::new(path),
+                input
+                    .protect(protected)
+                    .preserve_links(args.links.preserve.is_some()),
+            )
+            .await
         }
         #[cfg(feature = "cloud")]
         Location::Cloud(path) => {

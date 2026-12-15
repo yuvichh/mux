@@ -47,6 +47,9 @@ struct Inner {
     pinned: Option<File>,
     /// Stage even whole files when a sync needs to replace their metadata.
     replace: bool,
+    /// Enforce independent groups even when the source has no aliases left.
+    #[cfg(unix)]
+    preserve_links: bool,
     /// Whether each entry has its final name. Set after the rename, so a
     /// reader that sees it finds the file there.
     in_place: Vec<AtomicBool>,
@@ -79,6 +82,7 @@ struct Waiting {
 enum Start {
     Whole,
     Resume,
+    Preserve,
     Replace,
 }
 
@@ -97,6 +101,13 @@ impl Folder {
     pub fn inside(tree: Arc<Tree>, dir: &Path) -> Self {
         let root = dir.join(tree.name());
         Self::over(tree, root, Start::Resume)
+    }
+
+    /// As [`Self::inside`], also separating old hard links between files
+    /// that have become independent at the source.
+    pub fn preserving(tree: Arc<Tree>, dir: &Path) -> Self {
+        let root = dir.join(tree.name());
+        Self::over(tree, root, Start::Preserve)
     }
 
     /// The selected entries of a sync. Commit each selected file with the
@@ -141,6 +152,8 @@ impl Folder {
                 .map(|_| AtomicBool::new(matches!(start, Start::Whole)))
                 .collect(),
             replace: matches!(start, Start::Replace),
+            #[cfg(unix)]
+            preserve_links: matches!(start, Start::Preserve) || !tree.hard_links().is_empty(),
             kept: (0..tree.entries().len())
                 .map(|_| AtomicBool::new(false))
                 .collect(),
@@ -218,6 +231,10 @@ impl Folder {
             self.0.in_place[entry].store(file.in_place, Ordering::Release);
         }
         self.check_distinct()?;
+        #[cfg(unix)]
+        if self.0.preserve_links {
+            self.separate_primaries()?;
+        }
 
         // A part file with every chunk right is a download that stopped just
         // before its rename. A file with no chunks has nothing to wait for.
@@ -237,6 +254,35 @@ impl Folder {
         self.0.skipped_links.store(skipped, Ordering::Relaxed);
         let older = found.iter().any(|file| file.older);
         Ok(Begun { held, named, older })
+    }
+
+    // A previous copy may have linked two now-independent names. Both can
+    // pass the size/time or digest check. Detach the second without ever
+    // changing bytes through a name shared with another file or backup.
+    #[cfg(unix)]
+    fn separate_primaries(&self) -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+        let tree = &self.0.tree;
+        let mut seen = BTreeSet::new();
+        for (file, entry) in tree.entries().iter().enumerate() {
+            if !entry.is_file() || !self.is_in_place(file) || tree.primary(file) != file {
+                continue;
+            }
+            let path = self.final_path(file);
+            let meta = path.symlink_metadata()?;
+            if !meta.is_file() {
+                return Err(Error::other(format!(
+                    "{} is not a regular file. Move it aside and retry.",
+                    path.display()
+                )));
+            }
+            if meta.nlink() > 1 && !seen.insert((meta.dev(), meta.ino())) {
+                let parent = path.parent().ok_or_else(out_of_range)?;
+                io::copy_independent(&path, &path)?;
+                lock(&self.0.unflushed).insert(parent.to_owned());
+            }
+        }
+        Ok(())
     }
 
     /// The chunks of one file that its older version turned out to hold
@@ -517,12 +563,31 @@ impl Folder {
     /// one file would both be wrong.
     fn check_distinct(&self) -> Result<()> {
         let mut seen = std::collections::HashMap::new();
+        // A deferred alias has no part file. Reserve its part name while
+        // checking for collisions using the destination's own name rules.
+        let mut reserved = Vec::new();
+        if self.links_files() {
+            for link in self.0.tree.hard_links() {
+                let alias = link.alias as usize;
+                let path = self.part_path(alias);
+                if path
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+                {
+                    File::create_new(&path)?;
+                }
+                reserved.push(path);
+            }
+        }
         for entry in 0..self.0.tree.entries().len() {
             if let Some(identity) = self.identity(entry)?
                 && let Some(other) = seen.insert(identity, entry)
             {
                 return Err(self.clash(other, entry));
             }
+        }
+        for path in reserved {
+            remove_if_present(&path)?;
         }
         Ok(())
     }
@@ -537,7 +602,11 @@ impl Folder {
             EntryKind::Directory => self.final_path(entry),
             // A part file is always this folder's own. A whole file that
             // was already there may be a hard link, which is harmless.
-            EntryKind::File { .. } if !self.is_in_place(entry) => self.part_path(entry),
+            EntryKind::File { .. }
+                if !self.is_in_place(entry) || self.0.tree.primary(entry) != entry =>
+            {
+                self.part_path(entry)
+            }
             EntryKind::File { .. } | EntryKind::Symlink { .. } => return Ok(None),
         };
         let found = std::fs::symlink_metadata(&on_disk)?;
@@ -780,6 +849,10 @@ fn placed<T>(done: Result<T>) -> Placed<T> {
 }
 
 impl Source for Folder {
+    fn hard_links(&self) -> &[model::artifact::HardLink] {
+        self.0.tree.hard_links()
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             random_access: true,
@@ -849,6 +922,57 @@ async fn waiting<T: Send + 'static>(
 }
 
 impl Sink for Folder {
+    fn links_files(&self) -> bool {
+        cfg!(unix)
+    }
+
+    fn link_file(&self, alias: usize, target: usize) -> Placed<()> {
+        let tree = &self.0.tree;
+        if alias >= tree.entries().len()
+            || alias == target
+            || tree.primary(alias) != target
+            || !self.is_in_place(target)
+        {
+            return Err(Failure::Fatal(
+                "Missing hard-link target. Retry the transfer.".into(),
+            ));
+        }
+        let from = self.final_path(target);
+        let to = self.final_path(alias);
+        let meta = placed(from.symlink_metadata())?;
+        if !meta.is_file() || meta.len() != tree.entries()[target].size() {
+            return Err(Failure::Changed(format!(
+                "{} changed before linking. Retry the copy.",
+                from.display()
+            )));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if to
+                .symlink_metadata()
+                .is_ok_and(|other| (meta.dev(), meta.ino()) == (other.dev(), other.ino()))
+            {
+                return Ok(());
+            }
+        }
+        // A link under a part-file name could be written through after a
+        // crash. Use a private sibling directory for the atomic rename.
+        let parent = to
+            .parent()
+            .ok_or_else(|| Failure::Fatal("Missing link parent.".into()))?;
+        let temp = placed(tempfile::tempdir_in(parent))?;
+        let link = temp.path().join("link");
+        std::fs::hard_link(&from, &link).map_err(|e| {
+            Failure::Fatal(format!(
+                "Cannot link {} to {} ({e}). Choose a single filesystem supporting hard links.",
+                to.display(),
+                from.display()
+            ))
+        })?;
+        placed(self.rename_into_place(alias, &link))
+    }
+
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             random_access: true,
@@ -957,7 +1081,9 @@ impl Sink for Folder {
 
     fn keep(&self, file: usize) -> Placed<()> {
         // What an earlier try left beside it is of no use any more.
-        placed(self.discard(file))?;
+        if self.0.tree.primary(file) == file {
+            placed(self.discard(file))?;
+        }
         if let Some(kept) = self.0.kept.get(file) {
             kept.store(true, Ordering::Release);
             self.0.in_place[file].store(true, Ordering::Release);

@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Keep hard links with `--preserve hard-links` on local Unix copies,
+  one-way sync and peer offers. Receivers fetch shared bytes once and
+  restore the other names. `mux probe` reports additional hard links.
 - Add `--bwlimit <RATE>` across `cp`, `sync`, `mv` and `get`; add
   `--include-from`, `--files-from`, `--min-size`, `--max-size`, `--min-age`
   and `--max-age` filters across filtered commands; add `--copy-links` (`-L`)

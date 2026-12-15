@@ -321,6 +321,252 @@ fn get(key: &Path, ticket: &str, out: &Path) -> Command {
 }
 
 #[test]
+#[cfg(unix)]
+fn hard_links_survive_a_filtered_copy_and_a_peer_ticket() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let tree = root.join("src");
+    std::fs::create_dir_all(tree.join("sub")).unwrap();
+    let data = payload();
+    std::fs::write(tree.join("a"), &data).unwrap();
+    for name in ["b", "sub/c"] {
+        std::fs::hard_link(tree.join("a"), tree.join(name)).unwrap();
+    }
+    std::fs::write(tree.join("independent"), &data).unwrap();
+    std::fs::write(tree.join("empty"), []).unwrap();
+    std::fs::hard_link(tree.join("empty"), tree.join("other-empty")).unwrap();
+    let inode = |path: &str| root.join(path).metadata().unwrap().ino();
+    let run = |args: &[&str]| {
+        mux(&root.join("key"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["cp", "src", "plain"]).status.success());
+    assert_ne!(inode("plain/a"), inode("plain/b"));
+    let probe = run(&["probe", "src", "--json"]);
+    let probe: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(probe["hard_links"], 3);
+    let copy = run(&[
+        "cp",
+        "src",
+        "dst",
+        "--preserve",
+        "hard-links",
+        "--exclude",
+        "a",
+        "--json",
+    ]);
+    assert!(copy.status.success(), "{copy:?}");
+    let fetched = |out: &std::process::Output| {
+        let event: serde_json::Value = serde_json::from_str(
+            std::str::from_utf8(&out.stdout)
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(event["fetched"], data.len() * 2, "{out:?}");
+    };
+    fetched(&copy);
+    assert!(!root.join("dst/a").exists());
+    assert_eq!(inode("dst/b"), inode("dst/sub/c"));
+    assert_ne!(inode("dst/b"), inode("dst/independent"));
+    assert_ne!(inode("dst/b"), inode("src/b"));
+    assert_eq!(inode("dst/empty"), inode("dst/other-empty"));
+
+    let (sender, ticket) = ticket_from(mux(&root.join("sender")).arg("seed").arg(&tree).args([
+        "--once",
+        "--preserve",
+        "hard-links",
+    ]));
+    let received = get(&root.join("reader"), &ticket, &root.join("out"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(received.status.success(), "{received:?}");
+    assert!(ended(sender).success());
+    fetched(&received);
+    assert_eq!(inode("out/src/a"), inode("out/src/b"));
+    assert_eq!(inode("out/src/a"), inode("out/src/sub/c"));
+    assert_ne!(inode("out/src/a"), inode("out/src/independent"));
+    assert_eq!(std::fs::read(root.join("out/src/sub/c")).unwrap(), data);
+}
+
+#[test]
+#[cfg(unix)]
+fn hard_links_sync_repairs_topology_and_keeps_backups() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["a", "b"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("first"), b"old").unwrap();
+    }
+    std::fs::write(root.join("a/unrelated"), b"skip me").unwrap();
+    std::fs::hard_link(root.join("a/first"), root.join("a/z")).unwrap();
+    let sync = || {
+        mux(&root.join("key"))
+            .current_dir(root)
+            .args([
+                "sync",
+                "a",
+                "b",
+                "--preserve",
+                "hard-links",
+                "--backup-dir",
+                "saved",
+            ])
+            .output()
+            .unwrap()
+    };
+    let inode = |path: &str| root.join(path).metadata().unwrap().ino();
+    let first = sync();
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(inode("b/first"), inode("b/z"));
+    let again = sync();
+    assert!(
+        again.status.success() && again.stdout.is_empty(),
+        "{again:?}"
+    );
+    std::fs::remove_file(root.join("b/z")).unwrap();
+    std::fs::write(root.join("b/z"), b"old").unwrap();
+    set_mtime(&root.join("a/first"), 1_700_000_000);
+    set_mtime(&root.join("b/z"), 1_700_000_000);
+    set_mtime(&root.join("b/first"), 1_700_000_000);
+    let repaired = sync();
+    assert!(repaired.status.success(), "{repaired:?}");
+    assert_eq!(inode("b/first"), inode("b/z"));
+    std::fs::write(root.join("a/z"), b"new content").unwrap();
+    let changed = sync();
+    assert!(changed.status.success(), "{changed:?}");
+    assert_eq!(std::fs::read(root.join("saved/z")).unwrap(), b"old");
+    assert_eq!(std::fs::read(root.join("b/z")).unwrap(), b"new content");
+    assert_eq!(inode("b/first"), inode("b/z"));
+    assert_ne!(inode("saved/z"), inode("b/z"));
+    std::fs::remove_file(root.join("a/z")).unwrap();
+    std::fs::copy(root.join("a/first"), root.join("a/z")).unwrap();
+    for path in ["a/first", "a/z", "b/z"] {
+        set_mtime(&root.join(path), 1_700_000_001);
+    }
+    let split = sync();
+    assert!(split.status.success(), "{split:?}");
+    assert_ne!(inode("b/first"), inode("b/z"));
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_do_not_leave_stale_partial_aliases_or_follow_destination_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["src", "out/src"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("src/a"), b"file").unwrap();
+    std::fs::hard_link(root.join("src/a"), root.join("src/b")).unwrap();
+    std::fs::write(root.join("outside"), b"unrelated").unwrap();
+    std::os::unix::fs::symlink(root.join("outside"), root.join("out/src/b")).unwrap();
+    std::fs::write(root.join("out/src/b.mux-part"), b"stale").unwrap();
+    let copy = mux(&root.join("key"))
+        .current_dir(root)
+        .args(["cp", "src", "out/", "--preserve", "hard-links"])
+        .output()
+        .unwrap();
+    assert!(copy.status.success(), "{copy:?}");
+    assert_eq!(std::fs::read(root.join("out/src/b")).unwrap(), b"file");
+    assert_eq!(std::fs::read(root.join("outside")).unwrap(), b"unrelated");
+    assert!(!root.join("out/src/b.mux-part").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_copy_does_not_merge_independent_groups_already_on_disk() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["src", "out/src"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("a"), b"identical").unwrap();
+        set_mtime(&root.join(dir).join("a"), 1_700_000_000);
+    }
+    std::fs::write(root.join("src/b"), b"identical").unwrap();
+    set_mtime(&root.join("src/b"), 1_700_000_000);
+    std::fs::hard_link(root.join("src/a"), root.join("src/c")).unwrap();
+    std::fs::hard_link(root.join("out/src/a"), root.join("out/src/b")).unwrap();
+    let run = || {
+        mux(&root.join("key"))
+            .current_dir(root)
+            .args(["cp", "src", "out/", "--preserve", "hard-links"])
+            .output()
+            .unwrap()
+    };
+    let first = run();
+    assert!(first.status.success(), "{first:?}");
+    let inode = |name: &str| root.join("out/src").join(name).metadata().unwrap().ino();
+    assert_eq!(inode("a"), inode("c"));
+    assert_ne!(inode("a"), inode("b"));
+    let before = inode("a");
+    let again = run();
+    assert!(again.status.success(), "{again:?}");
+    assert_eq!(before, inode("a"));
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_peer_sync_renumbers_a_subset_and_resumes_without_fetching_aliases() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["source", "target"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("a"), b"unchanged").unwrap();
+        set_mtime(&root.join(dir).join("a"), 1_700_000_000);
+    }
+    let data = payload();
+    std::fs::write(root.join("source/b"), &data).unwrap();
+    std::fs::hard_link(root.join("source/b"), root.join("source/c")).unwrap();
+    std::fs::write(root.join("target/b.mux-part"), &data[..1_048_576]).unwrap();
+    let (_sender, ticket) = ticket_from(
+        mux(&root.join("sender"))
+            .arg("send")
+            .arg(root.join("source"))
+            .args(["--ticket", "--preserve", "hard-links"]),
+    );
+    let sync = mux(&root.join("reader"))
+        .current_dir(root)
+        .args([
+            "sync",
+            &ticket,
+            "target",
+            "--json",
+            "--no-relay",
+            "--listen",
+            "127.0.0.1:0",
+        ])
+        .output()
+        .unwrap();
+    assert!(sync.status.success(), "{sync:?}");
+    let summary: serde_json::Value = serde_json::from_str(
+        std::str::from_utf8(&sync.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(summary["kept"], 1_048_576, "{sync:?}");
+    assert_eq!(summary["fetched"], data.len() - 1_048_576, "{sync:?}");
+    assert_eq!(
+        root.join("target/b").metadata().unwrap().ino(),
+        root.join("target/c").metadata().unwrap().ino()
+    );
+    assert_eq!(std::fs::read(root.join("target/c")).unwrap(), data);
+}
+
+#[test]
 fn seed_then_get() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("payload.bin");
