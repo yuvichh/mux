@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 80a07a82c770175a10ae5990a21af7bd802d965ff2edc534dc91f048424b8bc1 # shrinks to (text, place) = ("ssh://a@[a:]", Remote(Remote { host: "a@[a:]", port: None, path: "" }))
+cc 26165d47b676482b9aea58418fd5966989a900fc65aa227e0b87ef9501e49c09 # shrinks to (text, place) = ("ssh://a0:0/~//~", Remote(Remote { host: "a0", port: Some(0), path: "/~" }))

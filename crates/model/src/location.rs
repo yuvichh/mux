@@ -219,7 +219,9 @@ impl fmt::Display for Remote {
         }
         match self.path.as_str() {
             "" => Ok(()),
-            path if path.starts_with('/') => f.write_str(path),
+            // A literal /~ or /~/... needs the marker too. Otherwise
+            // reading the URL would discard the first path component.
+            path if path.starts_with('/') && url_home(path).is_none() => f.write_str(path),
             path => write!(f, "/~/{path}"),
         }
     }
@@ -255,7 +257,7 @@ fn remote_of(text: &str) -> Option<Remote> {
     Some(Remote {
         host: host.to_owned(),
         port: None,
-        path: from_home(path).to_owned(),
+        path: from_home(path).unwrap_or(path).to_owned(),
     })
 }
 
@@ -281,14 +283,17 @@ fn is_host(text: &str) -> bool {
     host_is && user.is_none_or(|user| named(user, &['.', '-', '_', '+']))
 }
 
-/// A path on another machine without the `~/` that says it starts at the
-/// home folder: a path that does not begin with `/` starts there anyway.
-fn from_home(path: &str) -> &str {
-    match path.strip_prefix('~') {
-        Some("") => "",
-        Some(rest) => rest.strip_prefix('/').unwrap_or(path),
-        None => path,
+/// The part after an explicit home marker. A name like `~user` is literal.
+fn from_home(path: &str) -> Option<&str> {
+    match path {
+        "~" => Some(""),
+        _ => path.strip_prefix("~/"),
     }
+}
+
+/// In a URL the marker follows the first slash after the host.
+fn url_home(path: &str) -> Option<&str> {
+    from_home(path.strip_prefix('/')?)
 }
 
 /// Reads what follows `ssh:` in `ssh://[user@]host[:port][/path]`. The
@@ -316,15 +321,10 @@ fn remote_url(scheme: &str, rest: &str) -> Result<Remote> {
     if path.contains('\0') {
         return Err(invalid("a path cannot contain a NUL character. Remove it."));
     }
-    let path = match path.strip_prefix("/~") {
-        Some("") => "",
-        Some(home) if home.starts_with('/') => &home[1..],
-        _ => path,
-    };
     Ok(Remote {
         host: host.to_owned(),
         port,
-        path: path.to_owned(),
+        path: url_home(path).unwrap_or(path).to_owned(),
     })
 }
 
@@ -875,6 +875,27 @@ mod tests {
         ] {
             let place = parse(text).unwrap();
             assert!(matches!(place, Location::Remote(_)), "{text}: {place:?}");
+            let written = place.to_string();
+            assert_eq!(parse(&written), Ok(place), "{text}, written {written}");
+        }
+    }
+
+    #[test]
+    fn a_literal_tilde_at_the_root_is_distinct_from_the_home_folder() {
+        for (text, expected) in [
+            ("ssh://x/~//~/", remote("x", None, "/~/")),
+            ("ssh://file/~//~", remote("file", None, "/~")),
+            (
+                "sftp://me@host:22/~//~/file",
+                remote("me@host", Some(22), "/~/file"),
+            ),
+            ("server:/~/file", remote("server", None, "/~/file")),
+            ("ssh://x/~user", remote("x", None, "/~user")),
+            ("ssh://x/~/file", remote("x", None, "file")),
+            ("ssh://x/~", remote("x", None, "")),
+        ] {
+            let place = parse(text).unwrap();
+            assert_eq!(place, expected, "{text}");
             let written = place.to_string();
             assert_eq!(parse(&written), Ok(place), "{text}, written {written}");
         }
