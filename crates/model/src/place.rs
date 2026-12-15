@@ -302,6 +302,13 @@ pub trait Sink: fmt::Debug + Send + Sync {
     /// Returns a failure if the file cannot be made ready or named.
     fn commit(&self, file: usize) -> Result<Naming, Failure>;
 
+    /// Bytes processed while verifying or uploading a staged file. This
+    /// counter lets the engine notice progress during a long commit. It
+    /// must be readable without waiting for the commit to finish.
+    fn commit_progress(&self) -> u64 {
+        0
+    }
+
     /// Makes every file that was committed and held back last, all of them
     /// together, and then gives each its final name. Returns the files it
     /// named, in the order they were committed. It can be called from

@@ -52,9 +52,9 @@ fn protocols_lists_what_this_build_can_use_and_needs_no_key() {
         expected.push(["ssh", "yes", "yes"]);
     }
     if cfg!(feature = "cloud") {
-        // A bucket is copied from and to, and a drive from.
+        // Both buckets and drives accept copies.
         expected.extend(["s3", "gs", "az"].map(|scheme| [scheme, "yes", "yes"]));
-        expected.push(["gdrive", "yes", "no"]);
+        expected.push(["gdrive", "yes", "yes"]);
     }
     assert_eq!(rows, expected);
     // Listing protocols is no reason to give this machine a key.

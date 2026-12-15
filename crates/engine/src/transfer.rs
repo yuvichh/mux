@@ -139,6 +139,7 @@ pub async fn transfer(
     let mut ticker = tokio::time::interval(MANAGER_TICK);
     let mut last_dropped = String::from("no supplier was given");
 
+    let mut committed = store.commit_progress();
     while !run.is_complete() {
         run.start_due(&mut slots, &mut tasks, &mut running);
 
@@ -217,9 +218,7 @@ pub async fn transfer(
         if spent && !run.is_complete() {
             return Err(Error::Unsupplied(last_dropped));
         }
-        if run.idle() > run.options.stall_timeout {
-            return Err(Error::Stalled(run.options.stall_timeout));
-        }
+        run.check_stall(&mut committed)?;
     }
 
     tasks.shutdown().await;
@@ -389,9 +388,18 @@ impl Run {
         *sync::lock(&self.last_progress) = Instant::now();
     }
 
-    /// How long it has been since there was progress.
-    fn idle(&self) -> Duration {
-        sync::lock(&self.last_progress).elapsed()
+    /// A remote destination can be uploading a staged file long after
+    /// the last chunk arrived. Count observed progress at either end.
+    fn check_stall(&self, committed: &mut u64) -> Result<(), Error> {
+        let progress = self.store.commit_progress();
+        if progress != *committed {
+            self.progressed();
+            *committed = progress;
+        }
+        if sync::lock(&self.last_progress).elapsed() > self.options.stall_timeout {
+            return Err(Error::Stalled(self.options.stall_timeout));
+        }
+        Ok(())
     }
 
     /// A number for one supplier to fetch under, so that the schedule knows

@@ -30,7 +30,7 @@ web = ["dep:web"]
 # system's `ssh`, and adds no dependency.
 ssh = ["dep:ssh"]
 # Stores of objects and cloud drives, `s3://`, `gs://`, `az://` and
-# `gdrive://`, as places to read from. It brings Apache OpenDAL, which
+# `gdrive://`, as places to read and write. It brings Apache OpenDAL, which
 # speaks to each of them.
 cloud = ["dep:cloud", "dep:dirs"]
 

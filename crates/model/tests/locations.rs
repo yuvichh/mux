@@ -21,7 +21,7 @@ const EVERY: [Protocol; 10] = [
     protocol("s3", true, false),
     protocol("gs", true, false),
     protocol("az", true, false),
-    protocol("gdrive", true, false),
+    protocol("gdrive", true, true),
 ];
 
 const fn protocol(scheme: &'static str, reads: bool, writes: bool) -> Protocol {

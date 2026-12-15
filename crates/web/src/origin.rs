@@ -360,6 +360,18 @@ impl Reader for Body {
 ///
 /// Returns a failure if TLS cannot be set up on this system.
 pub fn client(options: &Options) -> Result<Client, Failure> {
+    client_with_redirects(options, reqwest::redirect::Policy::default())
+}
+
+/// Builds the same client with a redirect policy for a particular protocol.
+///
+/// # Errors
+///
+/// Returns a failure if TLS cannot be set up.
+pub fn client_with_redirects(
+    options: &Options,
+    redirects: reqwest::redirect::Policy,
+) -> Result<Client, Failure> {
     let cannot =
         |what: &dyn std::fmt::Display| Failure::Fatal(format!("cannot set up TLS: {what}"));
     let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -370,6 +382,7 @@ pub fn client(options: &Options) -> Result<Client, Failure> {
         .map_err(|e| cannot(&e))?
         .with_no_client_auth();
     Client::builder()
+        .redirect(redirects)
         .tls_backend_preconfigured(tls)
         .connect_timeout(options.connect_timeout)
         .read_timeout(options.read_timeout)

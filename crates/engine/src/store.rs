@@ -256,6 +256,11 @@ impl Store {
         })
     }
 
+    /// Progress that takes place between a final chunk and its commit.
+    pub(crate) fn commit_progress(&self) -> u64 {
+        self.sink.as_deref().map_or(0, Sink::commit_progress)
+    }
+
     /// The tree this store holds.
     pub fn tree(&self) -> &Arc<Tree> {
         &self.tree

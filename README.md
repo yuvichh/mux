@@ -75,7 +75,13 @@ mux get server:/srv/site
 mux cp ./site server:/srv/
 ```
 
-## Copy from and to cloud storage
+## In the source tree after 0.5.0
+
+Upload to Google Drive with `mux cp ./notes.txt gdrive://Projects/`.
+The [command reference](docs/commands.md#to-google-drive) covers
+credentials, staging space and resuming an interrupted upload.
+
+## Copy from and to cloud storage in 0.5.0
 
 Amazon S3 and the stores that speak as it does, Google Cloud Storage and
 Azure Blob Storage are places to copy from and to, and Google Drive is one

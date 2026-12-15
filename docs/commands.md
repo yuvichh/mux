@@ -1,6 +1,7 @@
 # Commands
 
-This describes the commands of release 0.5. Release 0.4 talks to this
+This describes the commands of release 0.5.
+Drive uploads are available in the source tree after 0.5.0. Release 0.4 talks to this
 version, and knows nothing of cloud storage. Release 0.3 had `cp`, `sync`
 and `probe`, with tickets that carried no secret, and it does not talk to
 this version: see [who may fetch](#who-may-fetch). Release 0.2.0 had `seed`,
@@ -73,7 +74,7 @@ $ mux cp <SOURCE>... <DESTINATION>
 Copies each source to the destination. A source is a web address, a file, a
 folder, a place on a machine you can `ssh` to, a place in cloud storage, or
 a ticket for what another machine offers. The destination is a folder, a
-place on a machine you can `ssh` to, a bucket in cloud storage, or `peer:`,
+place on a machine you can `ssh` to, a bucket or Drive, or `peer:`,
 which offers the sources to other machines.
 
 ```console
@@ -298,8 +299,31 @@ let this machine write.
   when the object was sent.
 - A bucket has no folders, links or permissions. A link is left out, with
   a note that says how many. A folder with nothing in it is not made.
-- `mux sync` to a bucket, a ticket as the source, and copying to Google
-  Drive are not there yet.
+
+### To Google Drive
+
+```sh
+mux cp ./notes.txt gdrive://Projects/
+mux cp ./photos gdrive://Archive/Photos
+```
+
+Use a token that permits writing the intended files. For a long transfer,
+supply the refresh token and client credentials in the table above. Mux
+renews the access token as needed. There is no interactive sign-in.
+
+Mux creates missing folders, including empty ones, and updates existing
+files by ID. Resolve duplicate names before writing. A Google document or
+shortcut cannot be replaced with a binary file.
+
+Each file uses the same local staging area as a bucket upload. Keep enough
+free space there, or set `MUX_STAGING` to a private directory on another
+disk. Mux sends up to 8 MiB per request and checks the size and SHA-256 in
+Drive's final answer. For an interrupted upload, rerun the command with
+the same staging location. Mux asks Drive which bytes arrived. A changed
+file or expired session starts a new upload. Treat the staging directory
+as private because it holds both files and upload session URLs.
+[Google's resumable upload protocol](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
+describes those acknowledgements.
 
 ### To and from another machine
 
@@ -630,7 +654,7 @@ ssh     yes   yes    a file or a folder on a machine reached by SSH, written `ho
 s3      yes   yes    an object or a folder in Amazon S3, or in a store that speaks as it does
 gs      yes   yes    an object or a folder in Google Cloud Storage
 az      yes   yes    a blob or a folder in Azure Blob Storage
-gdrive  yes   no     a file or a folder in Google Drive
+gdrive  yes   yes    a file or a folder in Google Drive
 ```
 
 Every command takes `--json` and `--key`, and these:

@@ -1,8 +1,9 @@
 //! Object stores and cloud drives as places to read from and to write to.
 //!
 //! This crate knows how to reach a store, ask it what it holds, and send
-//! it a file. The speaking to each store is Apache `OpenDAL`'s. It does no
-//! scheduling, retrying or checking of its own: [`Objects`] is a
+//! it a file. Apache `OpenDAL` handles bucket operations and Drive reads.
+//! Drive uploads use resumable sessions and check the returned checksum.
+//! [`Objects`] is a
 //! [`model::place::Source`], [`Stored`] a [`model::place::Sink`], and the
 //! engine does the rest. How a flat list of objects becomes a tree is
 //! decided in [`model::listing`].
@@ -20,6 +21,7 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod drive;
 mod objects;
 mod reach;
 mod stored;
@@ -59,7 +61,7 @@ pub const PROTOCOLS: [Protocol; 4] = [
     Protocol {
         scheme: "gdrive",
         reads: true,
-        writes: false,
+        writes: true,
         about: "a file or a folder in Google Drive",
     },
 ];
@@ -105,5 +107,23 @@ impl Objects {
         // If that finds no key either, the first refusal is what says
         // what to do.
         again.map_err(|_| first)
+    }
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_owned()
+    } else if name.is_empty() {
+        dir.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn prefix(path: &str) -> String {
+    if path.is_empty() {
+        String::new()
+    } else {
+        format!("{path}/")
     }
 }
