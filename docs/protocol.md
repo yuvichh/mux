@@ -170,7 +170,7 @@ for byte.
 ## Manifest
 
 This is manifest format version 1. It remains the default when neither
-hard links nor extended attributes are recorded. Versions 2 and 3 extend
+hard links, extended attributes nor ownership are recorded. Versions 2 through 4 extend
 only the metadata.
 
 ```
@@ -238,6 +238,18 @@ contain no NUL and are at most 255 bytes in total. Values may be empty
 and contain up to 65,536 bytes. Every name in a hard-link group has the
 same attributes. The whole encoded manifest still has a 64 MiB limit.
 
+### Ownership (version 4)
+
+Set byte 0 to `4`. After the version 1 metadata, encode the hard-link
+table (possibly empty), then a postcard sequence of optional owner records
+with exactly one slot per entry. Only symlinks have an absent record.
+Each record holds two accounts in order, user then group, each a `u32`
+ID followed by an optional UTF-8 name. A present name is 1–255 bytes
+without NUL, colon, slash, CR or LF. ID 4,294,967,295 is reserved by the
+operating system and rejected. Hard-linked names must agree on both
+accounts. A boolean follows the records: if true, the version 3 attribute
+table follows; if false there are no more bytes.
+
 ### Identifiers
 
 Both are BLAKE3 in key-derivation mode. Each context names the format, so an
@@ -249,6 +261,7 @@ identifier of one kind or one format cannot be taken for another.
 | artifact id | the byte `1`, then the content id, then the encoded metadata | `mux 2026 manifest v1` |
 | artifact id (version 2) | the byte `2`, then the content id, then the encoded metadata including the hard-link table | `mux 2026 manifest v2` |
 | artifact id (version 3) | the byte `3`, then the content id, then the encoded metadata including both tables | `mux 2026 manifest v3` |
+| artifact id (version 4) | the byte `4`, then the content id, then the encoded metadata including ownership | `mux 2026 manifest v4` |
 
 A ticket carries the artifact id, so it pins the metadata as well as the
 content. Changing only a name, a permission or a time changes the artifact

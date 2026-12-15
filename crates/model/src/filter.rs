@@ -311,6 +311,18 @@ impl Rules {
     }
 }
 
+/// Whether a listing needs names or just IDs for comparison.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ownership {
+    /// Leave ownership out of the listing.
+    #[default]
+    Omit,
+    /// Record IDs and look up names for transfer.
+    Record,
+    /// Record only local IDs for comparison.
+    Compare,
+}
+
 /// Rules and the roots omitted from a single listing. A directory and
 /// everything below it get one report, even in a flat bucket.
 #[derive(Debug, Default)]
@@ -325,6 +337,8 @@ pub struct Selection {
     pub hard_links: bool,
     /// Record portable user extended attributes.
     pub xattrs: bool,
+    /// Record user and group for files and directories.
+    pub owner: Ownership,
 }
 
 impl Selection {
@@ -355,6 +369,7 @@ impl Selection {
             follow_links,
             hard_links: false,
             xattrs: false,
+            owner: Ownership::Omit,
         }
     }
 

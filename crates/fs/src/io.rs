@@ -1,7 +1,9 @@
 //! Positional file I/O that does not depend on a shared cursor, so chunks can
 //! be read and written from many threads at once.
 
-use model::artifact::{EntryKind, EntryMetadata, PERMISSION_BITS, Timestamp};
+#[cfg(unix)]
+use model::artifact::PERMISSION_BITS;
+use model::artifact::{EntryKind, EntryMetadata, Timestamp};
 use std::fs::File;
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -194,22 +196,11 @@ pub(crate) fn as_kept(kind: &EntryKind, recorded: EntryMetadata) -> EntryMetadat
     }
 }
 
-#[cfg(unix)]
-pub(crate) fn restore_directory(path: &std::path::Path, metadata: EntryMetadata) -> io::Result<()> {
-    let dir = File::open(path)?;
+pub(crate) fn restore_metadata(file: &File, metadata: EntryMetadata) -> io::Result<()> {
     if let Some(time) = metadata.modified.and_then(system_time) {
-        dir.set_modified(time)?;
+        file.set_modified(time)?;
     }
-    set_mode(&dir, metadata.mode)
-}
-
-/// Windows offers no way to do either through the standard library.
-#[cfg(not(unix))]
-pub(crate) fn restore_directory(
-    _path: &std::path::Path,
-    _metadata: EntryMetadata,
-) -> io::Result<()> {
-    Ok(())
+    set_mode(file, metadata.mode)
 }
 
 /// Creates a symbolic link at `path` that points at `target`.

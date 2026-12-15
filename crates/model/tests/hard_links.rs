@@ -34,6 +34,23 @@ fn files(size: u64, count: u32) -> Manifest {
 
 proptest! {
     #[test]
+    fn ownership_round_trips_without_changing_the_swarm(uid in 0..u32::MAX, gid in 0..u32::MAX, name in "[a-z]{1,32}", with_attrs in any::<bool>()) {
+        use model::artifact::{Account, Attributes, Owner, Owners};
+        let manifest = files(4097, 2);
+        let plain = Artifact::new(manifest.clone()).unwrap();
+        let owner = Owner { user: Account { id: uid, name: Some(name) }, group: Account { id: gid, name: None } };
+        let owners = Owners(vec![Some(owner); 3]);
+        let attrs = with_attrs.then(Attributes::default);
+        let linked = Artifact::with_owners(manifest, vec![HardLink { alias: 2, target: 1 }], attrs, Some(owners.clone())).unwrap();
+        prop_assert_eq!(linked.encoded()[0], 4);
+        prop_assert_eq!(linked.content_id(), plain.content_id());
+        prop_assert_ne!(linked.id(), plain.id());
+        let decoded = Artifact::decode(linked.id(), linked.encoded().to_vec()).unwrap();
+        prop_assert_eq!(decoded.owners(), Some(&owners));
+        prop_assert_eq!(decoded, linked);
+    }
+
+    #[test]
     fn user_attributes_change_only_the_artifact_id(value in proptest::collection::vec(any::<u8>(), 0..2048)) {
         let manifest = files(42, 3);
         let plain = Artifact::new(manifest.clone()).unwrap();
@@ -112,6 +129,44 @@ fn even_an_authenticated_table_must_be_valid_and_fully_consumed() {
     ] {
         let (id, bytes) = frame(table);
         assert!(Artifact::decode(id, bytes).is_err(), "accepted {table:?}");
+    }
+}
+
+#[test]
+fn ownership_rejects_invalid_accounts_and_inconsistent_groups() {
+    use model::artifact::{Account, Owner, Owners};
+    let row = |id, name| {
+        Some(Owner {
+            user: Account { id, name },
+            group: Account { id: 42, name: None },
+        })
+    };
+    let ok = row(1, None);
+    let bad = |rows| {
+        assert!(
+            Artifact::with_owners(
+                files(0, 2),
+                vec![HardLink {
+                    alias: 2,
+                    target: 1
+                }],
+                None,
+                Some(Owners(rows))
+            )
+            .is_err()
+        );
+    };
+    bad(vec![ok.clone(); 2]);
+    bad(vec![ok.clone(), ok.clone(), None]);
+    bad(vec![ok.clone(), ok.clone(), row(2, None)]);
+    bad(vec![row(u32::MAX, None); 3]);
+    for name in [
+        String::new(),
+        "bad\0name".into(),
+        "a".repeat(256),
+        "bad:name".into(),
+    ] {
+        bad(vec![row(1, Some(name)); 3]);
     }
 }
 

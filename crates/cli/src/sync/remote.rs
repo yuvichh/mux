@@ -386,6 +386,12 @@ impl Input<'_> {
             SourceOfSync::Ticket { found, .. } => (found.artifact.tree().as_ref().clone(), None),
         };
         check_source(to, &wanted)?;
+        if let Some(owners) = wanted.owners() {
+            return Err(Error::Stopped(format!(
+                "This source records ownership for {} entries. Choose a local Linux or macOS destination.",
+                owners.count()
+            )));
+        }
         if let Some(attrs) = wanted.attributes() {
             return Err(Error::Stopped(format!(
                 "This source records {} extended attributes. Choose a local Linux or macOS destination.",

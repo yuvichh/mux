@@ -16,10 +16,20 @@ mod index;
 mod io;
 #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
 pub mod mount;
+mod owner;
 mod trash;
 
 pub use error::{Error, Result};
 pub use folder::Folder;
+/// Resolve a sender's account names to IDs on this machine for comparison.
+///
+/// # Errors
+///
+/// Fails if the account database cannot be queried or IDs are invalid.
+pub fn local_owners(tree: model::artifact::Tree) -> Result<model::artifact::Tree> {
+    let owners = tree.owners().cloned().map(owner::local).transpose()?;
+    Ok(tree.with_owners(owners)?)
+}
 pub use index::{
     Indexed, Scanned, as_kept, as_kept_under, index, index_filtered, measure, measure_filtered,
     scan, scan_filtered,

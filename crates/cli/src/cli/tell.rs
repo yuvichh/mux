@@ -48,6 +48,8 @@ pub(super) enum Line<'a> {
         kept: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         skipped_links: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skipped_owners: Option<usize>,
     },
     /// What a copy would do, from a dry run.
     Plan {
@@ -69,6 +71,8 @@ pub(super) enum Line<'a> {
         hard_links: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
         xattrs: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        owners: Option<usize>,
         checked: &'a str,
         parts: bool,
         digests: Vec<Digest>,
@@ -119,6 +123,8 @@ pub(super) enum Line<'a> {
         fetched: u64,
         kept: u64,
         trash: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skipped_owners: Option<usize>,
     },
     /// Everything a sync would do, from a dry run, after its steps.
     SyncPlan {
@@ -321,6 +327,7 @@ mod tests {
             files: 1,
             hard_links: ticket.then_some(1),
             xattrs: ticket.then_some(2),
+            owners: ticket.then_some(1),
             checked: "verified",
             parts: true,
             digests: vec![Digest {
@@ -356,6 +363,21 @@ mod tests {
         };
         let (source, destination, path) = ("./a", "./b", "./b/a");
         let (add, replace, touch, remove, keep, blocked) = (1, 2, 3, 4, 5, 6);
+        let synced = |skipped_owners| Line::Synced {
+            source,
+            destination,
+            add,
+            replace,
+            touch,
+            remove,
+            keep,
+            blocked,
+            bytes: 7,
+            fetched: 4,
+            kept: 3,
+            trash: Some("./b/.mux-trash/1"),
+            skipped_owners,
+        };
         let mut lines = vec![
             Line::Start {
                 source,
@@ -372,6 +394,7 @@ mod tests {
                 fetched: 2,
                 kept: 3,
                 skipped_links: None,
+                skipped_owners: None,
             },
             Line::Done {
                 path,
@@ -380,6 +403,7 @@ mod tests {
                 fetched: 2,
                 kept: 3,
                 skipped_links: Some(1),
+                skipped_owners: Some(1),
             },
             Line::Plan {
                 source,
@@ -401,20 +425,8 @@ mod tests {
                 step: "replace",
                 path,
             },
-            Line::Synced {
-                source,
-                destination,
-                add,
-                replace,
-                touch,
-                remove,
-                keep,
-                blocked,
-                bytes: 7,
-                fetched: 4,
-                kept: 3,
-                trash: Some("./b/.mux-trash/1"),
-            },
+            synced(None),
+            synced(Some(1)),
             Line::SyncPlan {
                 source,
                 destination,
@@ -739,6 +751,7 @@ mod tests {
                     fetched: 2,
                     kept: 3,
                     skipped_links: None,
+                    skipped_owners: None,
                 },
                 r#"{"v":1,"event":"done","path":"out/a.bin","bytes":5,"checked":"verified","fetched":2,"kept":3}"#,
             ),
@@ -772,6 +785,7 @@ mod tests {
                     files: 2,
                     hard_links: None,
                     xattrs: None,
+                    owners: None,
                     checked: "consistent",
                     parts: true,
                     digests: vec![Digest {
@@ -820,6 +834,7 @@ mod tests {
                     fetched: 4,
                     kept: 3,
                     trash: Some("./b/.mux-trash/1.000000002"),
+                    skipped_owners: None,
                 },
                 r#"{"v":1,"event":"synced","source":"./a","destination":"./b","add":1,"replace":2,"touch":3,"remove":4,"keep":5,"blocked":6,"bytes":7,"fetched":4,"kept":3,"trash":"./b/.mux-trash/1.000000002"}"#,
             ),
@@ -851,6 +866,7 @@ mod tests {
                     files: 1,
                     hard_links: None,
                     xattrs: None,
+                    owners: None,
                     checked: "verified",
                     parts: true,
                     digests: Vec::new(),

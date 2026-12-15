@@ -663,8 +663,13 @@ async fn probe_says_what_is_at_a_place() {
     assert_eq!(
         lines(&output, tmp.path(), None),
         [format!(
-            r#"{{"v":1,"event":"probe","place":"<DIR>{}tree","name":"tree","kind":"folder","bytes":1100010,"files":4,"checked":"consistent","parts":true,"digests":[]}}"#,
-            std::path::MAIN_SEPARATOR_STR.replace('\\', "\\\\")
+            r#"{{"v":1,"event":"probe","place":"<DIR>{}tree","name":"tree","kind":"folder","bytes":1100010,"files":4,{}"checked":"consistent","parts":true,"digests":[]}}"#,
+            std::path::MAIN_SEPARATOR_STR.replace('\\', "\\\\"),
+            if cfg!(any(target_os = "linux", target_os = "macos")) {
+                r#""owners":8,"#
+            } else {
+                ""
+            }
         )]
     );
 

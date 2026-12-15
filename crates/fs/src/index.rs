@@ -1,11 +1,12 @@
 use super::io;
 use crate::error::{Error, Result};
+use model::artifact::Owners;
 use model::artifact::path::{depth, is_safe_target};
 use model::artifact::{
     Artifact, Attributes, Entry, EntryKind, EntryMetadata, HardLink, Hash, Manifest,
     PERMISSION_BITS, Tree, is_part_name, to_usize,
 };
-use model::filter::Selection;
+use model::filter::{Ownership, Selection};
 use model::mirror::TRASH;
 use rayon::prelude::*;
 use std::fs::File;
@@ -97,6 +98,35 @@ fn hard_links(_: &[Source], selection: &Selection) -> Result<Vec<HardLink>> {
     Ok(Vec::new())
 }
 
+fn owners(sources: &[Source], selection: &Selection) -> Result<Option<Owners>> {
+    if selection.owner == Ownership::Omit {
+        return Ok(None);
+    }
+    let mut rows = Vec::with_capacity(sources.len());
+    for source in sources {
+        if matches!(source.entry.kind, EntryKind::Symlink { .. }) {
+            rows.push(None);
+        } else {
+            let meta = if selection.follow_links {
+                source.path.metadata()?
+            } else {
+                source.path.symlink_metadata()?
+            };
+            if meta.is_symlink() {
+                return Err(unsupported(
+                    &source.path,
+                    "changed during the scan. Retry the copy",
+                ));
+            }
+            rows.push(Some(crate::owner::record(
+                &meta,
+                selection.owner == Ownership::Record,
+            )?));
+        }
+    }
+    Ok(Some(Owners(rows)))
+}
+
 fn attributes(sources: &[Source], selection: &Selection) -> Result<Option<Attributes>> {
     if !selection.xattrs {
         return Ok(None);
@@ -144,6 +174,7 @@ pub fn index_filtered(
 ) -> Result<Indexed> {
     let (root, name) = named(path)?;
     let (sources, skipped, _) = walk(&root, selection)?;
+    let owners = owners(&sources, selection)?;
     let links = hard_links(&sources, selection)?;
     let attrs = attributes(&sources, selection)?;
 
@@ -165,7 +196,7 @@ pub fn index_filtered(
         per_file.into_iter().flatten().collect(),
     );
     Ok(Indexed {
-        artifact: Artifact::with_metadata(manifest, links, attrs)?,
+        artifact: Artifact::with_owners(manifest, links, attrs, owners)?,
         root,
         skipped,
     })
@@ -204,6 +235,7 @@ pub fn scan(path: &Path, chunk_size: u32) -> Result<Scanned> {
 pub fn scan_filtered(path: &Path, chunk_size: u32, selection: &mut Selection) -> Result<Scanned> {
     let (root, name) = named(path)?;
     let (sources, skipped, unfinished) = walk(&root, selection)?;
+    let owners = owners(&sources, selection)?;
     let links = hard_links(&sources, selection)?;
     let attrs = attributes(&sources, selection)?;
     let entries = sources
@@ -213,7 +245,8 @@ pub fn scan_filtered(path: &Path, chunk_size: u32, selection: &mut Selection) ->
     Ok(Scanned {
         tree: Tree::new(name, chunk_size, entries)?
             .with_hard_links(links)?
-            .with_attributes(attrs)?,
+            .with_attributes(attrs)?
+            .with_owners(owners)?,
         root,
         skipped,
         unfinished,
@@ -250,7 +283,8 @@ pub fn as_kept_under(tree: &Tree, name: &str) -> Result<Tree> {
         .collect();
     Ok(Tree::new(name, tree.chunk_size(), entries)?
         .with_hard_links(tree.hard_links().to_vec())?
-        .with_attributes(tree.attributes().cloned())?)
+        .with_attributes(tree.attributes().cloned())?
+        .with_owners(tree.owners().cloned())?)
 }
 
 /// The canonical form of `path`, and the name of what is there.
