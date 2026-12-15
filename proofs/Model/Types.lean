@@ -53,6 +53,18 @@ structure assembly.Assembly where
   held : artifact.bitfield.Bitfield
   missing : alloc.vec.Vec Std.U64
 
+/-- [model::listing::fate::Fate]
+    Source: 'crates/model/src/listing/fate.rs', lines 13:0-27:1
+    Visibility: public -/
+@[discriminant isize]
+inductive listing.fate.Fate where
+| Root : listing.fate.Fate
+| Folder : listing.fate.Fate
+| File : listing.fate.Fate
+| Unsafe : listing.fate.Fate
+| Twice : listing.fate.Fate
+| InTheWay : listing.fate.Fate
+
 /-- [model::mirror::step::Kind]
     Source: 'crates/model/src/mirror/step.rs', lines 11:0-18:1
     Visibility: public -/
@@ -87,6 +99,51 @@ inductive mirror.step.Step where
 | Touch : mirror.step.Step
 | Remove : mirror.step.Step
 | Blocked : mirror.step.Step
+
+/-- [model::object::Told]
+    Source: 'crates/model/src/object.rs', lines 15:0-23:1
+    Visibility: public -/
+@[discriminant isize]
+inductive object.Told where
+| Unsaid : object.Told
+| Same : object.Told
+| Different : object.Told
+
+/-- [model::object::Here]
+    Source: 'crates/model/src/object.rs', lines 39:0-46:1
+    Visibility: public -/
+@[discriminant isize]
+inductive object.Here where
+| Nothing : object.Here
+| Part : object.Here
+| Whole : object.Here
+
+/-- [model::object::Known]
+    Source: 'crates/model/src/object.rs', lines 51:0-58:1
+    Visibility: public -/
+structure object.Known where
+  empty : Bool
+  here : object.Here
+  vouched : Bool
+
+/-- [model::object::Ask]
+    Source: 'crates/model/src/object.rs', lines 62:0-70:1
+    Visibility: public -/
+@[discriminant isize]
+inductive object.Ask where
+| Nothing : object.Ask
+| WhetherThere : object.Ask
+| WhetherRight : object.Ask
+
+/-- [model::object::Start]
+    Source: 'crates/model/src/object.rs', lines 74:0-83:1
+    Visibility: public -/
+@[discriminant isize]
+inductive object.Start where
+| Send : object.Start
+| Found : object.Start
+| CarryOn : object.Start
+| Fetch : object.Start
 
 /-- [model::rolling::Rolling]
     Source: 'crates/model/src/rolling.rs', lines 26:0-31:1

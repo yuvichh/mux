@@ -9,6 +9,8 @@ public import Model.Bitfield
 public import Model.Layout
 public import Model.Path
 public import Model.Assembly
+public import Model.Listing
 public import Model.Mirror
+public import Model.Object
 public import Model.Rolling
 public import Model.Schedule

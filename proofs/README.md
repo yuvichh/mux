@@ -110,6 +110,13 @@ A proof is only as good as what it rests on. Here that is:
 
 - Lean's kernel, and the Rust compiler.
 - Charon and Aeneas: that the Lean they produce means the same as the Rust.
+- What a decision is told. `mirror::step`, `listing::fate` and `object`
+  are each shown one thing and told the rest: whether two files hold the
+  same, whether a path was listed before, how much of a file this machine
+  holds. The theorems are about a decision that is told the truth. That
+  the code around it tells the truth is tested, on generated inputs and by
+  the conformance suites, and is not proven: it is made of maps, strings
+  and answers from a disk or a store, which the translator does not read.
 - `Model/FunsExternal.lean`: models, written by hand, of the three
   standard-library functions the code calls that Aeneas does not define
   (`u32::try_from(u64)`, `usize::try_from(u64)` and `u8::count_ones`).
