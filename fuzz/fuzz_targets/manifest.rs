@@ -6,10 +6,62 @@
 
 use libfuzzer_sys::fuzz_target;
 use model::artifact::path::{depth, is_safe_path, is_safe_target, parent_len};
-use model::artifact::{Artifact, EntryKind, Manifest, is_safe_component};
+use model::artifact::{
+    Artifact, Entry, EntryKind, EntryMetadata, Hash, MIN_CHUNK_SIZE, Manifest, is_safe_component,
+};
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
+
+// Exercise arbitrary table bytes behind a valid header, content and ticket
+// hash. A raw mutation of a frame would stop at the hash check instead.
+fn check_extension(data: &[u8]) {
+    static BASE: LazyLock<Artifact> = LazyLock::new(|| {
+        let entries = (0..=8)
+            .map(|i| {
+                let entry = if i == 0 {
+                    Entry {
+                        path: String::new(),
+                        kind: EntryKind::Directory,
+                    }
+                } else {
+                    Entry {
+                        path: i.to_string(),
+                        kind: EntryKind::File { size: 0 },
+                    }
+                };
+                (
+                    entry,
+                    EntryMetadata {
+                        mode: 0o644,
+                        modified: None,
+                    },
+                )
+            })
+            .collect();
+        Artifact::new(Manifest::new("files", MIN_CHUNK_SIZE, entries, vec![])).unwrap()
+    });
+    let mut frame = BASE.encoded().to_vec();
+    let offset = 9 + u64::from_le_bytes(frame[1..9].try_into().unwrap()) as usize;
+    frame[0] = 2;
+    frame.extend_from_slice(data);
+    let named = [&[2][..], BASE.content_id().as_bytes(), &frame[offset..]].concat();
+    if let Ok(read) = Artifact::decode(Hash::derive("mux 2026 manifest v2", &named), frame) {
+        assert_eq!(read.content_id(), BASE.content_id());
+        let mut previous = 0;
+        let mut aliases = BTreeSet::new();
+        assert!(!read.hard_links().is_empty());
+        for row in read.hard_links() {
+            assert!(row.alias > previous && row.alias <= 8);
+            assert!((1..row.alias).contains(&row.target));
+            assert!(!aliases.contains(&row.target));
+            aliases.insert(row.alias);
+            previous = row.alias;
+        }
+    }
+}
 
 fuzz_target!(|data: &[u8]| {
+    check_extension(data);
     let Ok(manifest) = postcard::from_bytes::<Manifest>(data) else {
         return;
     };

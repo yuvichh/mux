@@ -110,7 +110,7 @@ def artifact.bitfield.Bitfield.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [model::artifact::to_usize]:
-    Source: 'crates/model/src/artifact/mod.rs', lines 28:0-30:1
+    Source: 'crates/model/src/artifact/mod.rs', lines 30:0-32:1
     Visibility: public -/
 def artifact.to_usize (n : Std.U64) : Result Std.Usize := do
   let r ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from n
@@ -326,6 +326,44 @@ def artifact.bitfield.Bitfield.is_well_formed
               self.bytes i1
           let i3 ← i2 >>> tail
           ok (i3 = 0#u8)
+
+/-- [model::artifact::hard_link::indices]:
+    Source: 'crates/model/src/artifact/hard_link.rs', lines 6:0-8:1 -/
+def artifact.hard_link.indices
+  (previous : Std.Usize) («alias» : Std.Usize) (target : Std.Usize)
+  (entries : Std.Usize) :
+  Result Bool
+  := do
+  if previous < «alias»
+  then
+    if «alias» < entries
+    then if 0#usize < target
+         then ok (target < «alias»)
+         else ok false
+    else ok false
+  else ok false
+
+/-- [model::artifact::hard_link::compatible]:
+    Source: 'crates/model/src/artifact/hard_link.rs', lines 12:0-23:1 -/
+def artifact.hard_link.compatible
+  (alias_size : Option Std.U64) (target_size : Option Std.U64)
+  (target_is_alias : Bool) (same_metadata : Bool) (same_chunks : Bool) :
+  Result Bool
+  := do
+  match alias_size with
+  | none => ok false
+  | some a =>
+    match target_size with
+    | none => ok false
+    | some b =>
+      if a = b
+      then
+        if target_is_alias
+        then ok false
+        else if same_metadata
+             then ok same_chunks
+             else ok false
+      else ok false
 
 /-- [model::artifact::layout::{impl core::clone::Clone for model::artifact::layout::ChunkLocation}::clone]:
     Source: 'crates/model/src/artifact/layout.rs', lines 10:9-10:14

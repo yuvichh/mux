@@ -25,6 +25,14 @@ does nothing. These results assume accurate digest comparisons and
 faithful reads, writes and removals. They cover the decision for a single
 file. They do not cover filesystem operations or crash recovery.
 
+`Model/HardLink.lean` proves exactly when each row of the version 2
+hard-link table is accepted. Both entry indices are in bounds, the target
+is earlier and is not the root, and the alias follows the previous alias.
+Both must be regular files of equal length, with matching metadata and
+chunk digests, and the target cannot itself be an alias. As with the
+other decisions, tests check what the decoder supplies to the decision:
+the previous index, file sizes, earlier aliases and equality comparisons.
+
 `Model/Types.lean` and `Model/Funs.lean` are generated from the Rust, by
 [Charon](https://github.com/AeneasVerif/charon) and
 [Aeneas](https://github.com/AeneasVerif/aeneas). Do not edit them by hand.
