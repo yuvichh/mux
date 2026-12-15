@@ -13,6 +13,8 @@ first. Each line names the pull request that made the change.
   Conflicts stop both directions. A missing file is restored.
 - Inspect files with `mux ls`, `cat`, `hash` and `check`.
 - Mount a folder read-only on Linux and macOS with `mux mount`.
+- `mux protocols --json` reports each backend’s read and write support.
+  `mux id --json` reports the public node ID.
 
 ## 0.5.0
 

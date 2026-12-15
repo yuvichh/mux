@@ -18,6 +18,7 @@ use anyhow::Context;
 use clap::{ArgAction, Parser, Subcommand};
 use mux::net::{Identity, NodeId, Options, Relays};
 use mux::swarm::{Access, Guests, Node};
+use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -254,11 +255,33 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Send(args) => send::run(args, cli.key.as_deref(), cli.json).await,
         Command::Get(args) => get::run(args, cli.json, cli.key.as_deref()).await,
         Command::Id => {
-            println!("{}", identity(cli.key.as_deref())?.node_id());
+            let node = identity(cli.key.as_deref())?.node_id().to_string();
+            tell::report(
+                cli.json,
+                &tell::Line::Id { node: &node },
+                format_args!("{node}"),
+            )?;
             Ok(())
         }
         Command::Protocols => {
-            print!("{}", ui::protocols(&mux::protocols()));
+            let protocols = mux::protocols();
+            let mut out = std::io::stdout().lock();
+            if cli.json {
+                protocols.iter().try_for_each(|protocol| {
+                    tell::write(
+                        &mut out,
+                        &tell::Line::Protocol {
+                            scheme: protocol.scheme,
+                            reads: protocol.reads,
+                            writes: protocol.writes,
+                            about: protocol.about,
+                        },
+                    )
+                })
+            } else {
+                out.write_all(ui::protocols(&protocols).as_bytes())
+            }
+            .map_err(|e| tell::output_error(&e))?;
             Ok(())
         }
     }
