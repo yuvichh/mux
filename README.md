@@ -77,7 +77,7 @@ mux cp ./site server:/srv/
 
 ## In the source tree after 0.5.0
 
-Copy to Google Drive, sync to SSH or cloud folders, and inspect files before
+Copy to Google Drive or [WebDAV](docs/commands.md#webdav), sync to SSH or cloud folders, and inspect files before
 copying. The [command reference](docs/commands.md#to-google-drive) covers
 credentials, staging space and resuming an interrupted upload.
 

@@ -45,6 +45,7 @@ const KNOWN: &[(&str, &str, Option<&str>)] = &[
     ("gs", "cloud storage", Some("cloud")),
     ("az", "cloud storage", Some("cloud")),
     ("gdrive", "cloud storage", Some("cloud")),
+    ("webdav", "cloud storage", Some("cloud")),
     ("hf", "model registries", None),
     ("oci", "container registries", None),
     ("magnet", "torrents", None),
@@ -70,10 +71,10 @@ pub enum Location {
 }
 
 /// A place in cloud storage: `s3://bucket/path`, `gs://bucket/path`,
-/// `az://container/path` or `gdrive://path`.
+/// `az://container/path`, `gdrive://path` or `webdav://path`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cloud {
-    /// Which kind of store, in small letters: `s3`, `gs`, `az`, `gdrive`.
+    /// Which kind of store, in small letters: `s3`, `gs`, `az`, `gdrive`, `webdav`.
     pub scheme: String,
     /// The bucket, or what the store calls one. Empty for a store that has
     /// none: a drive is one tree.
@@ -144,7 +145,7 @@ impl Location {
             "file" => local(&file_url_path(rest)?),
             "http" | "https" => web(&scheme, rest),
             "ssh" | "sftp" => Ok(Self::Remote(remote_url(&scheme, rest)?)),
-            "s3" | "gs" | "az" | "gdrive" => Ok(Self::Cloud(cloud(&scheme, rest)?)),
+            "s3" | "gs" | "az" | "gdrive" | "webdav" => Ok(Self::Cloud(cloud(&scheme, rest)?)),
             "mux" => Ok(Self::Ticket(format!("mux:{rest}").parse()?)),
             "peer" if rest.is_empty() => Ok(Self::Serve),
             "peer" => Err(invalid(format!(
@@ -456,7 +457,7 @@ pub(crate) fn web_address(text: &str) -> Result<String> {
 /// A place in cloud storage, from what follows its scheme.
 fn cloud(scheme: &str, rest: &str) -> Result<Cloud> {
     // A drive is one tree, and has no bucket to name.
-    let has_buckets = scheme != "gdrive";
+    let has_buckets = !matches!(scheme, "gdrive" | "webdav");
     let shape = if has_buckets {
         format!("A place in cloud storage is written `{scheme}://bucket/path`.")
     } else {
@@ -599,11 +600,12 @@ mod tests {
         },
     ];
 
-    const CLOUD: [Protocol; 4] = [
+    const CLOUD: [Protocol; 5] = [
         cloud_protocol("s3"),
         cloud_protocol("gs"),
         cloud_protocol("az"),
         cloud_protocol("gdrive"),
+        cloud_protocol("webdav"),
     ];
 
     const fn cloud_protocol(scheme: &'static str) -> Protocol {
@@ -1061,6 +1063,8 @@ mod tests {
             ),
             ("gdrive://", in_a_store("gdrive", "", "")),
             ("gdrive://a b/c", in_a_store("gdrive", "", "a b/c")),
+            ("webdav://", in_a_store("webdav", "", "")),
+            ("webdav://a b/c/", in_a_store("webdav", "", "a b/c/")),
         ] {
             assert_eq!(parse(text).unwrap(), place, "{text}");
         }
@@ -1079,6 +1083,7 @@ mod tests {
             ("gs://bucket/a//b", "where a name belongs"),
             ("az://container/./a", "where a name belongs"),
             ("gdrive://a/../../b", "where a name belongs"),
+            ("webdav://a/../b", "where a name belongs"),
             ("s3://bucket/a\nb", "cannot contain"),
         ] {
             let reason = refusal(text);
@@ -1095,6 +1100,7 @@ mod tests {
             "gs://bucket",
             "az://c/a",
             "gdrive://Photos",
+            "webdav://Photos",
         ] {
             let Err(Error::InvalidLocation(reason)) = Location::parse(text, &without) else {
                 panic!("{text:?} was accepted");

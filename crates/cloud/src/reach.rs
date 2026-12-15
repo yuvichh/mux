@@ -17,6 +17,7 @@ use std::time::Duration;
 pub struct Store {
     pub(crate) operator: Operator,
     pub(crate) drive: Option<std::sync::Arc<crate::drive::Drive>>,
+    pub(crate) dav: Option<std::sync::Arc<crate::webdav::Dav>>,
     /// How the store is written, before a path in it: `s3://bucket`.
     pub(crate) before: String,
     /// What to do when the store refuses access.
@@ -36,6 +37,7 @@ impl Store {
     pub async fn namespace(place: &Cloud) -> Result<model::artifact::Hash, Failure> {
         let said = from_the_environment;
         let id = match place.scheme.as_str() {
+            "webdav" => return Ok(crate::webdav::Dav::new(&said)?.namespace),
             "gdrive" => Some(
                 crate::drive::Drive::new(&said)?
                     .directory("", false)
@@ -69,6 +71,7 @@ impl Store {
         Self {
             operator,
             drive: None,
+            dav: None,
             before: before(place),
             refused: "",
             unsigned: false,
@@ -112,6 +115,11 @@ impl Store {
     ///
     /// Returns a failure if the store cannot be reached or refuses.
     pub async fn is_folder(&self, path: &str) -> Result<bool, Failure> {
+        if self.dav.is_some() {
+            return Ok(crate::webdav::stat(&self.operator, path)
+                .await?
+                .is_some_and(|meta| meta.is_dir()));
+        }
         if let Some(drive) = &self.drive {
             return Ok(drive.find(path).await?.is_some_and(|item| item.folder()));
         }
@@ -134,6 +142,9 @@ impl Store {
     /// Returns a failure if the path is invalid or the provider refuses.
     pub async fn mkdir(&self, path: &str) -> Result<(), Failure> {
         let trimmed = check_cloud_path(path)?;
+        if self.dav.is_some() {
+            crate::webdav::check_path(trimmed)?;
+        }
         if let Some(drive) = &self.drive {
             drive.directory(trimmed, true).await?;
             return Ok(());
@@ -152,6 +163,9 @@ impl Store {
     /// Fails if `path` is missing, not a directory, or contains any files.
     pub async fn rmdir(&self, path: &str) -> Result<(), Failure> {
         let trimmed = check_cloud_path(path)?;
+        if let Some(dav) = &self.dav {
+            return dav.rmdir(&self.operator, trimmed).await;
+        }
         if let Some(drive) = &self.drive {
             let item = drive.find(trimmed).await?.ok_or_else(|| {
                 Failure::Absent(format!("Nothing is at {}.", self.named(trimmed)))
@@ -222,6 +236,9 @@ impl Store {
         if let Some(drive) = &self.drive {
             return drive.touch(trimmed, at).await;
         }
+        if let Some(dav) = &self.dav {
+            return dav.touch(self, trimmed).await;
+        }
         if self.is_folder(trimmed).await? {
             return Err(Failure::Fatal(format!(
                 "{} is a folder. Choose a file path.",
@@ -288,6 +305,10 @@ impl Store {
         let to = check_cloud_path(to)?;
         if from == to {
             return Ok(Vec::new());
+        }
+        if let Some(dav) = &self.dav {
+            dav.move_path(self, from, to, dry_run).await?;
+            return Ok(vec![(self.named(from), self.named(to))]);
         }
         if let Some(drive) = &self.drive {
             let src = drive
@@ -449,6 +470,9 @@ pub(crate) async fn store(
     said: &Said<'_>,
     signing: Signing,
 ) -> Result<Store, Failure> {
+    if place.scheme == "webdav" {
+        return crate::webdav::Dav::new(said)?.store(place);
+    }
     let client = web::client(&web::Options::default())?;
     let always = signing == Signing::Always;
     let ((store, unsigned), refused) = match place.scheme.as_str() {
@@ -475,6 +499,7 @@ pub(crate) async fn store(
     let context = OperationContext::new().with_http_transport(transport);
     Ok(Store {
         operator: store.with_context(context),
+        dav: None,
         drive: (place.scheme == "gdrive")
             .then(|| crate::drive::Drive::new(said))
             .transpose()?

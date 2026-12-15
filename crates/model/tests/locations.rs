@@ -11,7 +11,7 @@ use std::fmt::Write;
 use std::net::IpAddr;
 
 /// A build with every protocol the model has a rule for.
-const EVERY: [Protocol; 10] = [
+const EVERY: [Protocol; 11] = [
     protocol("file", true, true),
     protocol("http", true, false),
     protocol("https", true, false),
@@ -22,6 +22,7 @@ const EVERY: [Protocol; 10] = [
     protocol("gs", true, false),
     protocol("az", true, false),
     protocol("gdrive", true, true),
+    protocol("webdav", true, true),
 ];
 
 const fn protocol(scheme: &'static str, reads: bool, writes: bool) -> Protocol {
@@ -108,7 +109,13 @@ fn path() -> impl Strategy<Value = String> {
 
 /// A place in cloud storage as it is written, with what it is read as.
 fn in_a_store() -> impl Strategy<Value = (String, Location)> {
-    let scheme = prop_oneof![Just("s3"), Just("gs"), Just("az"), Just("gdrive")];
+    let scheme = prop_oneof![
+        Just("s3"),
+        Just("gs"),
+        Just("az"),
+        Just("gdrive"),
+        Just("webdav")
+    ];
     // Names that are not `.` or `..`, and hold no slash.
     let name = "[a-zA-Z0-9 _+=,-][a-zA-Z0-9 ._+=,-]{0,8}";
     let written = (
@@ -119,7 +126,7 @@ fn in_a_store() -> impl Strategy<Value = (String, Location)> {
     );
     written.prop_map(|(scheme, bucket, names, as_folder)| {
         let path = names.join("/");
-        let bucket = if scheme == "gdrive" {
+        let bucket = if matches!(scheme, "gdrive" | "webdav") {
             String::new()
         } else {
             bucket
@@ -312,7 +319,7 @@ proptest! {
 
     /// A build is refused nothing it lists and granted nothing it lacks.
     #[test]
-    fn a_build_reads_only_what_it_lists((text, _) in written(), keep in vec(any::<bool>(), 6)) {
+    fn a_build_reads_only_what_it_lists((text, _) in written(), keep in vec(any::<bool>(), EVERY.len())) {
         let listed: Vec<Protocol> = EVERY.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(p, _)| *p).collect();
         let scheme = match parse(&text).unwrap() {
             Location::Local(_) | Location::Pipe => "file",
@@ -324,6 +331,7 @@ proptest! {
                 "s3" => "s3",
                 "gs" => "gs",
                 "az" => "az",
+                "webdav" => "webdav",
                 _ => "gdrive",
             },
             Location::Serve => "peer",

@@ -45,6 +45,16 @@ pub struct Compare {
 }
 
 impl Compare {
+    /// A server-assigned upload time cannot establish that the source
+    /// matches. Compare bytes instead, retaining explicit size and skip rules.
+    #[must_use]
+    pub fn without_preserved_times(mut self) -> Self {
+        if self.method == Match::SizeAndTime {
+            self.method = Match::Checksum;
+        }
+        self
+    }
+
     /// Whether this uses the default size-and-time comparison with no guards.
     pub fn is_default(self) -> bool {
         self == Self::default()

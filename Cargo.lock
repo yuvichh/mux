@@ -543,6 +543,8 @@ dependencies = [
  "engine",
  "fs",
  "futures-core",
+ "futures-util",
+ "http",
  "model",
  "opendal",
  "opendal-http-transport-reqwest",
@@ -2977,6 +2979,7 @@ dependencies = [
  "opendal-service-gcs",
  "opendal-service-gdrive",
  "opendal-service-s3",
+ "opendal-service-webdav",
 ]
 
 [[package]]
@@ -3106,6 +3109,21 @@ dependencies = [
  "reqsign-file-read-tokio",
  "serde",
  "url",
+]
+
+[[package]]
+name = "opendal-service-webdav"
+version = "0.59.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6d5ac4a1e9863f6ac0acbd11324153a3221c70d77d05e4e2b6874c017e3618de"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "http",
+ "log",
+ "opendal-core",
+ "quick-xml",
+ "serde",
 ]
 
 [[package]]

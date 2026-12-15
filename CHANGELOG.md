@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Copy, inspect and sync `webdav://` files and folders under
+  `MUX_WEBDAV_ENDPOINT`. Keep empty folders and compare file contents
+  when syncing to servers that assign their own modification times.
 - Use `-` for standard input or output with `mux cp`, or for standard
   output with `mux get`. Verify digests before emitting file bytes,
   including for an empty file.

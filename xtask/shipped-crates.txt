@@ -197,6 +197,7 @@ opendal-service-azure-common
 opendal-service-gcs
 opendal-service-gdrive
 opendal-service-s3
+opendal-service-webdav
 openssl-probe: x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 option-ext
 ordered-multimap

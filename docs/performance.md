@@ -920,6 +920,13 @@ what it costs to have it, and one real bucket next to `curl`.
 it, on macOS and Apple silicon. The 5 MiB are the four stores and what
 signs a request to each. The budget went from 12 MiB to 18.
 
+**Adding WebDAV.** On macOS Apple silicon, `just size` with WebDAV and
+thin LTO reported 19,134,624 bytes, over the 18,874,368-byte budget.
+Setting `opt-level = "s"` for `cloud` alone made it larger (19,254,064
+bytes), so that change was dropped. Switching the release profile from
+thin to fat LTO instead gave 16,050,432 bytes. Benchmarks keep thin LTO
+so the instruction counts stay comparable.
+
 **One object from Amazon S3.** `s3://noaa-ghcn-pds/ghcnd-inventory.txt`,
 34.73 MiB in `us-east-1`, read with no key from a home link on another
 continent, 7 December 2026. `curl` fetched the same object from its web

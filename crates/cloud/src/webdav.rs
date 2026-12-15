@@ -1,0 +1,378 @@
+//! `WebDAV` collections have real directories. A DELETE on a collection is
+//! recursive, so a partial listing must never look like an empty directory.
+
+use crate::Store;
+use crate::objects::failure;
+use crate::reach::Said;
+use http::{HeaderValue, Method, Request, Response, StatusCode, header};
+use model::artifact::{Hash, is_safe_component};
+use model::filter::Selection;
+use model::location::Cloud;
+use model::place::Failure;
+use opendal::raw::{
+    format_authorization_by_basic, format_authorization_by_bearer, percent_encode_path,
+};
+use opendal::{
+    Buffer, ErrorKind, HttpBody, HttpTransport, HttpTransporter, Metadata, OperationContext,
+    Operator,
+};
+use opendal_http_transport_reqwest::ReqwestTransport;
+use reqwest::{Client, RequestBuilder, Url};
+use std::collections::HashSet;
+use std::sync::Arc;
+
+const ENDPOINT: &str = "Set MUX_WEBDAV_ENDPOINT to the HTTP or HTTPS collection URL, without credentials, query or fragment.";
+const AUTH: &str = "Set MUX_WEBDAV_USERNAME and MUX_WEBDAV_PASSWORD together, or only MUX_WEBDAV_TOKEN. For public access unset all three.";
+const MISSING: &str = "WebDAV returned HTTP 404.";
+
+#[derive(Debug)]
+pub(crate) struct Dav {
+    client: Client,
+    endpoint: String,
+    auth: Option<HeaderValue>,
+    pub(crate) namespace: Hash,
+}
+
+impl Dav {
+    pub(crate) fn new(said: &Said<'_>) -> Result<Self, Failure> {
+        let invalid = || Failure::Fatal(ENDPOINT.into());
+        let raw = said("MUX_WEBDAV_ENDPOINT").ok_or_else(invalid)?;
+        let url = Url::parse(&raw).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "http" | "https")
+            || !url.has_host()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || raw.contains('\\')
+            || raw.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        let endpoint = url.as_str().trim_end_matches('/').to_owned();
+        let bad_auth = || Failure::Fatal(AUTH.into());
+        let (auth, identity) = match (
+            said("MUX_WEBDAV_USERNAME"),
+            said("MUX_WEBDAV_PASSWORD"),
+            said("MUX_WEBDAV_TOKEN"),
+        ) {
+            (None, None, None) => (None, String::new()),
+            (Some(user), Some(password), None) if !user.contains(':') => (
+                Some(format_authorization_by_basic(&user, &password)),
+                format!("basic:{user}"),
+            ),
+            (None, None, Some(token)) => (
+                Some(format_authorization_by_bearer(&token)),
+                format!("bearer:{}", Hash::of(token.as_bytes())),
+            ),
+            _ => return Err(bad_auth()),
+        };
+        let auth = auth
+            .map(|value| {
+                let mut header = HeaderValue::from_str(&value.map_err(|_| bad_auth())?)
+                    .map_err(|_| bad_auth())?;
+                header.set_sensitive(true);
+                Ok::<_, Failure>(header)
+            })
+            .transpose()?;
+        let client = web::client_with_redirects(
+            &web::Options::default(),
+            reqwest::redirect::Policy::none(),
+        )?;
+        Ok(Self {
+            namespace: Hash::of(format!("{endpoint}\0{identity}").as_bytes()),
+            client,
+            endpoint,
+            auth,
+        })
+    }
+
+    pub(crate) fn store(self, place: &Cloud) -> Result<Store, Failure> {
+        check_path(&place.path)?;
+        let service = opendal::services::Webdav::default().endpoint(&self.endpoint);
+        let operator = Operator::new(service).map_err(|_| Failure::Fatal(ENDPOINT.into()))?;
+        let transport = Transport(
+            ReqwestTransport::new(self.client.clone()),
+            self.auth.clone(),
+        );
+        let context = OperationContext::new().with_http_transport(HttpTransporter::new(transport));
+        let mut store = Store::over(operator.with_context(context), place);
+        store.refused = AUTH;
+        store.dav = Some(Arc::new(self));
+        Ok(store)
+    }
+
+    fn url(&self, key: &str) -> String {
+        format!("{}/{}", self.endpoint, percent_encode_path(key))
+    }
+
+    fn request(
+        &self,
+        method: &str,
+        key: &str,
+        tag: Option<&str>,
+    ) -> Result<RequestBuilder, Failure> {
+        check_path(key.trim_end_matches('/'))?;
+        let method = Method::from_bytes(method.as_bytes()).map_err(|_| incomplete(key))?;
+        let mut request = self.client.request(method, self.url(key));
+        if let Some(auth) = &self.auth {
+            request = request.header(header::AUTHORIZATION, auth);
+        }
+        if let Some(tag) = tag.filter(|v| !v.starts_with("W/")) {
+            request = request.header(header::IF_MATCH, tag);
+        }
+        Ok(request)
+    }
+
+    // OpenDAL's WebDAV writer buffers an entire PUT. Stream the verified
+    // staging file instead, with a known length even for an empty file.
+    pub(crate) async fn put(
+        &self,
+        key: &str,
+        size: u64,
+        body: reqwest::Body,
+        old: Option<&Metadata>,
+    ) -> Result<(), Failure> {
+        let mut request = self
+            .request("PUT", key, old.and_then(Metadata::etag))?
+            .header(header::CONTENT_LENGTH, size)
+            .body(body);
+        if old.is_none() {
+            request = request.header(header::IF_NONE_MATCH, "*");
+        }
+        send(request, key).await
+    }
+
+    pub(crate) async fn touch(&self, store: &Store, key: &str) -> Result<(), Failure> {
+        if stat(&store.operator, key).await?.is_some() {
+            return Err(Failure::Fatal(format!(
+                "webdav://{key} already exists. WebDAV sets modification times on upload; choose a new filename."
+            )));
+        }
+        parent(store, key).await?;
+        self.put(key, 0, Vec::new().into(), None).await
+    }
+
+    pub(crate) async fn move_path(
+        &self,
+        store: &Store,
+        from: &str,
+        to: &str,
+        dry_run: bool,
+    ) -> Result<(), Failure> {
+        let meta = stat(&store.operator, from)
+            .await?
+            .ok_or_else(|| absent(from))?;
+        if model::mirror::overlap(from, to) || stat(&store.operator, to).await?.is_some() {
+            return Err(Failure::Fatal(format!(
+                "Choose a new WebDAV path outside webdav://{from}."
+            )));
+        }
+        if dry_run {
+            return Ok(());
+        }
+        self.transfer(store, "MOVE", from, to, meta.etag()).await
+    }
+
+    pub(crate) async fn transfer(
+        &self,
+        store: &Store,
+        method: &str,
+        from: &str,
+        to: &str,
+        tag: Option<&str>,
+    ) -> Result<(), Failure> {
+        check_path(to)?;
+        parent(store, to).await?;
+        let request = self
+            .request(method, from, tag)?
+            .header("Destination", self.url(to))
+            .header("Overwrite", "F");
+        send(request, from).await
+    }
+
+    pub(crate) async fn delete(&self, key: &str, tag: Option<&str>) -> Result<(), Failure> {
+        send(self.request("DELETE", key, tag)?, key).await
+    }
+
+    pub(crate) async fn rmdir(&self, operator: &Operator, key: &str) -> Result<(), Failure> {
+        let meta = stat(operator, key).await?.ok_or_else(|| absent(key))?;
+        if !meta.is_dir() || !children(operator, key).await?.is_empty() {
+            return Err(Failure::Fatal(format!(
+                "webdav://{key} is not an empty folder. Inspect its contents before removing it."
+            )));
+        }
+        self.delete(&crate::prefix(key), meta.etag()).await
+    }
+}
+
+pub(crate) async fn parent(store: &Store, key: &str) -> Result<(), Failure> {
+    if let Some((dir, _)) = key.rsplit_once('/') {
+        store.mkdir(dir).await?;
+    }
+    Ok(())
+}
+
+async fn send(request: RequestBuilder, key: &str) -> Result<(), Failure> {
+    let response = request.send().await.map_err(|e| {
+        Failure::Unreachable(format!(
+            "Check the connection to webdav://{key}: {}",
+            e.without_url()
+        ))
+    })?;
+    match response.status() {
+        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Fatal(format!(
+            "Access refused at webdav://{key}. {AUTH}"
+        ))),
+        StatusCode::PRECONDITION_FAILED => Err(Failure::Changed(format!(
+            "webdav://{key} changed or the destination exists. Inspect both paths and retry."
+        ))),
+        status if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS => Err(
+            Failure::Unreachable(format!("webdav://{key} returned {status}. Retry later.")),
+        ),
+        status => Err(Failure::Fatal(format!(
+            "webdav://{key} returned {status}. Check the path and server permissions."
+        ))),
+    }
+}
+
+// The WebDAV reader accepts 200 even if a server ignored a range. Never
+// substitute bytes at offset zero for a later chunk.
+struct Transport(ReqwestTransport, Option<HeaderValue>);
+
+impl HttpTransport for Transport {
+    async fn fetch(&self, mut request: Request<Buffer>) -> opendal::Result<Response<HttpBody>> {
+        if let Some(auth) = &self.1 {
+            request
+                .headers_mut()
+                .insert(header::AUTHORIZATION, auth.clone());
+        }
+        let range = request.headers().get(header::RANGE).cloned();
+        let response = self.0.fetch(request).await?;
+        match response.status() {
+            // OpenDAL also reports an empty 207 as NotFound. Mark actual
+            // HTTP 404s so only those can be taken for missing destinations.
+            StatusCode::NOT_FOUND => return Err(opendal::Error::new(ErrorKind::NotFound, MISSING)),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                return Err(opendal::Error::new(ErrorKind::PermissionDenied, AUTH));
+            }
+            status if status.is_redirection() => {
+                return Err(opendal::Error::new(
+                    ErrorKind::Unexpected,
+                    "Set MUX_WEBDAV_ENDPOINT to the final collection URL without redirects.",
+                ));
+            }
+            _ => {}
+        }
+        if let Some(range) = range
+            && response.status().is_success()
+        {
+            let got = response
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(web::headers::content_range);
+            if response.status() != StatusCode::PARTIAL_CONTENT
+                || got.is_none_or(|r| range != format!("bytes={}-{}", r.first, r.last))
+            {
+                return Err(opendal::Error::new(
+                    ErrorKind::Unexpected,
+                    "Check that the WebDAV server supports byte ranges; it returned the wrong range.",
+                ));
+            }
+        }
+        Ok(response)
+    }
+}
+
+fn absent(key: &str) -> Failure {
+    Failure::Absent(format!("Nothing is at webdav://{key}. Check the path."))
+}
+
+fn incomplete(key: &str) -> Failure {
+    Failure::Fatal(format!(
+        "Incomplete or ambiguous listing of webdav://{key}. Check collection access and filenames before retrying."
+    ))
+}
+
+pub(crate) fn check_path(key: &str) -> Result<(), Failure> {
+    // OpenDAL trims paths. Never let a name alias a different object.
+    if !key.is_empty()
+        && key
+            .split('/')
+            .any(|n| !is_safe_component(n) || n.trim() != n)
+    {
+        return Err(incomplete(key));
+    }
+    Ok(())
+}
+
+pub(crate) async fn stat(operator: &Operator, key: &str) -> Result<Option<Metadata>, Failure> {
+    check_path(key)?;
+    match operator.stat(key).await {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == ErrorKind::NotFound && e.message() != MISSING => Err(incomplete(key)),
+        Err(e) if e.kind() == ErrorKind::NotFound && !key.is_empty() => Ok(None),
+        Err(e) => Err(failure(&e, &format!("webdav://{key}"), "read", AUTH)),
+    }
+}
+
+async fn children(operator: &Operator, dir: &str) -> Result<Vec<opendal::Entry>, Failure> {
+    let prefix = crate::prefix(dir);
+    let entries = operator
+        .list(&prefix)
+        .await
+        .map_err(|e| failure(&e, &format!("webdav://{dir}"), "listed", AUTH))?;
+    let mut seen = HashSet::new();
+    let mut children = Vec::new();
+    let mut collection = false;
+    for entry in entries {
+        let key = entry.path().trim_end_matches('/');
+        if key == dir && entry.metadata().is_dir() && !collection {
+            collection = true;
+            continue;
+        }
+        let name = key.strip_prefix(&prefix).ok_or_else(|| incomplete(dir))?;
+        if !is_safe_component(name) || name.trim() != name || !seen.insert(name.to_owned()) {
+            return Err(incomplete(dir));
+        }
+        children.push(entry);
+    }
+    if !collection {
+        return Err(incomplete(dir));
+    }
+    Ok(children)
+}
+
+pub(crate) async fn walk(
+    operator: &Operator,
+    root: &str,
+    selection: &mut Selection,
+    destination: bool,
+) -> Result<Vec<opendal::Entry>, Failure> {
+    let prefix = crate::prefix(root);
+    let mut todo = vec![root.to_owned()];
+    let mut found = Vec::new();
+    while let Some(dir) = todo.pop() {
+        for entry in children(operator, &dir).await? {
+            let key = entry.path().trim_end_matches('/');
+            let path = key.strip_prefix(&prefix).ok_or_else(|| incomplete(root))?;
+            let folder = entry.metadata().is_dir();
+            if destination && path.eq_ignore_ascii_case(model::mirror::TRASH) {
+                if folder && path == model::mirror::TRASH {
+                    continue;
+                }
+                return Err(incomplete(root));
+            }
+            if selection.skip(path, folder) {
+                continue;
+            }
+            if folder {
+                todo.push(key.to_owned());
+            }
+            found.push(entry);
+        }
+    }
+    Ok(found)
+}
