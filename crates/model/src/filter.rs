@@ -339,6 +339,8 @@ pub struct Selection {
     pub xattrs: bool,
     /// Record user and group for files and directories.
     pub owner: Ownership,
+    /// Native dialect for an ACL scan, if requested.
+    pub acls: Option<crate::artifact::AclKind>,
 }
 
 impl Selection {
@@ -370,6 +372,7 @@ impl Selection {
             hard_links: false,
             xattrs: false,
             owner: Ownership::Omit,
+            acls: None,
         }
     }
 

@@ -121,6 +121,7 @@ pub async fn plan(
         .and_then(|tree| tree.with_hard_links(sources[0].hard_links().to_vec()))
         .and_then(|tree| tree.with_attributes(sources[0].attributes().cloned()))
         .and_then(|tree| tree.with_owners(sources[0].owners().cloned()))
+        .and_then(|tree| tree.with_acls(sources[0].acls().cloned()))
         .map_err(|e| {
             Failure::Corrupt(format!(
                 "the source describes a tree that cannot be stored: {e}"
@@ -135,6 +136,8 @@ pub async fn plan(
 /// What a copy did.
 #[derive(Debug)]
 pub struct Copied {
+    /// Paths for which ACLs were skipped.
+    pub skipped_acls: usize,
     /// Files and directories whose ownership could not be set.
     pub skipped_owners: usize,
     /// The tree that is now in the place.
@@ -265,6 +268,7 @@ where
             bytes: tree.total_size(),
         });
         return Ok(Copied {
+            skipped_acls: place.skipped_acls(),
             skipped_owners: place.skipped_owners(),
             tree,
             artifact: None,
@@ -303,6 +307,7 @@ where
         source.map_or(0, |(_, bytes)| *bytes)
     };
     Ok(Copied {
+        skipped_acls: place.skipped_acls(),
         skipped_owners: place.skipped_owners(),
         artifact: store.artifact(),
         verification: Some(summary.verification),

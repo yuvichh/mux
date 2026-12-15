@@ -170,7 +170,7 @@ for byte.
 ## Manifest
 
 This is manifest format version 1. It remains the default when neither
-hard links, extended attributes nor ownership are recorded. Versions 2 through 4 extend
+hard links, extended attributes, ownership nor ACLs are recorded. Versions 2 through 5 extend
 only the metadata.
 
 ```
@@ -250,6 +250,23 @@ operating system and rejected. Hard-linked names must agree on both
 accounts. A boolean follows the records: if true, the version 3 attribute
 table follows; if false there are no more bytes.
 
+### Access control lists (version 5)
+
+Set byte 0 to `5`. After the base metadata and hard-link table, encode
+the ACL kind (`0` for Linux POSIX, `1` for macOS) and a postcard sequence
+of `(entry: u32, access: [u8], defaults: [u8])`. Then encode a boolean and,
+if true, the version 4 ownership sequence. Another boolean indicates
+whether a version 3 attribute table follows.
+
+At most 131,072 rows, ordered strictly by entry index, can name files or
+directories. Each byte string is at most 65,536 bytes. An omitted row
+means no explicit ACL; a row with two empty strings is invalid. Hard-linked
+entries must agree. Linux uses the little-endian POSIX ACL xattr version 2
+encoding, with defaults only on directories. macOS uses up to 128 ordered
+newline-terminated `allow` or `deny` records in exacl text format, in
+the access field only. The receiver applies only its native format and
+only when requested. The content ID and chunk numbering are unchanged.
+
 ### Identifiers
 
 Both are BLAKE3 in key-derivation mode. Each context names the format, so an
@@ -262,6 +279,7 @@ identifier of one kind or one format cannot be taken for another.
 | artifact id (version 2) | the byte `2`, then the content id, then the encoded metadata including the hard-link table | `mux 2026 manifest v2` |
 | artifact id (version 3) | the byte `3`, then the content id, then the encoded metadata including both tables | `mux 2026 manifest v3` |
 | artifact id (version 4) | the byte `4`, then the content id, then the encoded metadata including ownership | `mux 2026 manifest v4` |
+| artifact id (version 5) | the byte `5`, then the content id, then the encoded metadata including ACLs | `mux 2026 manifest v5` |
 
 A ticket carries the artifact id, so it pins the metadata as well as the
 content. Changing only a name, a permission or a time changes the artifact

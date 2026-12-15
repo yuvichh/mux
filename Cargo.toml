@@ -29,6 +29,7 @@ bytes = "1"
 blake3 = { version = "1.8", default-features = false }
 clap = { version = "4.5", features = ["derive", "env"] }
 dirs = "6"
+exacl = "0.13"
 futures-core = "0.3"
 fuser = "0.20"
 gungraun = "0.20"

@@ -50,6 +50,8 @@ pub(super) enum Line<'a> {
         skipped_links: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
         skipped_owners: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skipped_acls: Option<usize>,
     },
     /// What a copy would do, from a dry run.
     Plan {
@@ -73,6 +75,8 @@ pub(super) enum Line<'a> {
         xattrs: Option<usize>,
         #[serde(skip_serializing_if = "Option::is_none")]
         owners: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        acls: Option<usize>,
         checked: &'a str,
         parts: bool,
         digests: Vec<Digest>,
@@ -125,6 +129,8 @@ pub(super) enum Line<'a> {
         trash: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
         skipped_owners: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        skipped_acls: Option<usize>,
     },
     /// Everything a sync would do, from a dry run, after its steps.
     SyncPlan {
@@ -328,6 +334,7 @@ mod tests {
             hard_links: ticket.then_some(1),
             xattrs: ticket.then_some(2),
             owners: ticket.then_some(1),
+            acls: ticket.then_some(1),
             checked: "verified",
             parts: true,
             digests: vec![Digest {
@@ -377,6 +384,7 @@ mod tests {
             kept: 3,
             trash: Some("./b/.mux-trash/1"),
             skipped_owners,
+            skipped_acls: skipped_owners,
         };
         let mut lines = vec![
             Line::Start {
@@ -395,6 +403,7 @@ mod tests {
                 kept: 3,
                 skipped_links: None,
                 skipped_owners: None,
+                skipped_acls: None,
             },
             Line::Done {
                 path,
@@ -404,6 +413,7 @@ mod tests {
                 kept: 3,
                 skipped_links: Some(1),
                 skipped_owners: Some(1),
+                skipped_acls: Some(1),
             },
             Line::Plan {
                 source,
@@ -752,6 +762,7 @@ mod tests {
                     kept: 3,
                     skipped_links: None,
                     skipped_owners: None,
+                    skipped_acls: None,
                 },
                 r#"{"v":1,"event":"done","path":"out/a.bin","bytes":5,"checked":"verified","fetched":2,"kept":3}"#,
             ),
@@ -786,6 +797,7 @@ mod tests {
                     hard_links: None,
                     xattrs: None,
                     owners: None,
+                    acls: None,
                     checked: "consistent",
                     parts: true,
                     digests: vec![Digest {
@@ -835,6 +847,7 @@ mod tests {
                     kept: 3,
                     trash: Some("./b/.mux-trash/1.000000002"),
                     skipped_owners: None,
+                    skipped_acls: None,
                 },
                 r#"{"v":1,"event":"synced","source":"./a","destination":"./b","add":1,"replace":2,"touch":3,"remove":4,"keep":5,"blocked":6,"bytes":7,"fetched":4,"kept":3,"trash":"./b/.mux-trash/1.000000002"}"#,
             ),
@@ -867,6 +880,7 @@ mod tests {
                     hard_links: None,
                     xattrs: None,
                     owners: None,
+                    acls: None,
                     checked: "verified",
                     parts: true,
                     digests: Vec::new(),

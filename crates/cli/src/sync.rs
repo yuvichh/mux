@@ -47,6 +47,8 @@ pub struct Options {
 /// each path.
 #[derive(Debug)]
 pub struct Looked {
+    /// Paths whose ACLs are incompatible or were not requested locally.
+    pub skipped_acls: usize,
     /// The step for each path.
     pub plan: Plan,
     /// What the source holds, as this system keeps it. The plan's steps
@@ -176,6 +178,7 @@ pub struct Input<'a> {
     source: SourceOfSync<'a>,
     preserve_links: bool,
     preserve_owner: bool,
+    preserve_acls: bool,
     selected: Option<pair::Selection<'a>>,
     protected: Rules,
 }
@@ -197,6 +200,7 @@ impl<'a> Input<'a> {
             source: SourceOfSync::Places(sources),
             preserve_links: false,
             preserve_owner: false,
+            preserve_acls: false,
             selected: None,
             protected: Rules::default(),
         }
@@ -223,6 +227,13 @@ impl<'a> Input<'a> {
         self
     }
 
+    /// Apply access control lists from compatible sources.
+    #[must_use]
+    pub fn preserve_acls(mut self, enabled: bool) -> Self {
+        self.preserve_acls = enabled;
+        self
+    }
+
     /// Finds the snapshot a ticket identifies and verifies its manifest.
     ///
     /// # Errors
@@ -238,6 +249,7 @@ impl<'a> Input<'a> {
             },
             preserve_links: false,
             preserve_owner: false,
+            preserve_acls: false,
             selected: None,
             protected: Rules::default(),
         })
@@ -294,20 +306,13 @@ impl<'a> Input<'a> {
                 (store::as_kept_under(found.artifact.tree(), &name)?, None)
             }
         };
-        let wanted = if self.preserve_owner {
-            if wanted.owners().is_none() {
-                return Err(Error::Stopped("No ownership records. Ask the sender to use --preserve owner or omit the option.".into()));
-            }
-            tokio::task::spawn_blocking(move || store::local_owners(wanted))
-                .await
-                .map_err(|e| Error::Scan(cut_short(&e)))??
-        } else {
-            wanted
-        };
-        let links = self.preserve_links || !wanted.hard_links().is_empty();
-        let attrs = wanted.attributes().is_some();
-        let owners = self.preserve_owner && wanted.owners().is_some();
-        let selection = self.destination_selection(compare, links, attrs, owners)?;
+        let wanted = self.local_metadata(wanted).await?;
+        let selection = self.destination_selection(compare, &wanted)?;
+        let links = selection.hard_links;
+        let skipped_acls = wanted
+            .acls()
+            .filter(|_| selection.acls.is_none())
+            .map_or(0, crate::artifact::Acls::count);
         let (was, excluded) = there(destination.clone(), selection).await?;
         let reserved = |tree: &Tree| {
             tree.entries()
@@ -341,9 +346,7 @@ impl<'a> Input<'a> {
                 plan.apply_checksums(&wanted, was_tree, &matched, true);
             }
         }
-        if (attrs || owners)
-            && let Some(tree) = &was
-        {
+        if let Some(tree) = &was {
             plan.preserve_metadata(&wanted, tree);
         }
         if links && let Some(tree) = &was {
@@ -356,6 +359,7 @@ impl<'a> Input<'a> {
         self.select(&mut plan, &wanted, was.as_ref(), &excluded)
             .await?;
         Ok(Looked {
+            skipped_acls,
             plan,
             wanted,
             was,
@@ -365,19 +369,37 @@ impl<'a> Input<'a> {
         })
     }
 
-    fn destination_selection(
-        &self,
-        compare: Compare,
-        links: bool,
-        attrs: bool,
-        owners: bool,
-    ) -> Result<Selection, Error> {
+    async fn local_metadata(&self, wanted: Tree) -> Result<Tree, Error> {
+        if !self.preserve_owner {
+            return Ok(wanted);
+        }
+        if wanted.owners().is_none() {
+            return Err(Error::Stopped(
+                "No ownership records. Ask the sender to use --preserve owner or omit the option."
+                    .into(),
+            ));
+        }
+        tokio::task::spawn_blocking(move || store::local_owners(wanted))
+            .await
+            .map_err(|e| Error::Scan(cut_short(&e)))?
+            .map_err(Error::Scan)
+    }
+
+    fn destination_selection(&self, compare: Compare, wanted: &Tree) -> Result<Selection, Error> {
+        let links = self.preserve_links || !wanted.hard_links().is_empty();
+        let attrs = wanted.attributes().is_some();
+        let owners = self.preserve_owner && wanted.owners().is_some();
+        if self.preserve_acls && wanted.acls().is_none() {
+            return Err(Error::Stopped(
+                "No ACL records. Ask the sender to use --preserve acls or omit the option.".into(),
+            ));
+        }
         if (attrs || owners) && !cfg!(any(target_os = "linux", target_os = "macos")) {
             return Err(Error::Stopped(
                 "Choose a local Linux or macOS destination to preserve this metadata.".into(),
             ));
         }
-        if (links || attrs || owners)
+        if (links || attrs || owners || self.preserve_acls)
             && (!cfg!(unix)
                 || compare.ignore_existing
                 || compare.update
@@ -387,6 +409,12 @@ impl<'a> Input<'a> {
         }
         let mut selection = Selection::new(&self.protected);
         selection.hard_links = links;
+        if wanted
+            .acls()
+            .is_some_and(|a| a.applies(self.preserve_acls, store::native_acl()))
+        {
+            selection.acls = store::native_acl();
+        }
         selection.xattrs = attrs;
         if owners {
             selection.owner = crate::filter::Ownership::Compare;
@@ -492,13 +520,19 @@ impl<'a> Input<'a> {
         let picked = to_bring(&synced.looked.plan, &synced.looked.wanted);
         if !picked.is_empty() {
             let preserve_owner = self.preserve_owner;
+            let preserve_acls = self.preserve_acls;
             let open = |tree: &Arc<Tree>| {
                 copying(tree);
-                Arc::new(Folder::replacing(tree.clone(), &parent).ownership(preserve_owner))
+                Arc::new(
+                    Folder::replacing(tree.clone(), &parent)
+                        .ownership(preserve_owner)
+                        .access_lists(preserve_acls),
+                )
             };
             let replace = options.compare.method == Match::Checksum
                 || self.preserve_links
                 || preserve_owner
+                || preserve_acls
                 || wanted.attributes().is_some()
                 || !wanted.hard_links().is_empty();
             let copied = self

@@ -103,7 +103,8 @@ has. Otherwise it is the name the copy is given.
 | `--bwlimit <RATE>` | Limit bytes fetched per second across all streams, one chunk at a time (for example `500K`, `10M`, `2MB/s`). Also available on `sync`, `mv` and `get`. For a peer offer, set it on the receiver. Server-side moves and copies of backups do not fetch data. |
 | `--copy-links`, `-L` | Follow symbolic links on local and SSH sources and copy their targets instead of storing links. Stops on broken links or directory loops. Also available on `sync`, `send`, `seed`, `ls`, `du`, `tree`, `hash` and `check`. |
 | `--preserve hard-links` | Keep multiple names for the same regular file when copying a local Unix folder or offering it to a peer. Also available on `sync`, `send` and `seed`. |
-| `--preserve xattrs` | Copy portable `user.*` extended attributes on Linux and macOS. Combine options with commas, or use `--preserve all` for hard links, user attributes and ownership. |
+| `--preserve xattrs` | Copy portable `user.*` extended attributes on Linux and macOS. Combine options with commas, or use `--preserve all` for hard links, user attributes, ownership and ACLs. |
+| `--preserve acls` | Keep compatible access control lists on Linux and macOS. For peer transfers, request ACLs on both machines. |
 | `--preserve owner` | Keep the owning user and group on Linux and macOS. For peer transfers, request ownership on both machines. |
 | `--checksum`, `-c` | Compare existing destination files by SHA-256 content digest instead of size and modification time. Conflicts with `--size-only`. Reuses Google Drive's `sha256Checksum` without downloading bytes. |
 | `--size-only` | Skip an existing destination file whenever its byte size matches, ignoring modification times. Conflicts with `--checksum`. |
@@ -182,6 +183,31 @@ If the receiver omits `owner`, or lacks permission to set an owner or
 group, mux still copies the data and reports how many paths skipped
 ownership. A receiver requesting ownership from an older ticket gets an
 error before the copy starts. Use the default comparison or `--checksum`.
+
+### Keep access control lists
+
+```sh
+mux cp --preserve acls ./project ./backup/
+mux sync --preserve all ./project ./backup/project
+mux send --preserve acls ./project
+mux get --preserve acls WORDS ./backup/
+```
+
+Linux copies POSIX access ACLs and directory default ACLs, including
+numeric user and group IDs. macOS copies ordered extended ACLs, including
+allow, deny and inheritance flags. One-way sync notices ACL-only edits
+and removes stale ACLs even when the file bytes match. Symbolic links
+are excluded. Use local destinations with the default comparison or
+`--checksum`. For ACLs stored in Linux system attributes, request `acls`
+explicitly: `xattrs` alone copies only the user namespace.
+
+Peer offers with ACLs use [manifest version 5](protocol.md#access-control-lists-version-5).
+Request `acls` on both the sender and receiver to restore them. If the
+receiver omits the option, uses a different ACL format, or writes to a
+filesystem without ACL support, mux reports the number of affected paths.
+It does not translate permissions between Linux and macOS. Other errors,
+including permission failures, stop the copy. `mux probe` reports the
+number of paths with explicit ACLs.
 
 ### Filter a folder
 
@@ -854,6 +880,7 @@ with a tab between the step and the path. `.` is the destination itself.
 | `--preserve hard-links` | [Keep hard links](#keep-hard-links) and repair changed groups in a one-way sync to a local Unix folder. |
 | `--preserve xattrs` | [Keep user attributes](#keep-user-attributes) in a one-way sync, including changes to attributes alone. |
 | `--preserve owner` | [Keep owners and groups](#keep-owners-and-groups) in a one-way sync, including ownership-only changes. |
+| `--preserve acls` | [Keep access control lists](#keep-access-control-lists) in a one-way sync, including ACL-only changes. |
 | `--streams`, `--stall-timeout`, `--bwlimit` | As for `cp`. |
 | `--listen`, `--relay`, `--no-relay`, `--congestion` | How to reach the peers of a ticket, as for `cp`. |
 | `--json` | Write for a program: a `step` line for each step, the lines of the copy, and a `synced` line at the end, or `sync_plan` with `--dry-run`. |
@@ -1016,13 +1043,13 @@ field away or changes what one means.
 | `start` | A copy begins. | `source` and `destination` as they were typed, `bytes` and `files` to copy |
 | `progress` | From time to time, and when all of it is there. | `bytes` at the destination, `of` how many |
 | `file` | A file is whole and has just been given its final name: it can be opened as the line is read. Small files are made to last several at a time, so their lines can come in groups. Each file that is copied gets one line: a file with no bytes as the copy begins. A file that was there already and is kept gets none. | `path` |
-| `done` | A copy is finished. | `path`, `bytes`, `checked`, `fetched`, `kept` from an earlier copy and, if any, `skipped_links` the destination could not represent and `skipped_owners` paths whose ownership was not applied |
+| `done` | A copy is finished. | `path`, `bytes`, `checked`, `fetched`, `kept` from an earlier copy and, if any, `skipped_links` the destination could not represent, `skipped_owners` and `skipped_acls` counting paths where ownership or ACLs were not applied |
 | `plan` | In place of all the above, with `--dry-run`. | `source`, `destination`, `path`, `bytes`, `files`, `checked` |
-| `probe` | The answer of `mux probe`. | `place`, `name`, `kind`, `bytes`, `files`, optional `hard_links` (additional names), `xattrs` (user attribute count) and `owners` (paths with ownership records), `checked`, `parts`, and `digests`, a list of `path` and `digest`. For a ticket also `swarm`, whether its holders fetch from each other; `holders`, a list of `node` and `bytes`: how much of it that machine has, or `null` if it could not be asked; and `origins`, a list of `address` and `unused`: why a copy would not read from that web address, or `null` if it would |
+| `probe` | The answer of `mux probe`. | `place`, `name`, `kind`, `bytes`, `files`, optional `hard_links` (additional names), `xattrs` (user attribute count), `owners` (paths with ownership records) and `acls` (paths with explicit ACLs), `checked`, `parts`, and `digests`, a list of `path` and `digest`. For a ticket also `swarm`, whether its holders fetch from each other; `holders`, a list of `node` and `bytes`: how much of it that machine has, or `null` if it could not be asked; and `origins`, a list of `address` and `unused`: why a copy would not read from that web address, or `null` if it would |
 | `offer` | A path is offered to other machines: by `send`, by `cp` to `peer:`, by `seed`, or after a copy with `--seed`. | `ticket`, `name`, `bytes`, `files`, and `code`, the four words, if the offer has them |
 | `sent` | What was offered to one machine has arrived there whole, and the command ends. | `bytes` uploaded, `machines` |
 | `step` | One thing a sync does, or would do with `--dry-run`. | `step` and `path`, as on standard output without `--json` |
-| `synced` | A sync is finished. | `source`, `destination`, how many paths got each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files added or replaced, `fetched` bytes read from suppliers, `kept` bytes reused in those files, `trash` holding replacements and deletions (or `null`), and optional `skipped_owners` counting paths whose ownership was not applied |
+| `synced` | A sync is finished. | `source`, `destination`, how many paths got each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files added or replaced, `fetched` bytes read from suppliers, `kept` bytes reused in those files, `trash` holding replacements and deletions (or `null`), and optional `skipped_owners` and `skipped_acls` counting paths where ownership or ACLs were not applied |
 | `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files to add or replace, and `stopped` with the reason a safety check would halt the sync or null |
 | `entry` | An item listed by `mux ls` or `mux tree`. | `path`, `kind`, `bytes` |
 | `size` | The totals computed by `mux du`. | `place`, `bytes`, `files`, `folders`, `links` |

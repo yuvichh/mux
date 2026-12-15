@@ -93,6 +93,15 @@ pub(super) fn parse_size(text: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{text:?} is not a valid size"))
 }
 
+pub(super) fn skipped_acls(count: usize) {
+    if count > 0 {
+        eprintln!(
+            "ACLs not applied to {}. Use --preserve acls on a filesystem supporting the same ACL format.",
+            plural(count, "path")
+        );
+    }
+}
+
 pub(super) fn skipped_owners(count: usize) {
     if count > 0 {
         eprintln!(

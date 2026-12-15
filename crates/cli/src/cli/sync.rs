@@ -162,6 +162,7 @@ enum Told<'a> {
         fetched: u64,
         kept: u64,
         skipped_owners: usize,
+        skipped_acls: usize,
     },
 }
 
@@ -242,7 +243,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
     } else {
         cp::Listing::Available
     };
-    let mut selection = args.links.selection(&rules);
+    let mut selection = args.links.selection(&rules)?;
     let sources = cp::sync_filtered(&source, inside.as_deref(), listing, &mut selection, json)
         .await
         .with_context(|| format!("cannot look at {source}"))?;
@@ -277,6 +278,7 @@ async fn direction(
                 Path::new(path),
                 input
                     .protect(protected)
+                    .preserve_acls(args.links.keeps(super::Preserve::Acls))
                     .preserve_owner(args.links.keeps(super::Preserve::Owner))
                     .preserve_links(args.links.keeps(super::Preserve::HardLinks)),
             )
@@ -461,6 +463,10 @@ fn report(args: &Args, json: bool, synced: &mux::sync::Synced) -> anyhow::Result
             fetched,
             kept,
             skipped_owners: synced.copied.as_ref().map_or(0, |c| c.skipped_owners),
+            skipped_acls: synced
+                .looked
+                .skipped_acls
+                .max(synced.copied.as_ref().map_or(0, |c| c.skipped_acls)),
         },
     );
     let blocked = synced.looked.plan.count(Step::Blocked);
@@ -534,6 +540,7 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
                 fetched,
                 kept,
                 skipped_owners,
+                skipped_acls,
             } => Line::Synced {
                 source,
                 destination,
@@ -548,6 +555,7 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
                 kept,
                 trash,
                 skipped_owners: (skipped_owners > 0).then_some(skipped_owners),
+                skipped_acls: (skipped_acls > 0).then_some(skipped_acls),
             },
             Told::Planned => Line::SyncPlan {
                 source,
@@ -564,8 +572,14 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
         });
         return;
     }
-    if let Told::Done { skipped_owners, .. } = told {
+    if let Told::Done {
+        skipped_owners,
+        skipped_acls,
+        ..
+    } = told
+    {
         ui::skipped_owners(skipped_owners);
+        ui::skipped_acls(skipped_acls);
     }
     if plan.is_done() {
         eprintln!("nothing to do: {} already matches", args.destination);

@@ -139,6 +139,7 @@ impl Found {
             })
             .collect();
         Ok(Copied {
+            skipped_acls: folder.skipped_acls(),
             skipped_owners: folder.skipped_owners(),
             fetched: bytes - resumed,
             resumed,
@@ -186,11 +187,12 @@ impl Selection {
         let manifest = Manifest::new(name, original.chunk_size(), selected, hashes);
         let links = HardLink::selected(original.hard_links(), entries);
         let artifact = Arc::new(
-            Artifact::with_owners(
+            Artifact::with_acls(
                 manifest,
                 links,
                 original.attributes().map(|attrs| attrs.selected(entries)),
                 original.owners().map(|owners| owners.selected(entries)),
+                original.acls().map(|acls| acls.selected(entries)),
             )
             .map_err(|e| Failure::Fatal(e.to_string()))?,
         );

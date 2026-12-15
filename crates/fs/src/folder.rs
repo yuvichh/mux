@@ -36,7 +36,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The folder is a [`Source`] and a [`Sink`]. Reading through [`Source`]
 /// runs on a thread that may block, and so needs a Tokio runtime.
 #[derive(Debug, Clone)]
-pub struct Folder(Arc<Inner>, bool);
+pub struct Folder(Arc<Inner>, Restore);
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Restore {
+    owner: bool,
+    acls: bool,
+}
 
 #[derive(Debug)]
 struct Inner {
@@ -69,6 +75,7 @@ struct Inner {
     skipped_links: AtomicUsize,
     /// Primary names and directories where the system refused ownership.
     skipped_owners: Mutex<BTreeSet<usize>>,
+    skipped_acls: Mutex<BTreeSet<usize>>,
 }
 
 /// Files that are whole and are still under their part names.
@@ -141,21 +148,65 @@ impl Folder {
             .open(&root)?;
         let mut inner = Self::inner(tree, root, Start::Whole);
         inner.pinned = Some(dir);
-        Ok(Self(Arc::new(inner), false))
+        Ok(Self(Arc::new(inner), Restore::default()))
     }
 
     fn over(tree: Arc<Tree>, root: PathBuf, start: Start) -> Self {
-        Self(Arc::new(Self::inner(tree, root, start)), false)
+        Self(Arc::new(Self::inner(tree, root, start)), Restore::default())
     }
 
     /// Opt in at the receiving end before applying any recorded owners.
     #[must_use]
-    pub fn ownership(self, enabled: bool) -> Self {
-        Self(self.0, enabled)
+    pub fn ownership(mut self, enabled: bool) -> Self {
+        self.1.owner = enabled;
+        self
+    }
+
+    /// Apply native ACLs only when the receiver requested them.
+    #[must_use]
+    pub fn access_lists(mut self, enabled: bool) -> Self {
+        self.1.acls = enabled;
+        self
+    }
+
+    fn native_lists(&self) -> Option<&model::artifact::Acls> {
+        self.0
+            .tree
+            .acls()
+            .filter(|table| table.applies(self.1.acls, crate::native_acl()))
+    }
+
+    fn acl_matches(&self, file: usize, path: &Path) -> Result<bool> {
+        let Some(table) = self.native_lists() else {
+            return Ok(true);
+        };
+        Ok(crate::acl::read(path, false)?
+            == *table.at(file).unwrap_or(&model::artifact::Acl::default()))
+    }
+
+    fn restore_acl(&self, entry: usize, file: &File, path: &Path) -> Result<()> {
+        if let Some(table) = self.native_lists() {
+            let empty = model::artifact::Acl::default();
+            if let Err(e) = crate::acl::restore(file, path, table.at(entry).unwrap_or(&empty)) {
+                if e.kind() != ErrorKind::Unsupported {
+                    return Err(Error::new(
+                        e.kind(),
+                        format!(
+                            "Cannot restore ACL on {} ({e}). Check permissions and filesystem ACL support.",
+                            path.display()
+                        ),
+                    ));
+                }
+                if table.at(entry).is_some() {
+                    lock(&self.0.skipped_acls).insert(entry);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn owner(&self, entry: usize) -> Option<&model::artifact::Owner> {
-        if !self.1 {
+        if !self.1.owner {
             return None;
         }
         self.0.tree.owners()?.at(entry)
@@ -175,6 +226,18 @@ impl Folder {
         Ok(())
     }
 
+    fn skipped_paths(&self, skipped: &Mutex<BTreeSet<usize>>) -> usize {
+        let skipped = lock(skipped);
+        skipped.len()
+            + self
+                .0
+                .tree
+                .hard_links()
+                .iter()
+                .filter(|link| skipped.contains(&(link.target as usize)))
+                .count()
+    }
+
     fn inner(tree: Arc<Tree>, root: PathBuf, start: Start) -> Inner {
         Inner {
             in_place: (0..tree.entries().len())
@@ -191,6 +254,7 @@ impl Folder {
             unflushed: Mutex::default(),
             skipped_links: AtomicUsize::new(0),
             skipped_owners: Mutex::default(),
+            skipped_acls: Mutex::default(),
             tree,
             root,
             #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
@@ -432,6 +496,7 @@ impl Folder {
         if let Some(metadata) = self.0.tree.metadata(file) {
             io::restore_metadata(&written, metadata)?;
         }
+        self.restore_acl(file, &written, &part)?;
         self.restore_owner(file, &written)?;
         io::hand_over(&written)?;
         let device = io::device_of(&written)?;
@@ -514,7 +579,8 @@ impl Folder {
         let found = found.metadata()?;
         Ok(found.len() == self.size_of(file)?
             && io::modified_of(&found) == Some(recorded)
-            && self.ownership_matches(file, &found)?)
+            && self.ownership_matches(file, &found)?
+            && self.acl_matches(file, &self.final_path(file))?)
     }
 
     /// Removes the part file of `file`. Whatever has the final name stays.
@@ -564,6 +630,7 @@ impl Folder {
                         crate::attrs::restore(&dir, attrs.at(entry))?;
                     }
                     io::restore_metadata(&dir, metadata)?;
+                    self.restore_acl(entry, &dir, &path)?;
                     self.restore_owner(entry, &dir)?;
                 }
             }
@@ -720,6 +787,7 @@ impl Folder {
             && reusable.len() as u64 == chunks.end - chunks.start
             && old_size == size
             && let Some(old) = &existing
+            && self.acl_matches(file, &path)?
             && (self.owner(file).is_none() || self.ownership_matches(file, &old.metadata()?)?)
             && match tree.attributes() {
                 Some(attrs) => crate::attrs::matches(old, attrs.at(file))?,
@@ -900,6 +968,10 @@ fn placed<T>(done: Result<T>) -> Placed<T> {
 }
 
 impl Source for Folder {
+    fn acls(&self) -> Option<&model::artifact::Acls> {
+        self.0.tree.acls()
+    }
+
     fn owners(&self) -> Option<&model::artifact::Owners> {
         self.0.tree.owners()
     }
@@ -981,22 +1053,25 @@ async fn waiting<T: Send + 'static>(
 }
 
 impl Sink for Folder {
+    fn skipped_acls(&self) -> usize {
+        self.0
+            .tree
+            .acls()
+            .filter(|table| !table.applies(self.1.acls, crate::native_acl()))
+            .map_or_else(
+                || self.skipped_paths(&self.0.skipped_acls),
+                model::artifact::Acls::count,
+            )
+    }
+
     fn skipped_owners(&self) -> usize {
         let Some(owners) = self.0.tree.owners() else {
             return 0;
         };
-        if !self.1 {
+        if !self.1.owner {
             return owners.count();
         }
-        let skipped = lock(&self.0.skipped_owners);
-        skipped.len()
-            + self
-                .0
-                .tree
-                .hard_links()
-                .iter()
-                .filter(|link| skipped.contains(&(link.target as usize)))
-                .count()
+        self.skipped_paths(&self.0.skipped_owners)
     }
 
     fn links_files(&self) -> bool {
@@ -1124,7 +1199,10 @@ impl Sink for Folder {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Failure::Fatal(e.to_string())),
         };
-        if !meta.is_file() || !placed(self.ownership_matches(file, &meta))? {
+        if !meta.is_file()
+            || !placed(self.ownership_matches(file, &meta))?
+            || !placed(self.acl_matches(file, &path))?
+        {
             return Ok(None);
         }
         // Equal digests cannot make up for different requested attributes.

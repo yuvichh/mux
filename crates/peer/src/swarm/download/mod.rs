@@ -42,6 +42,8 @@ const DONE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Limits for one download.
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
+    /// Apply compatible access control lists on this machine.
+    pub preserve_acls: bool,
     /// Apply ownership requested by the sender on this machine.
     pub preserve_owner: bool,
     /// Peers to download from at the same time.
@@ -55,6 +57,7 @@ pub struct DownloadOptions {
 impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
+            preserve_acls: false,
             preserve_owner: false,
             max_peers: 8,
             stall_timeout: Duration::from_secs(60),
@@ -156,6 +159,8 @@ impl Progress {
 /// The result of a finished download.
 #[derive(Debug)]
 pub struct Report {
+    /// Paths with ACLs that were not applied.
+    pub skipped_acls: usize,
     /// Entries whose ownership could not be restored.
     pub skipped_owners: usize,
     /// The artifact as this node now holds it. If the ticket was a swarm's
@@ -430,7 +435,9 @@ pub async fn fetch(
     let started = Instant::now();
     let artifact = &found.artifact;
     let folder = Arc::new(
-        Folder::inside(artifact.tree().clone(), out_dir).ownership(options.preserve_owner),
+        Folder::inside(artifact.tree().clone(), out_dir)
+            .ownership(options.preserve_owner)
+            .access_lists(options.preserve_acls),
     );
     let bytes = if model::place::Sink::links_files(folder.as_ref()) {
         artifact.unique_bytes()
@@ -518,6 +525,7 @@ pub async fn fetch(
         .into_iter()
         .partition(|(id, _)| not_peers.contains(id));
     Ok(Report {
+        skipped_acls: model::place::Sink::skipped_acls(folder.as_ref()),
         skipped_owners: model::place::Sink::skipped_owners(folder.as_ref()),
         skipped_links: folder.skipped_links(),
         root: folder.root().to_owned(),

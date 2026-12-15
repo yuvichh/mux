@@ -1,5 +1,5 @@
 use super::layout::{ChunkLocation, Layout};
-use super::{Attributes, Hash, Owners};
+use super::{Acls, Attributes, Hash, Owners};
 use super::{hard_link, path, to_usize};
 use crate::error::{Error, Result};
 use alloc::collections::BTreeSet;
@@ -27,6 +27,7 @@ pub const FORMAT_VERSION: u8 = 1;
 pub const HARD_LINK_VERSION: u8 = 2;
 const XATTR_VERSION: u8 = 3;
 const OWNER_VERSION: u8 = 4;
+const ACL_VERSION: u8 = 5;
 
 /// One additional name for an earlier file. Both indices refer to entries
 /// in this manifest, never paths supplied separately by a peer.
@@ -402,6 +403,7 @@ pub struct Tree {
     hard_links: Vec<HardLink>,
     attributes: Option<Attributes>,
     owners: Option<Owners>,
+    acls: Option<Acls>,
     layout: Layout,
 }
 
@@ -429,6 +431,7 @@ impl Tree {
             hard_links: Vec::new(),
             attributes: None,
             owners: None,
+            acls: None,
             layout,
         })
     }
@@ -446,7 +449,7 @@ impl Tree {
             .iter()
             .cloned()
             .zip(self.metadata.iter().copied());
-        Artifact::with_owners(
+        Artifact::with_acls(
             Manifest::new(
                 self.name.clone(),
                 self.chunk_size,
@@ -456,6 +459,7 @@ impl Tree {
             self.hard_links.clone(),
             self.attributes.clone(),
             self.owners.clone(),
+            self.acls.clone(),
         )
     }
 
@@ -477,6 +481,9 @@ impl Tree {
         }
         if let Some(owners) = &self.owners {
             owners.check(&self.entries, &links)?;
+        }
+        if let Some(acls) = &self.acls {
+            acls.check(&self.entries, &links)?;
         }
         self.hard_links = links;
         Ok(self)
@@ -515,6 +522,24 @@ impl Tree {
             table.check(&self.entries, &self.hard_links)?;
         }
         self.owners = owners;
+        Ok(self)
+    }
+
+    /// Recorded ACLs, including an explicitly empty table.
+    pub fn acls(&self) -> Option<&Acls> {
+        self.acls.as_ref()
+    }
+
+    /// Attach ACLs to the current selection.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid references, symlinks or conflicting hard links.
+    pub fn with_acls(mut self, acls: Option<Acls>) -> Result<Self> {
+        if let Some(table) = &acls {
+            table.check(&self.entries, &self.hard_links)?;
+        }
+        self.acls = acls;
         Ok(self)
     }
 
@@ -621,6 +646,7 @@ const ID_CONTEXT: &str = "mux 2026 manifest v1";
 const LINK_ID_CONTEXT: &str = "mux 2026 manifest v2";
 const ATTR_ID_CONTEXT: &str = "mux 2026 manifest v3";
 const OWNER_ID_CONTEXT: &str = "mux 2026 manifest v4";
+const ACL_ID_CONTEXT: &str = "mux 2026 manifest v5";
 const CONTENT_CONTEXT: &str = "mux 2026 content v1";
 
 /// The bytes of an encoded manifest before the content: the format version,
@@ -671,13 +697,33 @@ impl Artifact {
         attrs: Option<Attributes>,
         owners: Option<Owners>,
     ) -> Result<Self> {
+        Self::with_acls(manifest, links, attrs, owners, None)
+    }
+
+    /// Pin optional access control lists alongside other metadata.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::with_owners`], also rejecting inconsistent ACLs.
+    pub fn with_acls(
+        manifest: Manifest,
+        links: Vec<HardLink>,
+        attrs: Option<Attributes>,
+        owners: Option<Owners>,
+        acls: Option<Acls>,
+    ) -> Result<Self> {
         let layout = manifest.checked_layout()?;
         manifest.check_links(&layout, &links)?;
         if let Some(table) = &attrs {
             table.check(&manifest.content.entries, &links)?;
         }
-        let version = if let Some(table) = &owners {
+        if let Some(table) = &owners {
             table.check(&manifest.content.entries, &links)?;
+        }
+        let version = if let Some(table) = &acls {
+            table.check(&manifest.content.entries, &links)?;
+            ACL_VERSION
+        } else if owners.is_some() {
             OWNER_VERSION
         } else if attrs.is_some() {
             XATTR_VERSION
@@ -698,8 +744,14 @@ impl Artifact {
         if version != FORMAT_VERSION {
             encoded = postcard::to_extend(&links, encoded).map_err(cannot_encode)?;
         }
+        if let Some(table) = &acls {
+            encoded = postcard::to_extend(table, encoded).map_err(cannot_encode)?;
+            encoded.push(u8::from(owners.is_some()));
+        }
         if let Some(table) = &owners {
             encoded = postcard::to_extend(table, encoded).map_err(cannot_encode)?;
+        }
+        if version >= OWNER_VERSION {
             encoded.push(u8::from(attrs.is_some()));
         }
         if let Some(table) = &attrs {
@@ -716,8 +768,7 @@ impl Artifact {
             manifest,
             layout,
             links,
-            attrs,
-            owners,
+            (attrs, owners, acls),
             encoded,
         ))
     }
@@ -727,8 +778,7 @@ impl Artifact {
         manifest: Manifest,
         layout: Layout,
         hard_links: Vec<HardLink>,
-        attributes: Option<Attributes>,
-        owners: Option<Owners>,
+        (attributes, owners, acls): (Option<Attributes>, Option<Owners>, Option<Acls>),
         encoded: Vec<u8>,
     ) -> Self {
         let Content {
@@ -751,6 +801,7 @@ impl Artifact {
                 hard_links,
                 attributes,
                 owners,
+                acls,
                 layout,
             }),
             chunks,
@@ -771,11 +822,11 @@ impl Artifact {
             return Err(invalid("manifest exceeds the size limit"));
         }
         let version = match encoded.first() {
-            Some(&v @ (FORMAT_VERSION | HARD_LINK_VERSION | XATTR_VERSION | OWNER_VERSION)) => v,
+            Some(&v @ (FORMAT_VERSION..=ACL_VERSION)) => v,
             Some(&version) => {
                 return Err(invalid(format!(
                     "format version {version} is not supported: this build reads versions \
-                     {FORMAT_VERSION} through {OWNER_VERSION}"
+                      {FORMAT_VERSION} through {ACL_VERSION}"
                 )));
             }
             None => return Err(invalid("manifest is empty")),
@@ -818,13 +869,25 @@ impl Artifact {
             manifest.check_links(&layout, &links)?;
             (links, tail)
         };
-        let (owners, has_attrs, tail) = if version == OWNER_VERSION {
+        let (acls, has_owners, tail) = if version == ACL_VERSION {
+            let (table, rest) = Acls::decode(tail, manifest.content.entries.len())?;
+            table.check(&manifest.content.entries, &links)?;
+            let (present, rest) = postcard::take_from_bytes::<bool>(rest).map_err(cannot_decode)?;
+            (Some(table), present, rest)
+        } else {
+            (None, version == OWNER_VERSION, tail)
+        };
+        let (owners, tail) = if has_owners {
             let (owners, rest) = Owners::decode(tail, manifest.content.entries.len())?;
             owners.check(&manifest.content.entries, &links)?;
-            let (present, rest) = postcard::take_from_bytes::<bool>(rest).map_err(cannot_decode)?;
-            (Some(owners), present, rest)
+            (Some(owners), rest)
         } else {
-            (None, version == XATTR_VERSION, tail)
+            (None, tail)
+        };
+        let (has_attrs, tail) = if version >= OWNER_VERSION {
+            postcard::take_from_bytes::<bool>(tail).map_err(cannot_decode)?
+        } else {
+            (version == XATTR_VERSION, tail)
         };
         let attrs = if has_attrs {
             let table = Attributes::decode(tail)?;
@@ -838,8 +901,7 @@ impl Artifact {
             manifest,
             layout,
             links,
-            attrs,
-            owners,
+            (attrs, owners, acls),
             encoded,
         ))
     }
@@ -895,6 +957,7 @@ fn ids(version: u8, content: &[u8], metadata: &[u8]) -> (Hash, Hash) {
     named.extend_from_slice(content_id.as_bytes());
     named.extend_from_slice(metadata);
     let domain = match version {
+        ACL_VERSION => ACL_ID_CONTEXT,
         OWNER_VERSION => OWNER_ID_CONTEXT,
         HARD_LINK_VERSION => LINK_ID_CONTEXT,
         XATTR_VERSION => ATTR_ID_CONTEXT,
@@ -1268,12 +1331,12 @@ mod tests {
         let mut bytes = artifact.encoded().to_vec();
         assert_eq!(bytes[0], FORMAT_VERSION);
 
-        bytes[0] = 5;
+        bytes[0] = 6;
         let error = Artifact::decode(artifact.id(), bytes)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("format version 5 is not supported"),
+            error.contains("format version 6 is not supported"),
             "{error}"
         );
 

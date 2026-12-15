@@ -58,7 +58,7 @@ pub(super) struct Args {
     #[arg(long, value_name = "RATE", value_parser = mux::filter::parse_rate)]
     bwlimit: Option<u64>,
 
-    /// Apply recorded ownership with --preserve owner
+    /// Apply recorded ownership or compatible ACLs (owner, acls, all)
     #[arg(long, value_enum, value_delimiter = ',', value_name = "LIST")]
     preserve: Vec<super::Preserve>,
 }

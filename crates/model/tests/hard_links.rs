@@ -34,6 +34,31 @@ fn files(size: u64, count: u32) -> Manifest {
 
 proptest! {
     #[test]
+    fn acls_are_pinned_and_survive_selection(name in "[a-z]{1,24}", allow in any::<bool>(), with_attrs in any::<bool>(), with_owners in any::<bool>()) {
+        use model::artifact::{Account, Acl, AclKind, Acls, Attributes, Owner, Owners};
+        let manifest = files(42, 3);
+        let plain = Artifact::new(manifest.clone()).unwrap();
+        let action = if allow { "allow" } else { "deny" };
+        let mut table = Acls::new(AclKind::Darwin);
+        let row = Acl { access: format!("{action}::user:{name}:read\n").into_bytes(), defaults: Vec::new() };
+        table.push(2, row.clone()).unwrap();
+        table.push(3, row.clone()).unwrap();
+        let attrs = with_attrs.then(Attributes::default);
+        let account = Account { id: 42, name: None };
+        let owners = with_owners.then(|| Owners(vec![Some(Owner { user: account.clone(), group: account }); 4]));
+        let artifact = Artifact::with_acls(manifest, vec![HardLink { alias: 3, target: 2 }], attrs, owners, Some(table.clone())).unwrap();
+        prop_assert_eq!(artifact.encoded()[0], 5);
+        prop_assert_ne!(artifact.id(), plain.id());
+        prop_assert_eq!(artifact.content_id(), plain.content_id());
+        let read = Artifact::decode(artifact.id(), artifact.encoded().to_vec()).unwrap();
+        prop_assert_eq!(read.acls(), Some(&table));
+        prop_assert_eq!(read, artifact);
+        let part = table.selected(&[0,3]);
+        prop_assert_eq!(part.at(1), Some(&row));
+        prop_assert_eq!(part.count(), 1);
+    }
+
+    #[test]
     fn ownership_round_trips_without_changing_the_swarm(uid in 0..u32::MAX, gid in 0..u32::MAX, name in "[a-z]{1,32}", with_attrs in any::<bool>()) {
         use model::artifact::{Account, Attributes, Owner, Owners};
         let manifest = files(4097, 2);
@@ -129,6 +154,58 @@ fn even_an_authenticated_table_must_be_valid_and_fully_consumed() {
     ] {
         let (id, bytes) = frame(table);
         assert!(Artifact::decode(id, bytes).is_err(), "accepted {table:?}");
+    }
+}
+
+#[test]
+fn acls_reject_invalid_rows_and_require_compatible_receivers() {
+    use model::artifact::{Acl, AclKind, Acls};
+    let mut table = Acls::new(AclKind::Darwin);
+    assert!(!table.applies(true, Some(AclKind::Posix)));
+    assert!(!table.applies(false, Some(AclKind::Darwin)));
+    assert!(table.applies(true, Some(AclKind::Darwin)));
+    let row = |access: &[u8]| Acl {
+        access: access.to_vec(),
+        defaults: vec![],
+    };
+    for data in [
+        &b""[..],
+        b"unknown::user:a:read\n",
+        b"allow::user::read\n",
+        b"allow::user:x\0:read\n",
+        &[0xff; 32],
+    ] {
+        assert!(table.push(1, row(data)).is_err());
+    }
+    let good = row(b"allow::group:staff:read\n");
+    table.push(1, good.clone()).unwrap();
+    assert!(table.push(1, good.clone()).is_err());
+    assert!(
+        Artifact::with_acls(
+            files(0, 2),
+            vec![HardLink {
+                alias: 2,
+                target: 1
+            }],
+            None,
+            None,
+            Some(table.clone())
+        )
+        .is_err()
+    );
+    let mut symlink = files(0, 1);
+    symlink.content.entries[1].kind = EntryKind::Symlink { target: "x".into() };
+    assert!(Artifact::with_acls(symlink, vec![], None, None, Some(table.clone())).is_err());
+    table.push(7, good).unwrap();
+    assert!(Artifact::with_acls(files(0, 2), vec![], None, None, Some(table)).is_err());
+    let mut posix = Acls::new(AclKind::Posix);
+    for bytes in [
+        &[2, 0, 0, 0][..],
+        &[2, 0, 0, 0, 1],
+        &[1, 0, 0, 0],
+        &vec![0; 65537],
+    ] {
+        assert!(posix.push(1, row(bytes)).is_err());
     }
 }
 

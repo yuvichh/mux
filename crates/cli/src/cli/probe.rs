@@ -38,6 +38,10 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         .with_context(|| format!("cannot look at {place}"))?;
 
     let tree = &planned.tree;
+    let acls = tree
+        .acls()
+        .filter(|a| a.count() > 0)
+        .map(mux::artifact::Acls::count);
     let owners = tree.owners().map(mux::artifact::Owners::count);
     let xattrs = tree
         .attributes()
@@ -70,6 +74,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
             hard_links,
             xattrs,
             owners,
+            acls,
             checked,
             parts,
             digests,
@@ -91,6 +96,9 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
     }
     if let Some(count) = owners {
         println!("owners   {count}");
+    }
+    if let Some(count) = acls {
+        println!("acls     {count}");
     }
     println!("checked  {checked}, if it is copied");
     println!(
@@ -130,6 +138,7 @@ async fn on_other_machines(
     let origins = mux::origins::add(&mut found, ticket).await;
 
     let artifact = &found.artifact;
+    let acls = artifact.acls().map(mux::artifact::Acls::count);
     let owners = artifact.owners().map(mux::artifact::Owners::count);
     let xattrs = artifact.attributes().map(mux::artifact::Attributes::len);
     let hard_links = (!artifact.hard_links().is_empty()).then(|| artifact.hard_links().len());
@@ -146,6 +155,7 @@ async fn on_other_machines(
             hard_links,
             xattrs,
             owners,
+            acls,
             // Every chunk of what a ticket names has its digest.
             checked: "verified",
             parts: true,
@@ -184,6 +194,9 @@ async fn on_other_machines(
     }
     if let Some(count) = owners {
         println!("owners   {count}");
+    }
+    if let Some(count) = acls {
+        println!("acls     {count}");
     }
     println!("checked  verified, if it is copied");
     println!("parts    read several at once");
