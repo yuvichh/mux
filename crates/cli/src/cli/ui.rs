@@ -93,6 +93,15 @@ pub(super) fn parse_size(text: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{text:?} is not a valid size"))
 }
 
+pub(super) fn skipped_owners(count: usize) {
+    if count > 0 {
+        eprintln!(
+            "ownership not applied to {}. Use --preserve owner on the receiver with an account allowed to set ownership.",
+            plural(count, "path")
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

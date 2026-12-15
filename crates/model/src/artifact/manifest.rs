@@ -1,5 +1,5 @@
 use super::layout::{ChunkLocation, Layout};
-use super::{Attributes, Hash};
+use super::{Attributes, Hash, Owners};
 use super::{hard_link, path, to_usize};
 use crate::error::{Error, Result};
 use alloc::collections::BTreeSet;
@@ -26,6 +26,7 @@ pub const FORMAT_VERSION: u8 = 1;
 /// Manifest format with a nonempty hard-link table appended to the metadata.
 pub const HARD_LINK_VERSION: u8 = 2;
 const XATTR_VERSION: u8 = 3;
+const OWNER_VERSION: u8 = 4;
 
 /// One additional name for an earlier file. Both indices refer to entries
 /// in this manifest, never paths supplied separately by a peer.
@@ -400,6 +401,7 @@ pub struct Tree {
     metadata: Vec<EntryMetadata>,
     hard_links: Vec<HardLink>,
     attributes: Option<Attributes>,
+    owners: Option<Owners>,
     layout: Layout,
 }
 
@@ -426,6 +428,7 @@ impl Tree {
             metadata,
             hard_links: Vec::new(),
             attributes: None,
+            owners: None,
             layout,
         })
     }
@@ -443,7 +446,7 @@ impl Tree {
             .iter()
             .cloned()
             .zip(self.metadata.iter().copied());
-        Artifact::with_metadata(
+        Artifact::with_owners(
             Manifest::new(
                 self.name.clone(),
                 self.chunk_size,
@@ -452,6 +455,7 @@ impl Tree {
             ),
             self.hard_links.clone(),
             self.attributes.clone(),
+            self.owners.clone(),
         )
     }
 
@@ -470,6 +474,9 @@ impl Tree {
         check_links(&self.entries, &self.metadata, &links, |_, _| true)?;
         if let Some(attrs) = &self.attributes {
             attrs.check(&self.entries, &links)?;
+        }
+        if let Some(owners) = &self.owners {
+            owners.check(&self.entries, &links)?;
         }
         self.hard_links = links;
         Ok(self)
@@ -490,6 +497,24 @@ impl Tree {
             table.check(&self.entries, &self.hard_links)?;
         }
         self.attributes = attrs;
+        Ok(self)
+    }
+
+    /// File and directory ownership, if requested by the sender.
+    pub fn owners(&self) -> Option<&Owners> {
+        self.owners.as_ref()
+    }
+
+    /// Attach validated ownership records to the current selection.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid accounts, missing entries and conflicting hard links.
+    pub fn with_owners(mut self, owners: Option<Owners>) -> Result<Self> {
+        if let Some(table) = &owners {
+            table.check(&self.entries, &self.hard_links)?;
+        }
+        self.owners = owners;
         Ok(self)
     }
 
@@ -595,6 +620,7 @@ impl Deref for Artifact {
 const ID_CONTEXT: &str = "mux 2026 manifest v1";
 const LINK_ID_CONTEXT: &str = "mux 2026 manifest v2";
 const ATTR_ID_CONTEXT: &str = "mux 2026 manifest v3";
+const OWNER_ID_CONTEXT: &str = "mux 2026 manifest v4";
 const CONTENT_CONTEXT: &str = "mux 2026 content v1";
 
 /// The bytes of an encoded manifest before the content: the format version,
@@ -631,10 +657,29 @@ impl Artifact {
         links: Vec<HardLink>,
         attrs: Option<Attributes>,
     ) -> Result<Self> {
+        Self::with_owners(manifest, links, attrs, None)
+    }
+
+    /// Pin optional ownership records alongside the other metadata.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::with_metadata`], also rejecting invalid ownership.
+    pub fn with_owners(
+        manifest: Manifest,
+        links: Vec<HardLink>,
+        attrs: Option<Attributes>,
+        owners: Option<Owners>,
+    ) -> Result<Self> {
         let layout = manifest.checked_layout()?;
         manifest.check_links(&layout, &links)?;
-        let version = if let Some(table) = &attrs {
+        if let Some(table) = &attrs {
             table.check(&manifest.content.entries, &links)?;
+        }
+        let version = if let Some(table) = &owners {
+            table.check(&manifest.content.entries, &links)?;
+            OWNER_VERSION
+        } else if attrs.is_some() {
             XATTR_VERSION
         } else if links.is_empty() {
             FORMAT_VERSION
@@ -653,6 +698,10 @@ impl Artifact {
         if version != FORMAT_VERSION {
             encoded = postcard::to_extend(&links, encoded).map_err(cannot_encode)?;
         }
+        if let Some(table) = &owners {
+            encoded = postcard::to_extend(table, encoded).map_err(cannot_encode)?;
+            encoded.push(u8::from(attrs.is_some()));
+        }
         if let Some(table) = &attrs {
             encoded = postcard::to_extend(table, encoded).map_err(cannot_encode)?;
         }
@@ -663,17 +712,23 @@ impl Artifact {
         }
         let (content_id, id) = ids(version, &content, &encoded[HEADER_BYTES + content.len()..]);
         Ok(Self::assembled(
-            id, content_id, manifest, layout, links, attrs, encoded,
+            (id, content_id),
+            manifest,
+            layout,
+            links,
+            attrs,
+            owners,
+            encoded,
         ))
     }
 
     fn assembled(
-        id: Hash,
-        content_id: Hash,
+        (id, content_id): (Hash, Hash),
         manifest: Manifest,
         layout: Layout,
         hard_links: Vec<HardLink>,
         attributes: Option<Attributes>,
+        owners: Option<Owners>,
         encoded: Vec<u8>,
     ) -> Self {
         let Content {
@@ -695,6 +750,7 @@ impl Artifact {
                 metadata,
                 hard_links,
                 attributes,
+                owners,
                 layout,
             }),
             chunks,
@@ -715,11 +771,11 @@ impl Artifact {
             return Err(invalid("manifest exceeds the size limit"));
         }
         let version = match encoded.first() {
-            Some(&v @ (FORMAT_VERSION | HARD_LINK_VERSION | XATTR_VERSION)) => v,
+            Some(&v @ (FORMAT_VERSION | HARD_LINK_VERSION | XATTR_VERSION | OWNER_VERSION)) => v,
             Some(&version) => {
                 return Err(invalid(format!(
                     "format version {version} is not supported: this build reads versions \
-                     {FORMAT_VERSION} through {XATTR_VERSION}"
+                     {FORMAT_VERSION} through {OWNER_VERSION}"
                 )));
             }
             None => return Err(invalid("manifest is empty")),
@@ -762,7 +818,15 @@ impl Artifact {
             manifest.check_links(&layout, &links)?;
             (links, tail)
         };
-        let attrs = if version == XATTR_VERSION {
+        let (owners, has_attrs, tail) = if version == OWNER_VERSION {
+            let (owners, rest) = Owners::decode(tail, manifest.content.entries.len())?;
+            owners.check(&manifest.content.entries, &links)?;
+            let (present, rest) = postcard::take_from_bytes::<bool>(rest).map_err(cannot_decode)?;
+            (Some(owners), present, rest)
+        } else {
+            (None, version == XATTR_VERSION, tail)
+        };
+        let attrs = if has_attrs {
             let table = Attributes::decode(tail)?;
             table.check(&manifest.content.entries, &links)?;
             Some(table)
@@ -770,7 +834,13 @@ impl Artifact {
             whole((None, tail))?
         };
         Ok(Self::assembled(
-            id, content_id, manifest, layout, links, attrs, encoded,
+            (id, content_id),
+            manifest,
+            layout,
+            links,
+            attrs,
+            owners,
+            encoded,
         ))
     }
 
@@ -825,6 +895,7 @@ fn ids(version: u8, content: &[u8], metadata: &[u8]) -> (Hash, Hash) {
     named.extend_from_slice(content_id.as_bytes());
     named.extend_from_slice(metadata);
     let domain = match version {
+        OWNER_VERSION => OWNER_ID_CONTEXT,
         HARD_LINK_VERSION => LINK_ID_CONTEXT,
         XATTR_VERSION => ATTR_ID_CONTEXT,
         _ => ID_CONTEXT,
@@ -1197,12 +1268,12 @@ mod tests {
         let mut bytes = artifact.encoded().to_vec();
         assert_eq!(bytes[0], FORMAT_VERSION);
 
-        bytes[0] = 4;
+        bytes[0] = 5;
         let error = Artifact::decode(artifact.id(), bytes)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("format version 4 is not supported"),
+            error.contains("format version 5 is not supported"),
             "{error}"
         );
 

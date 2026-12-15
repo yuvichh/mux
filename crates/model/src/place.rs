@@ -121,6 +121,11 @@ impl Description {
 
 /// A place data can be read from.
 pub trait Source: fmt::Debug + Send + Sync {
+    /// Ownership of regular files and directories, if selected.
+    fn owners(&self) -> Option<&crate::artifact::Owners> {
+        None
+    }
+
     /// The selected user attributes, when requested.
     fn attributes(&self) -> Option<&crate::artifact::Attributes> {
         None
@@ -249,6 +254,11 @@ pub struct Existing {
 /// allowed to wait, and never stops one halfway: a file it has counted as
 /// whole is always committed.
 pub trait Sink: fmt::Debug + Send + Sync {
+    /// Entries whose requested ownership could not be restored.
+    fn skipped_owners(&self) -> usize {
+        0
+    }
+
     /// Whether this destination can name the same file more than once.
     fn links_files(&self) -> bool {
         false

@@ -75,16 +75,16 @@ pub struct Plan {
 }
 
 impl Plan {
-    /// Stage changed file attributes on a fresh inode, since the previous
+    /// Stage changed file attributes and ownership on a fresh inode, since the previous
     /// one may also be a backup. Directories are updated after their children.
-    pub fn preserve_attributes(&mut self, source: &Tree, destination: &Tree) {
-        let (Some(a), Some(b)) = (source.attributes(), destination.attributes()) else {
-            return;
-        };
+    pub fn preserve_metadata(&mut self, source: &Tree, destination: &Tree) {
+        let attrs = source.attributes().zip(destination.attributes());
+        let owners = source.owners().zip(destination.owners());
         for step in &mut self.steps {
             if matches!(step.step, Step::Keep | Step::Touch)
                 && let (Some(i), Some(j)) = (step.source, step.destination)
-                && !a.matches(i, b, j)
+                && (attrs.is_some_and(|(a, b)| !a.matches(i, b, j))
+                    || owners.is_some_and(|(a, b)| a.at(i) != b.at(j)))
             {
                 step.step = if source.entries()[i].is_file() {
                     Step::Replace

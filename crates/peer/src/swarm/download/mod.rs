@@ -42,6 +42,8 @@ const DONE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Limits for one download.
 #[derive(Debug, Clone)]
 pub struct DownloadOptions {
+    /// Apply ownership requested by the sender on this machine.
+    pub preserve_owner: bool,
     /// Peers to download from at the same time.
     pub max_peers: usize,
     /// Give up when no chunk has arrived for this long.
@@ -53,6 +55,7 @@ pub struct DownloadOptions {
 impl Default for DownloadOptions {
     fn default() -> Self {
         Self {
+            preserve_owner: false,
             max_peers: 8,
             stall_timeout: Duration::from_secs(60),
             bandwidth_limit: None,
@@ -153,6 +156,8 @@ impl Progress {
 /// The result of a finished download.
 #[derive(Debug)]
 pub struct Report {
+    /// Entries whose ownership could not be restored.
+    pub skipped_owners: usize,
     /// The artifact as this node now holds it. If the ticket was a swarm's
     /// it is registered with the node, and served to the others of the
     /// swarm.
@@ -424,7 +429,9 @@ pub async fn fetch(
 ) -> Result<Report> {
     let started = Instant::now();
     let artifact = &found.artifact;
-    let folder = Arc::new(Folder::inside(artifact.tree().clone(), out_dir));
+    let folder = Arc::new(
+        Folder::inside(artifact.tree().clone(), out_dir).ownership(options.preserve_owner),
+    );
     let bytes = if model::place::Sink::links_files(folder.as_ref()) {
         artifact.unique_bytes()
     } else {
@@ -511,6 +518,7 @@ pub async fn fetch(
         .into_iter()
         .partition(|(id, _)| not_peers.contains(id));
     Ok(Report {
+        skipped_owners: model::place::Sink::skipped_owners(folder.as_ref()),
         skipped_links: folder.skipped_links(),
         root: folder.root().to_owned(),
         share,

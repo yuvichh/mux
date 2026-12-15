@@ -2,6 +2,7 @@
 //!
 //! Nothing in this module touches the disk or the network.
 
+mod account;
 mod attr_limit;
 mod attrs;
 mod bitfield;
@@ -10,6 +11,7 @@ mod hard_link;
 mod hash;
 mod layout;
 mod manifest;
+mod owners;
 pub mod path;
 mod wire;
 
@@ -24,6 +26,7 @@ pub use manifest::{
     MAX_TARGET_BYTES, MIN_CHUNK_SIZE, Manifest, Metadata, PART_SUFFIX, PERMISSION_BITS, Timestamp,
     Tree, is_part_name, is_safe_component,
 };
+pub use owners::{Account, Owner, Owners};
 
 /// Converts a chunk index or count into an in-memory index.
 ///

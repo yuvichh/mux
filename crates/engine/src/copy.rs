@@ -120,6 +120,7 @@ pub async fn plan(
     let tree = Tree::new(name, chunk_size, described.entries)
         .and_then(|tree| tree.with_hard_links(sources[0].hard_links().to_vec()))
         .and_then(|tree| tree.with_attributes(sources[0].attributes().cloned()))
+        .and_then(|tree| tree.with_owners(sources[0].owners().cloned()))
         .map_err(|e| {
             Failure::Corrupt(format!(
                 "the source describes a tree that cannot be stored: {e}"
@@ -134,6 +135,8 @@ pub async fn plan(
 /// What a copy did.
 #[derive(Debug)]
 pub struct Copied {
+    /// Files and directories whose ownership could not be set.
+    pub skipped_owners: usize,
     /// The tree that is now in the place.
     pub tree: Arc<Tree>,
     /// The artifact that tree is. `None` if nothing was read: then no
@@ -262,6 +265,7 @@ where
             bytes: tree.total_size(),
         });
         return Ok(Copied {
+            skipped_owners: place.skipped_owners(),
             tree,
             artifact: None,
             verification: None,
@@ -275,7 +279,8 @@ where
         let observer = observer.clone();
         move |bytes| observer(Event::Examined { bytes })
     };
-    let store = Store::learn_beside(tree.clone(), place, planned.known, there, examined).await?;
+    let store =
+        Store::learn_beside(tree.clone(), place.clone(), planned.known, there, examined).await?;
     let held: u64 = (0..tree.chunk_count())
         .filter(|&index| store.has(index))
         .filter_map(|index| tree.locate(index))
@@ -298,6 +303,7 @@ where
         source.map_or(0, |(_, bytes)| *bytes)
     };
     Ok(Copied {
+        skipped_owners: place.skipped_owners(),
         artifact: store.artifact(),
         verification: Some(summary.verification),
         fetched: bytes - held,

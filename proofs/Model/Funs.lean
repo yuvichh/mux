@@ -25,6 +25,24 @@ noncomputable section
 
 namespace model
 
+/-- [model::artifact::account::valid]:
+    Source: 'crates/model/src/artifact/account.rs', lines 5:0-7:1 -/
+def artifact.account.valid
+  (id : Std.U32) (length : Std.Usize) (clean : Bool) : Result Bool := do
+  if id != 4294967295#u32
+  then if length <= 255#usize
+       then ok clean
+       else ok false
+  else ok false
+
+/-- [model::artifact::account::resolve]:
+    Source: 'crates/model/src/artifact/account.rs', lines 10:0-15:1 -/
+def artifact.account.resolve
+  (recorded : Std.U32) («local» : Option Std.U32) : Result Std.U32 := do
+  match «local» with
+  | none => ok recorded
+  | some id => ok id
+
 /-- [model::artifact::attr_limit::accepts]:
     Source: 'crates/model/src/artifact/attr_limit.rs', lines 6:0-14:1 -/
 def artifact.attr_limit.accepts
@@ -130,7 +148,7 @@ def artifact.bitfield.Bitfield.Insts.CoreCmpEq : core.cmp.Eq
 }
 
 /-- [model::artifact::to_usize]:
-    Source: 'crates/model/src/artifact/mod.rs', lines 33:0-35:1
+    Source: 'crates/model/src/artifact/mod.rs', lines 36:0-38:1
     Visibility: public -/
 def artifact.to_usize (n : Std.U64) : Result Std.Usize := do
   let r ← Usize.Insts.CoreConvertTryFromU64TryFromIntError.try_from n

@@ -161,6 +161,7 @@ enum Told<'a> {
         trash: Option<&'a str>,
         fetched: u64,
         kept: u64,
+        skipped_owners: usize,
     },
 }
 
@@ -276,6 +277,7 @@ async fn direction(
                 Path::new(path),
                 input
                     .protect(protected)
+                    .preserve_owner(args.links.keeps(super::Preserve::Owner))
                     .preserve_links(args.links.keeps(super::Preserve::HardLinks)),
             )
             .await
@@ -458,6 +460,7 @@ fn report(args: &Args, json: bool, synced: &mux::sync::Synced) -> anyhow::Result
             trash,
             fetched,
             kept,
+            skipped_owners: synced.copied.as_ref().map_or(0, |c| c.skipped_owners),
         },
     );
     let blocked = synced.looked.plan.count(Step::Blocked);
@@ -530,6 +533,7 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
                 trash,
                 fetched,
                 kept,
+                skipped_owners,
             } => Line::Synced {
                 source,
                 destination,
@@ -543,6 +547,7 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
                 fetched,
                 kept,
                 trash,
+                skipped_owners: (skipped_owners > 0).then_some(skipped_owners),
             },
             Told::Planned => Line::SyncPlan {
                 source,
@@ -558,6 +563,9 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
             },
         });
         return;
+    }
+    if let Told::Done { skipped_owners, .. } = told {
+        ui::skipped_owners(skipped_owners);
     }
     if plan.is_done() {
         eprintln!("nothing to do: {} already matches", args.destination);

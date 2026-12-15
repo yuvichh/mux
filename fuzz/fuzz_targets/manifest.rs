@@ -42,7 +42,31 @@ fn check_extension(data: &[u8]) {
     });
     let mut frame = BASE.encoded().to_vec();
     let offset = 9 + u64::from_le_bytes(frame[1..9].try_into().unwrap()) as usize;
-    // Exercise both metadata extensions with valid base content. Version 3
+    // Supply a valid count and eight numeric rows, mutating the final row
+    // and the optional attributes. Recompute the ticket hash every time.
+    if let Some((&4, table)) = data.split_first() {
+        frame[0] = 4;
+        frame.extend_from_slice(&[0, 9]);
+        for _ in 0..8 {
+            frame.extend_from_slice(&[1, 0, 0, 0, 0]);
+        }
+        frame.extend_from_slice(table);
+        let named = [&[4][..], BASE.content_id().as_bytes(), &frame[offset..]].concat();
+        if let Ok(read) = Artifact::decode(Hash::derive("mux 2026 manifest v4", &named), frame) {
+            let rows = read.owners().unwrap();
+            assert_eq!(rows.count(), 9);
+            for row in rows.0.iter().flatten() {
+                for account in [&row.user, &row.group] {
+                    assert_ne!(account.id, u32::MAX);
+                    if let Some(name) = &account.name {
+                        assert!((1..=255).contains(&name.len()) && !name.contains('\0'));
+                    }
+                }
+            }
+        }
+        return;
+    }
+    // Exercise earlier metadata extensions with valid base content. Version 3
     // starts with a zero-length hard-link table before the mutated rows.
     if let Some((&3, table)) = data.split_first() {
         frame[0] = 3;

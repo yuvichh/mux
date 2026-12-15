@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Preserve file and directory ownership by name with numeric fallback on
+  Linux and macOS using `--preserve owner`. Report paths where ownership
+  could not be applied. Refuse linked partial files before writing to them.
 - Copy portable `user.*` extended attributes on Linux and macOS with
   `--preserve xattrs`, including in peer offers and one-way sync. Combine
   them with hard links using `--preserve all`.

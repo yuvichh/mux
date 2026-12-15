@@ -36,7 +36,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// The folder is a [`Source`] and a [`Sink`]. Reading through [`Source`]
 /// runs on a thread that may block, and so needs a Tokio runtime.
 #[derive(Debug, Clone)]
-pub struct Folder(Arc<Inner>);
+pub struct Folder(Arc<Inner>, bool);
 
 #[derive(Debug)]
 struct Inner {
@@ -67,6 +67,8 @@ struct Inner {
     unflushed: Mutex<BTreeSet<PathBuf>>,
     /// Links the tree holds that this system cannot create.
     skipped_links: AtomicUsize,
+    /// Primary names and directories where the system refused ownership.
+    skipped_owners: Mutex<BTreeSet<usize>>,
 }
 
 /// Files that are whole and are still under their part names.
@@ -139,11 +141,38 @@ impl Folder {
             .open(&root)?;
         let mut inner = Self::inner(tree, root, Start::Whole);
         inner.pinned = Some(dir);
-        Ok(Self(Arc::new(inner)))
+        Ok(Self(Arc::new(inner), false))
     }
 
     fn over(tree: Arc<Tree>, root: PathBuf, start: Start) -> Self {
-        Self(Arc::new(Self::inner(tree, root, start)))
+        Self(Arc::new(Self::inner(tree, root, start)), false)
+    }
+
+    /// Opt in at the receiving end before applying any recorded owners.
+    #[must_use]
+    pub fn ownership(self, enabled: bool) -> Self {
+        Self(self.0, enabled)
+    }
+
+    fn owner(&self, entry: usize) -> Option<&model::artifact::Owner> {
+        if !self.1 {
+            return None;
+        }
+        self.0.tree.owners()?.at(entry)
+    }
+
+    fn ownership_matches(&self, entry: usize, meta: &std::fs::Metadata) -> Result<bool> {
+        self.owner(entry)
+            .map_or(Ok(true), |wanted| crate::owner::matches(meta, wanted))
+    }
+
+    fn restore_owner(&self, entry: usize, file: &File) -> Result<()> {
+        if let Some(owner) = self.owner(entry)
+            && !crate::owner::restore(file, owner)?
+        {
+            lock(&self.0.skipped_owners).insert(entry);
+        }
+        Ok(())
     }
 
     fn inner(tree: Arc<Tree>, root: PathBuf, start: Start) -> Inner {
@@ -161,6 +190,7 @@ impl Folder {
             settling: Mutex::default(),
             unflushed: Mutex::default(),
             skipped_links: AtomicUsize::new(0),
+            skipped_owners: Mutex::default(),
             tree,
             root,
             #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
@@ -320,7 +350,7 @@ impl Folder {
             return Ok(Vec::new());
         }
         let mut old = old.take(old_len);
-        let target = OpenOptions::new().write(true).open(self.part_path(file))?;
+        let target = writable_part(&self.part_path(file), false)?;
 
         let mut found = Vec::new();
         // Keep the unsearched suffix between reads for matches that
@@ -379,7 +409,7 @@ impl Folder {
     ///
     /// Returns an error if the part file is not there or cannot be written.
     fn write_at(&self, file: usize, offset: u64, data: &[u8]) -> Result<()> {
-        let part = OpenOptions::new().write(true).open(self.part_path(file))?;
+        let part = writable_part(&self.part_path(file), false)?;
         io::write_all_at(&part, data, offset)
     }
 
@@ -393,18 +423,16 @@ impl Folder {
     /// Returns an error if the part file cannot be changed or handed over.
     fn hold_back(&self, file: usize) -> Result<()> {
         let part = self.part_path(file);
-        let written = OpenOptions::new().write(true).open(&part)?;
+        let written = writable_part(&part, false)?;
         // Whatever was noted beside the file is not part of it.
         written.set_len(self.size_of(file)?)?;
         if let Some(attrs) = self.0.tree.attributes() {
             crate::attrs::restore(&written, attrs.at(file))?;
         }
         if let Some(metadata) = self.0.tree.metadata(file) {
-            if let Some(time) = metadata.modified.and_then(io::system_time) {
-                written.set_modified(time)?;
-            }
-            io::set_mode(&written, metadata.mode)?;
+            io::restore_metadata(&written, metadata)?;
         }
+        self.restore_owner(file, &written)?;
         io::hand_over(&written)?;
         let device = io::device_of(&written)?;
         let mut waiting = lock(&self.0.waiting);
@@ -456,7 +484,7 @@ impl Folder {
     /// Writes `data` into the notes of `file` at `offset`: after the bytes
     /// of its part file, where they are cut off when it is put in place.
     fn note_at(&self, file: usize, offset: u64, data: &[u8]) -> Result<()> {
-        let part = OpenOptions::new().write(true).open(self.part_path(file))?;
+        let part = writable_part(&self.part_path(file), false)?;
         let start = self.size_of(file)?.checked_add(offset);
         io::write_all_at(&part, data, start.ok_or_else(out_of_range)?)
     }
@@ -484,7 +512,9 @@ impl Folder {
             return Ok(false);
         }
         let found = found.metadata()?;
-        Ok(found.len() == self.size_of(file)? && io::modified_of(&found) == Some(recorded))
+        Ok(found.len() == self.size_of(file)?
+            && io::modified_of(&found) == Some(recorded)
+            && self.ownership_matches(file, &found)?)
     }
 
     /// Removes the part file of `file`. Whatever has the final name stays.
@@ -518,7 +548,9 @@ impl Folder {
     /// changed or flushed.
     fn seal(&self) -> Result<()> {
         self.name_what_waits()?;
+        #[cfg(unix)]
         let entries = self.0.tree.entries();
+        #[cfg(unix)]
         if (0..entries.len()).all(|entry| self.is_in_place(entry)) {
             // Children before parents: filling a directory changes its
             // time, and one that may not be written cannot be filled.
@@ -527,11 +559,12 @@ impl Folder {
                     && let Some(metadata) = self.0.tree.metadata(entry)
                 {
                     let path = self.final_path(entry);
+                    let dir = crate::owner::directory(&path)?;
                     if let Some(attrs) = self.0.tree.attributes() {
-                        ensure_directory(&path)?;
-                        crate::attrs::restore(&File::open(&path)?, attrs.at(entry))?;
+                        crate::attrs::restore(&dir, attrs.at(entry))?;
                     }
-                    io::restore_directory(&path, metadata)?;
+                    io::restore_metadata(&dir, metadata)?;
+                    self.restore_owner(entry, &dir)?;
                 }
             }
         }
@@ -684,12 +717,13 @@ impl Folder {
             None => (Vec::new(), 0),
         };
         if !self.0.replace
-            && existing.is_some()
             && reusable.len() as u64 == chunks.end - chunks.start
             && old_size == size
-            && match (tree.attributes(), &existing) {
-                (Some(attrs), Some(old)) => crate::attrs::matches(old, attrs.at(file))?,
-                _ => true,
+            && let Some(old) = &existing
+            && (self.owner(file).is_none() || self.ownership_matches(file, &old.metadata()?)?)
+            && match tree.attributes() {
+                Some(attrs) => crate::attrs::matches(old, attrs.at(file))?,
+                None => true,
             }
         {
             // A part file beside a whole file is left over from a download
@@ -705,13 +739,13 @@ impl Folder {
         if let Some(parent) = part.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let started = open_regular(&part)?.is_some();
-        let target = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&part)?;
+        let started = match part.symlink_metadata() {
+            Ok(meta) if meta.is_file() => true,
+            Ok(_) => return Err(invalid_part(&part)),
+            Err(e) if e.kind() == ErrorKind::NotFound => false,
+            Err(e) => return Err(e),
+        };
+        let target = writable_part(&part, true)?;
         // A longer file has notes after its bytes, which are kept.
         if target.metadata()?.len() < size {
             target.set_len(size)?;
@@ -866,6 +900,10 @@ fn placed<T>(done: Result<T>) -> Placed<T> {
 }
 
 impl Source for Folder {
+    fn owners(&self) -> Option<&model::artifact::Owners> {
+        self.0.tree.owners()
+    }
+
     fn attributes(&self) -> Option<&model::artifact::Attributes> {
         self.0.tree.attributes()
     }
@@ -943,6 +981,24 @@ async fn waiting<T: Send + 'static>(
 }
 
 impl Sink for Folder {
+    fn skipped_owners(&self) -> usize {
+        let Some(owners) = self.0.tree.owners() else {
+            return 0;
+        };
+        if !self.1 {
+            return owners.count();
+        }
+        let skipped = lock(&self.0.skipped_owners);
+        skipped.len()
+            + self
+                .0
+                .tree
+                .hard_links()
+                .iter()
+                .filter(|link| skipped.contains(&(link.target as usize)))
+                .count()
+    }
+
     fn links_files(&self) -> bool {
         cfg!(unix)
     }
@@ -1068,7 +1124,7 @@ impl Sink for Folder {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(Failure::Fatal(e.to_string())),
         };
-        if !meta.is_file() {
+        if !meta.is_file() || !placed(self.ownership_matches(file, &meta))? {
             return Ok(None);
         }
         // Equal digests cannot make up for different requested attributes.
@@ -1156,6 +1212,42 @@ pub(crate) fn ensure_directory(path: &Path) -> Result<()> {
 /// than chance gives a file of any size: it is a file made to do this that
 /// is stopped.
 const FALSE_FINDS: u64 = 4096;
+
+fn invalid_part(path: &Path) -> Error {
+    Error::new(
+        ErrorKind::AlreadyExists,
+        format!(
+            "{} must be a private regular file. Move it aside and retry.",
+            path.display()
+        ),
+    )
+}
+
+// Open without truncation. Check the descriptor, not just the name, before
+// writing any data or setting metadata on a resumed file.
+fn writable_part(path: &Path, create: bool) -> Result<File> {
+    let mut options = OpenOptions::new();
+    options
+        .read(create)
+        .write(true)
+        .create(create)
+        .truncate(false);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits());
+    }
+    let file = options.open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(invalid_part(path));
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(&meta) != 1 {
+        return Err(invalid_part(path));
+    }
+    Ok(file)
+}
 
 /// Opens `path` for reading, or returns `None` if nothing is there.
 fn open_regular(path: &Path) -> Result<Option<File>> {

@@ -57,6 +57,10 @@ pub(super) struct Args {
     /// Cap average transfer speed (e.g. 500K, 10M, 2MB/s)
     #[arg(long, value_name = "RATE", value_parser = mux::filter::parse_rate)]
     bwlimit: Option<u64>,
+
+    /// Apply recorded ownership with --preserve owner
+    #[arg(long, value_enum, value_delimiter = ',', value_name = "LIST")]
+    preserve: Vec<super::Preserve>,
 }
 
 /// The four words in `text`, if that is what it is. A place is never
@@ -117,6 +121,7 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
         .unwrap_or_else(|| PathBuf::from("."));
     let folder = as_a_folder(&folder);
     let told = Get {
+        preserve: args.preserve,
         seed: args.seed,
         max_peers: args.max_peers,
         stall_timeout: args.stall_timeout,

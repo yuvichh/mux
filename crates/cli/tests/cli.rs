@@ -322,6 +322,183 @@ fn get(key: &Path, ticket: &str, out: &Path) -> Command {
 
 #[test]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+fn owner_copy_sync_and_ticket_keep_file_and_directory_groups() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::create_dir_all(root.join("src/sub")).unwrap();
+    std::fs::write(root.join("src/sub/file"), b"hello").unwrap();
+    std::os::unix::fs::symlink("sub/file", root.join("src/link")).unwrap();
+    let ids = |path: &str| {
+        let meta = root.join(path).metadata().unwrap();
+        (meta.uid(), meta.gid())
+    };
+    let run = |args: &[&str]| {
+        mux(&root.join("key"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let copy = run(&["cp", "src", "dst", "--preserve", "owner", "--json"]);
+    assert!(copy.status.success(), "{copy:?}");
+    assert_eq!(ids("src/sub/file"), ids("dst/sub/file"));
+    let sync = || run(&["sync", "src", "dst", "--preserve", "owner"]);
+    let (uid, gid) = ids("src/sub/file");
+    if uid == 0 {
+        for path in ["src/sub/file", "src/sub"] {
+            std::os::unix::fs::chown(root.join(path), Some(12345), Some(12346)).unwrap();
+        }
+        let changed = sync();
+        assert!(changed.status.success(), "{changed:?}");
+        assert_eq!(ids("dst/sub/file"), (12345, 12346));
+        assert_eq!(ids("dst/sub"), (12345, 12346));
+        assert_eq!(ids("dst"), (uid, gid));
+    }
+    let again = sync();
+    assert!(
+        again.status.success() && again.stdout.is_empty(),
+        "{again:?}"
+    );
+    let (sender, ticket) = ticket_from(mux(&root.join("sender")).current_dir(root).args([
+        "seed",
+        "src",
+        "--preserve",
+        "owner",
+        "--once",
+    ]));
+    let reader = root.join("reader");
+    let probe = with_ticket(&reader, ["--json", "probe"], &ticket)
+        .output()
+        .unwrap();
+    let info: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    assert_eq!(info["owners"], 3);
+    let received = get(&reader, &ticket, &root.join("out"))
+        .args(["--preserve", "owner", "--json"])
+        .output()
+        .unwrap();
+    assert!(received.status.success(), "{received:?}");
+    assert!(ended(sender).success());
+    assert_eq!(ids("out/src/sub"), ids("src/sub"));
+    assert_eq!(ids("out/src/sub/file"), ids("src/sub/file"));
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn owner_peer_needs_receiver_opt_in_and_reports_unavailable_metadata() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("data"), b"example").unwrap();
+    let reader = root.join("reader");
+    let (sender, ticket) = ticket_from(mux(&root.join("sender")).current_dir(root).args([
+        "seed",
+        "data",
+        "--preserve",
+        "owner",
+        "--once",
+    ]));
+    let result = get(&reader, &ticket, &root.join("out"))
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(ended(sender).success());
+    let summary: serde_json::Value = serde_json::from_str(
+        std::str::from_utf8(&result.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(summary["skipped_owners"], 1);
+    let (_sender, ordinary) = ticket_from(
+        mux(&root.join("sender"))
+            .current_dir(root)
+            .args(["seed", "data"]),
+    );
+    let result = get(&reader, &ordinary, &root.join("another"))
+        .args(["--preserve", "owner", "--json"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success(), "{result:?}");
+    assert!(!root.join("another/data").exists());
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn owner_download_never_writes_through_a_linked_part_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    std::fs::write(root.join("data"), b"new contents").unwrap();
+    std::fs::write(root.join("other"), b"untouched").unwrap();
+    let (_sender, ticket) = ticket_from(mux(&root.join("sender")).current_dir(root).args([
+        "seed",
+        "data",
+        "--preserve",
+        "owner",
+    ]));
+    for dir in ["soft", "hard"] {
+        let out = root.join(dir);
+        std::fs::create_dir(&out).unwrap();
+        let part = out.join("data.mux-part");
+        if dir == "soft" {
+            std::os::unix::fs::symlink(root.join("other"), &part).unwrap();
+        } else {
+            std::fs::hard_link(root.join("other"), &part).unwrap();
+        }
+        let result = get(&root.join("reader"), &ticket, &out)
+            .args(["--preserve", "owner"])
+            .output()
+            .unwrap();
+        assert_eq!(std::fs::read(root.join("other")).unwrap(), b"untouched");
+        assert!(!result.status.success(), "{result:?}");
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn owner_permission_denied_reports_the_skipped_entry() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    if root.metadata().unwrap().uid() == 0 {
+        return;
+    }
+    let copy = |json: bool, name: &str| {
+        let mut cmd = mux(&root.join("key"));
+        if json {
+            cmd.arg("--json");
+        }
+        cmd.current_dir(root)
+            .args(["cp", "--preserve", "owner", "/etc/hosts", name])
+            .output()
+            .unwrap()
+    };
+    let result = copy(true, "one");
+    assert!(result.status.success(), "{result:?}");
+    let line: serde_json::Value = serde_json::from_str(
+        std::str::from_utf8(&result.stdout)
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(line["skipped_owners"], 1, "{result:?}");
+    assert_eq!(
+        std::fs::read(root.join("one")).unwrap(),
+        std::fs::read("/etc/hosts").unwrap()
+    );
+    let text = copy(false, "two");
+    assert!(
+        text.status.success() && String::from_utf8_lossy(&text.stderr).contains("ownership"),
+        "{text:?}"
+    );
+}
+
+#[test]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn xattrs_copy_and_sync_detect_metadata_only_edits_and_keep_old_attributes() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

@@ -175,6 +175,7 @@ pub async fn sync(
 pub struct Input<'a> {
     source: SourceOfSync<'a>,
     preserve_links: bool,
+    preserve_owner: bool,
     selected: Option<pair::Selection<'a>>,
     protected: Rules,
 }
@@ -195,6 +196,7 @@ impl<'a> Input<'a> {
         Self {
             source: SourceOfSync::Places(sources),
             preserve_links: false,
+            preserve_owner: false,
             selected: None,
             protected: Rules::default(),
         }
@@ -214,6 +216,13 @@ impl<'a> Input<'a> {
         self
     }
 
+    /// Restore source ownership where permitted by the receiver.
+    #[must_use]
+    pub fn preserve_owner(mut self, enabled: bool) -> Self {
+        self.preserve_owner = enabled;
+        self
+    }
+
     /// Finds the snapshot a ticket identifies and verifies its manifest.
     ///
     /// # Errors
@@ -228,6 +237,7 @@ impl<'a> Input<'a> {
                 found,
             },
             preserve_links: false,
+            preserve_owner: false,
             selected: None,
             protected: Rules::default(),
         })
@@ -284,23 +294,21 @@ impl<'a> Input<'a> {
                 (store::as_kept_under(found.artifact.tree(), &name)?, None)
             }
         };
+        let wanted = if self.preserve_owner {
+            if wanted.owners().is_none() {
+                return Err(Error::Stopped("No ownership records. Ask the sender to use --preserve owner or omit the option.".into()));
+            }
+            tokio::task::spawn_blocking(move || store::local_owners(wanted))
+                .await
+                .map_err(|e| Error::Scan(cut_short(&e)))??
+        } else {
+            wanted
+        };
         let links = self.preserve_links || !wanted.hard_links().is_empty();
         let attrs = wanted.attributes().is_some();
-        if attrs && !cfg!(any(target_os = "linux", target_os = "macos")) {
-            return Err(Error::Stopped(
-                "Choose a local Linux or macOS destination for extended attributes.".into(),
-            ));
-        }
-        if (links || attrs)
-            && (!cfg!(unix)
-                || compare.ignore_existing
-                || compare.update
-                || compare.method == Match::SizeOnly)
-        {
-            return Err(Error::Stopped("Use a local Unix destination and default comparison or --checksum to preserve metadata.".into()));
-        }
-        let (was, excluded) =
-            there(destination.clone(), self.protected.clone(), links, attrs).await?;
+        let owners = self.preserve_owner && wanted.owners().is_some();
+        let selection = self.destination_selection(compare, links, attrs, owners)?;
+        let (was, excluded) = there(destination.clone(), selection).await?;
         let reserved = |tree: &Tree| {
             tree.entries()
                 .iter()
@@ -333,8 +341,10 @@ impl<'a> Input<'a> {
                 plan.apply_checksums(&wanted, was_tree, &matched, true);
             }
         }
-        if attrs && let Some(tree) = &was {
-            plan.preserve_attributes(&wanted, tree);
+        if (attrs || owners)
+            && let Some(tree) = &was
+        {
+            plan.preserve_metadata(&wanted, tree);
         }
         if links && let Some(tree) = &was {
             plan.preserve_links(&wanted, tree).map_err(|path| {
@@ -353,6 +363,35 @@ impl<'a> Input<'a> {
             destination,
             implicit_directories: false,
         })
+    }
+
+    fn destination_selection(
+        &self,
+        compare: Compare,
+        links: bool,
+        attrs: bool,
+        owners: bool,
+    ) -> Result<Selection, Error> {
+        if (attrs || owners) && !cfg!(any(target_os = "linux", target_os = "macos")) {
+            return Err(Error::Stopped(
+                "Choose a local Linux or macOS destination to preserve this metadata.".into(),
+            ));
+        }
+        if (links || attrs || owners)
+            && (!cfg!(unix)
+                || compare.ignore_existing
+                || compare.update
+                || compare.method == Match::SizeOnly)
+        {
+            return Err(Error::Stopped("Use a local Unix destination and default comparison or --checksum to preserve metadata.".into()));
+        }
+        let mut selection = Selection::new(&self.protected);
+        selection.hard_links = links;
+        selection.xattrs = attrs;
+        if owners {
+            selection.owner = crate::filter::Ownership::Compare;
+        }
+        Ok(selection)
     }
 
     async fn verify_local_checksums(
@@ -452,12 +491,14 @@ impl<'a> Input<'a> {
 
         let picked = to_bring(&synced.looked.plan, &synced.looked.wanted);
         if !picked.is_empty() {
+            let preserve_owner = self.preserve_owner;
             let open = |tree: &Arc<Tree>| {
                 copying(tree);
-                Arc::new(Folder::replacing(tree.clone(), &parent))
+                Arc::new(Folder::replacing(tree.clone(), &parent).ownership(preserve_owner))
             };
             let replace = options.compare.method == Match::Checksum
                 || self.preserve_links
+                || preserve_owner
                 || wanted.attributes().is_some()
                 || !wanted.hard_links().is_empty();
             let copied = self
@@ -548,9 +589,7 @@ impl<'a> Input<'a> {
 /// nothing is there.
 async fn there(
     path: PathBuf,
-    rules: Rules,
-    hard_links: bool,
-    xattrs: bool,
+    mut selection: Selection,
 ) -> Result<(Option<Tree>, BTreeSet<String>), Error> {
     tokio::task::spawn_blocking(move || {
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_symlink()) {
@@ -559,9 +598,6 @@ async fn there(
                 path.display()
             )));
         }
-        let mut selection = Selection::new(&rules);
-        selection.hard_links = hard_links;
-        selection.xattrs = xattrs;
         let tree = match store::scan_filtered(&path, DEFAULT_CHUNK_SIZE, &mut selection) {
             Ok(scanned) => Some(store::as_kept(&scanned.tree)?),
             Err(store::Error::Io(e))

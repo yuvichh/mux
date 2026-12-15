@@ -101,7 +101,7 @@ impl Found {
         };
         let store = Store::resume_with_hints(
             artifact.clone(),
-            folder,
+            folder.clone(),
             move |bytes| scanning(Event::Examined { bytes }),
             hints,
         )
@@ -139,6 +139,7 @@ impl Found {
             })
             .collect();
         Ok(Copied {
+            skipped_owners: folder.skipped_owners(),
             fetched: bytes - resumed,
             resumed,
             from,
@@ -185,10 +186,11 @@ impl Selection {
         let manifest = Manifest::new(name, original.chunk_size(), selected, hashes);
         let links = HardLink::selected(original.hard_links(), entries);
         let artifact = Arc::new(
-            Artifact::with_metadata(
+            Artifact::with_owners(
                 manifest,
                 links,
                 original.attributes().map(|attrs| attrs.selected(entries)),
+                original.owners().map(|owners| owners.selected(entries)),
             )
             .map_err(|e| Failure::Fatal(e.to_string()))?,
         );

@@ -58,6 +58,8 @@ enum Preserve {
     HardLinks,
     /// Keep extended attributes in the user namespace
     Xattrs,
+    /// Restore the owning user and group by name, falling back to numeric IDs
+    Owner,
     /// Keep all supported metadata
     All,
 }
@@ -82,6 +84,9 @@ impl Links {
         let mut selection = mux::filter::Selection::with_links(rules, self.copy_links);
         selection.hard_links = self.keeps(Preserve::HardLinks);
         selection.xattrs = self.keeps(Preserve::Xattrs);
+        if self.keeps(Preserve::Owner) {
+            selection.owner = mux::filter::Ownership::Record;
+        }
         selection
     }
 }

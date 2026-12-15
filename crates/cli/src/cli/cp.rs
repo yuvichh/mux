@@ -88,6 +88,7 @@ pub(super) struct Args {
 
 /// What `mux get` is told that `mux cp` is told too.
 pub(super) struct Get {
+    pub(super) preserve: Vec<super::Preserve>,
     pub(super) seed: bool,
     pub(super) max_peers: usize,
     pub(super) stall_timeout: u64,
@@ -116,7 +117,10 @@ impl Args {
             streams: 8,
             stall_timeout: told.stall_timeout,
             bwlimit: told.bwlimit,
-            links: super::Links::default(),
+            links: super::Links {
+                preserve: told.preserve,
+                ..super::Links::default()
+            },
             dry_run: false,
             seed: told.seed,
             max_peers: told.max_peers,
@@ -483,6 +487,11 @@ pub(super) async fn sources(
         Listing::Available,
         &mut Selection {
             hard_links: cfg!(unix),
+            owner: if cfg!(any(target_os = "linux", target_os = "macos")) {
+                mux::filter::Ownership::Compare
+            } else {
+                mux::filter::Ownership::Omit
+            },
             xattrs: cfg!(any(target_os = "linux", target_os = "macos")),
             ..Selection::default()
         },
@@ -943,8 +952,21 @@ impl Copy<'_> {
         Ok(TicketFolder::Local(Path::new(self.to)))
     }
 
-    fn check_metadata(tree: &Tree, folder: &TicketFolder<'_>) -> anyhow::Result<()> {
+    fn check_metadata(&self, tree: &Tree, folder: &TicketFolder<'_>) -> anyhow::Result<()> {
         let local = matches!(folder, TicketFolder::Local(_));
+        if self.args.links.keeps(super::Preserve::Owner) && tree.owners().is_none() {
+            return misuse(
+                "This ticket has no ownership records. Ask the sender to use --preserve owner or omit the option.",
+            );
+        }
+        if let Some(owners) = tree.owners()
+            && (!cfg!(any(target_os = "linux", target_os = "macos")) || !local)
+        {
+            return misuse(format!(
+                "This ticket records ownership for {} entries. Choose a local Linux or macOS destination.",
+                owners.count()
+            ));
+        }
         if let Some(attrs) = tree.attributes()
             && (!cfg!(any(target_os = "linux", target_os = "macos")) || !local)
         {
@@ -979,7 +1001,7 @@ impl Copy<'_> {
         }
         let mut found = found?;
         let artifact = found.artifact.clone();
-        Self::check_metadata(&artifact, &folder)?;
+        self.check_metadata(&artifact, &folder)?;
         let bytes = artifact.total_size();
         let checked = checked(Some(Verification::Verified));
         if args.dry_run {
@@ -1034,6 +1056,7 @@ impl Copy<'_> {
         };
         let saved = folder.join(artifact.name());
         let limits = DownloadOptions {
+            preserve_owner: args.links.keeps(super::Preserve::Owner),
             max_peers: args.max_peers,
             stall_timeout: Duration::from_secs(args.stall_timeout),
             bandwidth_limit: args.bwlimit,
@@ -1054,6 +1077,7 @@ impl Copy<'_> {
                 fetched: report.fetched_bytes,
                 kept: report.resumed_bytes,
                 skipped_links: (report.skipped_links > 0).then_some(report.skipped_links),
+                skipped_owners: (report.skipped_owners > 0).then_some(report.skipped_owners),
             });
         } else {
             println!("{}\t{bytes}\t{checked}", saved.display());
@@ -1063,6 +1087,7 @@ impl Copy<'_> {
                 ui::bytes(bytes)
             );
             say_fetched(&report, &origins);
+            super::ui::skipped_owners(report.skipped_owners);
         }
         Ok(Some(report))
     }
@@ -1172,11 +1197,12 @@ impl Copy<'_> {
     }
 
     fn local_folder(&self, tree: &Arc<Tree>, folder: &Path) -> Arc<Folder> {
-        Arc::new(if self.args.links.keeps(super::Preserve::HardLinks) {
+        let folder = if self.args.links.keeps(super::Preserve::HardLinks) {
             Folder::preserving(tree.clone(), folder)
         } else {
             Folder::inside(tree.clone(), folder)
-        })
+        };
+        Arc::new(folder.ownership(self.args.links.keeps(super::Preserve::Owner)))
     }
 
     /// Copies what `sources` hold, says what was done, and gives the path
@@ -1311,9 +1337,11 @@ impl Copy<'_> {
                 fetched: copied.fetched,
                 kept: copied.resumed,
                 skipped_links: (skipped_links > 0).then_some(skipped_links),
+                skipped_owners: (copied.skipped_owners > 0).then_some(copied.skipped_owners),
             });
             return;
         }
+        super::ui::skipped_owners(copied.skipped_owners);
         // What was written is the only thing on standard output.
         println!("{saved}\t{bytes}\t{checked}");
         eprintln!("saved    {saved}  ({}, {checked})", ui::bytes(bytes));
