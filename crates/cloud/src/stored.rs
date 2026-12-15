@@ -2,6 +2,7 @@ use crate::objects::{Body, failure};
 use crate::reach::Store;
 use fs::Folder;
 use model::artifact::{EntryKind, Hash, Timestamp, Tree};
+use model::object::{self, Ask, Here, Known, Start};
 use model::place::{
     Begun, Capabilities, Description, Expected, Failure, Naming, Pending, Reader, Sink, Source,
 };
@@ -354,9 +355,10 @@ impl Sink for Stored {
 
     /// What an earlier run made ready on this machine and did not send is
     /// found there, checked, and carried on with. A file that is whole
-    /// there is sent now. And a file that the store has already is held if
-    /// every chunk of it is vouched for and is right, which is found by
-    /// reading it.
+    /// there is sent now, and so is one with no bytes that the store does
+    /// not have. And a file that the store has already is held if every
+    /// chunk of it is vouched for and is right, which is found by reading
+    /// it.
     fn begin(
         &self,
         expected: &Expected<'_>,
@@ -369,40 +371,46 @@ impl Sink for Stored {
             if self.is_there(file) {
                 continue;
             }
-            // A file with no bytes has nothing to wait for. It is sent
-            // the first time, and found there every time after.
-            if self.size(file) == 0 {
-                if self.wait(self.clone().has_an_object_of_the_size(file))? {
-                    begun.named.retain(|&named| named != file);
-                    self.set_there(file);
-                } else {
+            let chunks = tree.file_chunks(file);
+            let vouched = self.vouched_for(file, expected);
+            let here = if begun.named.contains(&file) {
+                Here::Whole
+            } else if chunks.clone().any(|index| begun.held.get(index)) {
+                Here::Part
+            } else {
+                Here::Nothing
+            };
+            let known = Known {
+                empty: self.size(file) == 0,
+                here,
+                vouched: vouched.is_some(),
+            };
+            // What the store is asked, and what is done on its answer, are
+            // decided in `model::object`. Here the asking is done.
+            let yes = match (object::ask(known), vouched) {
+                (Ask::WhetherThere, _) => {
+                    self.wait(self.clone().has_an_object_of_the_size(file))?
+                }
+                (Ask::WhetherRight, Some(vouched)) => {
+                    let (right, looked_at) = self.wait(self.clone().holds(file, vouched))?;
+                    looked_at.into_iter().for_each(examined);
+                    right
+                }
+                (Ask::Nothing | Ask::WhetherRight, _) => false,
+            };
+            match object::start(known, yes) {
+                Start::Send => {
                     self.wait(self.clone().send(file))?;
                     if !begun.named.contains(&file) {
                         begun.named.push(file);
                     }
                 }
-                continue;
-            }
-            // A file that an earlier run made whole and did not send is
-            // whole here.
-            if begun.named.contains(&file) {
-                self.wait(self.clone().send(file))?;
-                continue;
-            }
-            // What this machine holds of a file is carried on with, and
-            // replaces what the store has when it is whole.
-            let chunks = tree.file_chunks(file);
-            if chunks.clone().any(|index| begun.held.get(index)) {
-                continue;
-            }
-            let Some(vouched) = self.vouched_for(file, expected) else {
-                continue;
-            };
-            let (right, looked_at) = self.wait(self.clone().holds(file, vouched))?;
-            looked_at.into_iter().for_each(examined);
-            if right {
-                chunks.for_each(|index| begun.held.set(index));
-                self.set_there(file);
+                Start::Found => {
+                    begun.named.retain(|&named| named != file);
+                    chunks.for_each(|index| begun.held.set(index));
+                    self.set_there(file);
+                }
+                Start::CarryOn | Start::Fetch => {}
             }
         }
         Ok(begun)

@@ -3,6 +3,7 @@ use futures_core::Stream;
 use model::artifact::{Entry, EntryKind, EntryMetadata, FileDigest, Timestamp};
 use model::listing::{self, FILE_MODE, Listed};
 use model::location::Cloud;
+use model::object::{self, Told};
 use model::place::{
     Arrived, Capabilities, Description, Failure, Foreknown, Pending, Reader, Source,
 };
@@ -65,17 +66,19 @@ impl Found {
     /// the object was found, as far as both say. A listing and a single
     /// answer do not always give the same things, or a time as finely, so
     /// only what both give is held against each other, and a time to the
-    /// second.
+    /// second. What that comes to is decided in [`object::still_is`].
     fn still_is(&self, now: &Metadata) -> bool {
-        let same_tag = match (&self.etag, now.etag()) {
-            (Some(then), Some(now)) => then == now,
-            _ => true,
+        let told = |same: bool| if same { Told::Same } else { Told::Different };
+        let tag = match (&self.etag, now.etag()) {
+            (Some(then), Some(now)) => told(then == now),
+            _ => Told::Unsaid,
         };
-        let same_time = match (self.modified, now.last_modified()) {
-            (Some(then), Some(now)) => then.seconds == time(now).seconds,
-            _ => true,
+        let changed = match (self.modified, now.last_modified()) {
+            (Some(then), Some(now)) => told(then.seconds == time(now).seconds),
+            _ => Told::Unsaid,
         };
-        now.is_file() && now.content_length() == self.size && same_tag && same_time
+        let same_size = now.content_length() == self.size;
+        object::still_is(now.is_file(), same_size, tag, changed)
     }
 
     /// What tells this version of the object from another: what the store

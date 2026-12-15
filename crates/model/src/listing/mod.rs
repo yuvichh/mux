@@ -9,11 +9,14 @@
 //!
 //! Nothing here touches a store: what a place lists is handed in.
 
-use crate::artifact::path::is_safe_path;
+pub mod fate;
+
+use crate::artifact::path::parent_len;
 use crate::artifact::{Entry, EntryKind, EntryMetadata, Timestamp};
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
+use fate::Fate;
 
 /// The permissions a file from a store is given: a store records none.
 pub const FILE_MODE: u16 = 0o644;
@@ -52,49 +55,58 @@ pub struct Made {
 /// Left out are a path that is not a safe one, a path that is there a
 /// second time, and a file whose path is also a folder: of `a` and `a/b`
 /// the folder is kept, because it is what holds more. Every folder on the
-/// way to something that is kept is listed, whether the store named it or
-/// not. What comes back is always a tree that
+/// way to something with a safe path is listed, whether the store named it
+/// or not. What comes back is always a tree that
 /// [`Tree::new`](crate::artifact::Tree::new) takes.
+///
+/// What becomes of each thing is decided in [`fate`], which is proven.
+/// Here it is told what it has to know, and what it says is done.
 pub fn folder(listed: &[Listed]) -> Made {
-    let mut files: BTreeMap<&str, usize> = BTreeMap::new();
+    // First, what is a folder: whatever is listed as one, and every folder
+    // on the way to a thing with a safe path.
     let mut folders: BTreeSet<&str> = BTreeSet::new();
-    let mut left_out = 0;
-
-    for (index, item) in listed.iter().enumerate() {
-        let (path, is_folder) = match item.path.strip_suffix('/') {
-            Some(path) => (path, true),
-            None => (item.path.as_str(), false),
-        };
-        // The place itself, listed as a folder: it is the root.
-        if path.is_empty() && is_folder {
-            continue;
+    for item in listed {
+        let stem = &item.path[..fate::unmarked(item.path.as_bytes())];
+        // Whether a path is safe, and whether it is written as a folder,
+        // does not hang on what else is listed.
+        match fate::decide(item.path.as_bytes(), false, false) {
+            Fate::Root | Fate::Unsafe => continue,
+            Fate::Folder => {
+                folders.insert(stem);
+            }
+            Fate::File | Fate::Twice | Fate::InTheWay => {}
         }
-        if !is_safe_path(path.as_bytes()) {
-            left_out += 1;
-            continue;
-        }
-        let mut at = 0;
-        while let Some(slash) = path[at..].find('/') {
-            folders.insert(&path[..at + slash]);
-            at += slash + 1;
-        }
-        if is_folder {
-            folders.insert(path);
-        } else if files.contains_key(path) {
-            // The first of two is the one that is kept.
-            left_out += 1;
-        } else {
-            files.insert(path, index);
+        let mut holder = parent_len(stem.as_bytes());
+        while holder > 0 {
+            folders.insert(&stem[..holder]);
+            holder = parent_len(&stem.as_bytes()[..holder]);
         }
     }
-    // A file gives way to a folder of its name.
-    let before = files.len();
-    files.retain(|path, _| !folders.contains(path));
-    left_out += before - files.len();
 
-    let mut kept: Vec<(&str, Option<usize>)> =
-        folders.into_iter().map(|path| (path, None)).collect();
-    kept.extend(files.into_iter().map(|(path, index)| (path, Some(index))));
+    // Then each thing, in the order it was listed.
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut kept: Vec<(&str, Option<usize>)> = Vec::new();
+    let mut left_out = 0;
+    for (index, item) in listed.iter().enumerate() {
+        let path = item.path.as_str();
+        let (earlier, is_folder) = (seen.contains(path), folders.contains(path));
+        let fate = fate::decide(path.as_bytes(), earlier, is_folder);
+        left_out += usize::from(fate::is_left_out(fate));
+        match fate {
+            Fate::File => {
+                kept.push((path, Some(index)));
+                seen.insert(path);
+            }
+            // A file of this path has been listed now, whatever became of
+            // it.
+            Fate::Twice | Fate::InTheWay => {
+                seen.insert(path);
+            }
+            Fate::Root | Fate::Folder | Fate::Unsafe => {}
+        }
+    }
+
+    kept.extend(folders.into_iter().map(|path| (path, None)));
     // Paths compare byte by byte, which is the order a tree is in. The root
     // has the empty path, which comes before every other.
     kept.push(("", None));

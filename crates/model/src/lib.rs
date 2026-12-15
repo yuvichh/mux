@@ -25,6 +25,7 @@ pub mod listing;
 pub mod location;
 pub mod mirror;
 pub mod notes;
+pub mod object;
 pub mod pace;
 pub mod place;
 pub mod retry;

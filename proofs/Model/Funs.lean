@@ -1382,6 +1382,161 @@ def assembly.Assembly.add
         let v := index_mut_back left
         ok (none, { self with held := b1, missing := v })
 
+/-- [model::listing::fate::{impl core::clone::Clone for model::listing::fate::Fate}::clone]:
+    Source: 'crates/model/src/listing/fate.rs', lines 12:9-12:14
+    Visibility: public -/
+def listing.fate.Fate.Insts.CoreCloneClone.clone
+  (self : listing.fate.Fate) : Result listing.fate.Fate := do
+  ok self
+
+/-- Trait implementation: [model::listing::fate::{impl core::clone::Clone for model::listing::fate::Fate}]
+    Source: 'crates/model/src/listing/fate.rs', lines 12:9-12:14 -/
+@[reducible]
+def listing.fate.Fate.Insts.CoreCloneClone : core.clone.Clone listing.fate.Fate
+  := {
+  clone := listing.fate.Fate.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::listing::fate::{impl core::marker::Copy for model::listing::fate::Fate}]
+    Source: 'crates/model/src/listing/fate.rs', lines 12:16-12:20 -/
+@[reducible]
+def listing.fate.Fate.Insts.CoreMarkerCopy : core.marker.Copy listing.fate.Fate
+  := {
+  cloneInst := listing.fate.Fate.Insts.CoreCloneClone
+}
+
+/-- [model::listing::fate::{impl core::fmt::Debug for model::listing::fate::Fate}::fmt]:
+    Source: 'crates/model/src/listing/fate.rs', lines 12:22-12:27
+    Visibility: public -/
+def listing.fate.Fate.Insts.CoreFmtDebug.fmt
+  (self : listing.fate.Fate) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | listing.fate.Fate.Root => core.fmt.Formatter.write_str f (toStr "Root")
+  | listing.fate.Fate.Folder => core.fmt.Formatter.write_str f (toStr "Folder")
+  | listing.fate.Fate.File => core.fmt.Formatter.write_str f (toStr "File")
+  | listing.fate.Fate.Unsafe => core.fmt.Formatter.write_str f (toStr "Unsafe")
+  | listing.fate.Fate.Twice => core.fmt.Formatter.write_str f (toStr "Twice")
+  | listing.fate.Fate.InTheWay =>
+    core.fmt.Formatter.write_str f (toStr "InTheWay")
+
+/-- Trait implementation: [model::listing::fate::{impl core::fmt::Debug for model::listing::fate::Fate}]
+    Source: 'crates/model/src/listing/fate.rs', lines 12:22-12:27 -/
+@[reducible]
+def listing.fate.Fate.Insts.CoreFmtDebug : core.fmt.Debug listing.fate.Fate
+  := {
+  fmt := listing.fate.Fate.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::listing::fate::{impl core::marker::StructuralPartialEq for model::listing::fate::Fate}]
+    Source: 'crates/model/src/listing/fate.rs', lines 12:29-12:38 -/
+@[reducible]
+def listing.fate.Fate.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq listing.fate.Fate := {
+}
+
+/-- [model::listing::fate::{impl core::cmp::PartialEq<model::listing::fate::Fate> for model::listing::fate::Fate}::eq]:
+    Source: 'crates/model/src/listing/fate.rs', lines 12:29-12:38
+    Visibility: public -/
+def listing.fate.Fate.Insts.CoreCmpPartialEqFate.eq
+  (self : listing.fate.Fate) (other : listing.fate.Fate) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::listing::fate::{impl core::cmp::PartialEq<model::listing::fate::Fate> for model::listing::fate::Fate}]
+    Source: 'crates/model/src/listing/fate.rs', lines 12:29-12:38 -/
+@[reducible]
+def listing.fate.Fate.Insts.CoreCmpPartialEqFate : core.cmp.PartialEq
+  listing.fate.Fate listing.fate.Fate := {
+  eq := listing.fate.Fate.Insts.CoreCmpPartialEqFate.eq
+}
+
+/-- Trait implementation: [model::listing::fate::{impl core::cmp::Eq for model::listing::fate::Fate}]
+    Source: 'crates/model/src/listing/fate.rs', lines 12:40-12:42 -/
+@[reducible]
+impl_def listing.fate.Fate.Insts.CoreCmpEq : core.cmp.Eq listing.fate.Fate := {
+  partialEqInst := listing.fate.Fate.Insts.CoreCmpPartialEqFate
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    listing.fate.Fate.Insts.CoreCmpEq
+}
+
+/-- [model::listing::fate::unmarked]:
+    Source: 'crates/model/src/listing/fate.rs', lines 31:0-38:1
+    Visibility: public -/
+def listing.fate.unmarked (path : Slice Std.U8) : Result Std.Usize := do
+  let len := Slice.len path
+  if len > 0#usize
+  then
+    let i ← len - 1#usize
+    let i1 ← Slice.index_usize path i
+    if i1 = 47#u8
+    then ok i
+    else ok len
+  else ok len
+
+/-- [model::listing::fate::decide]:
+    Source: 'crates/model/src/listing/fate.rs', lines 45:0-63:1
+    Visibility: public -/
+def listing.fate.decide
+  (path : Slice Std.U8) (earlier : Bool) (folder : Bool) :
+  Result listing.fate.Fate
+  := do
+  let stem ← listing.fate.unmarked path
+  let i := Slice.len path
+  if stem < i
+  then
+    if stem = 0#usize
+    then ok listing.fate.Fate.Root
+    else
+      let s ←
+        core.slice.index.Slice.index
+          (core.slice.index.SliceIndexRangeUsizeSlice Std.U8) path
+          { start := 0#usize, «end» := stem }
+      let b ← artifact.path.is_safe_path s
+      if b
+      then
+        if stem < i
+        then ok listing.fate.Fate.Folder
+        else
+          if earlier
+          then ok listing.fate.Fate.Twice
+          else
+            if folder
+            then ok listing.fate.Fate.InTheWay
+            else ok listing.fate.Fate.File
+      else ok listing.fate.Fate.Unsafe
+  else
+    let s ←
+      core.slice.index.Slice.index (core.slice.index.SliceIndexRangeUsizeSlice
+        Std.U8) path { start := 0#usize, «end» := stem }
+    let b ← artifact.path.is_safe_path s
+    if b
+    then
+      if stem < i
+      then ok listing.fate.Fate.Folder
+      else
+        if earlier
+        then ok listing.fate.Fate.Twice
+        else
+          if folder
+          then ok listing.fate.Fate.InTheWay
+          else ok listing.fate.Fate.File
+    else ok listing.fate.Fate.Unsafe
+
+/-- [model::listing::fate::is_left_out]:
+    Source: 'crates/model/src/listing/fate.rs', lines 66:0-68:1
+    Visibility: public -/
+def listing.fate.is_left_out (fate : listing.fate.Fate) : Result Bool := do
+  match fate with
+  | listing.fate.Fate.Root => ok false
+  | listing.fate.Fate.Folder => ok false
+  | listing.fate.Fate.File => ok false
+  | listing.fate.Fate.Unsafe => ok true
+  | listing.fate.Fate.Twice => ok true
+  | listing.fate.Fate.InTheWay => ok true
+
 /-- [model::mirror::step::{impl core::clone::Clone for model::mirror::step::Kind}::clone]:
     Source: 'crates/model/src/mirror/step.rs', lines 10:9-10:14
     Visibility: public -/
@@ -1711,6 +1866,447 @@ def mirror.step.decide
         then ok mirror.step.Step.Replace
         else ok mirror.step.Step.Blocked
       else ok mirror.step.Step.Replace
+
+/-- [model::object::{impl core::clone::Clone for model::object::Told}::clone]:
+    Source: 'crates/model/src/object.rs', lines 14:9-14:14
+    Visibility: public -/
+def object.Told.Insts.CoreCloneClone.clone
+  (self : object.Told) : Result object.Told := do
+  ok self
+
+/-- Trait implementation: [model::object::{impl core::clone::Clone for model::object::Told}]
+    Source: 'crates/model/src/object.rs', lines 14:9-14:14 -/
+@[reducible]
+def object.Told.Insts.CoreCloneClone : core.clone.Clone object.Told := {
+  clone := object.Told.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::Copy for model::object::Told}]
+    Source: 'crates/model/src/object.rs', lines 14:16-14:20 -/
+@[reducible]
+def object.Told.Insts.CoreMarkerCopy : core.marker.Copy object.Told := {
+  cloneInst := object.Told.Insts.CoreCloneClone
+}
+
+/-- [model::object::{impl core::fmt::Debug for model::object::Told}::fmt]:
+    Source: 'crates/model/src/object.rs', lines 14:22-14:27
+    Visibility: public -/
+def object.Told.Insts.CoreFmtDebug.fmt
+  (self : object.Told) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | object.Told.Unsaid => core.fmt.Formatter.write_str f (toStr "Unsaid")
+  | object.Told.Same => core.fmt.Formatter.write_str f (toStr "Same")
+  | object.Told.Different => core.fmt.Formatter.write_str f (toStr "Different")
+
+/-- Trait implementation: [model::object::{impl core::fmt::Debug for model::object::Told}]
+    Source: 'crates/model/src/object.rs', lines 14:22-14:27 -/
+@[reducible]
+def object.Told.Insts.CoreFmtDebug : core.fmt.Debug object.Told := {
+  fmt := object.Told.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::StructuralPartialEq for model::object::Told}]
+    Source: 'crates/model/src/object.rs', lines 14:29-14:38 -/
+@[reducible]
+def object.Told.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq object.Told := {
+}
+
+/-- [model::object::{impl core::cmp::PartialEq<model::object::Told> for model::object::Told}::eq]:
+    Source: 'crates/model/src/object.rs', lines 14:29-14:38
+    Visibility: public -/
+def object.Told.Insts.CoreCmpPartialEqTold.eq
+  (self : object.Told) (other : object.Told) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::object::{impl core::cmp::PartialEq<model::object::Told> for model::object::Told}]
+    Source: 'crates/model/src/object.rs', lines 14:29-14:38 -/
+@[reducible]
+def object.Told.Insts.CoreCmpPartialEqTold : core.cmp.PartialEq object.Told
+  object.Told := {
+  eq := object.Told.Insts.CoreCmpPartialEqTold.eq
+}
+
+/-- Trait implementation: [model::object::{impl core::cmp::Eq for model::object::Told}]
+    Source: 'crates/model/src/object.rs', lines 14:40-14:42 -/
+@[reducible]
+impl_def object.Told.Insts.CoreCmpEq : core.cmp.Eq object.Told := {
+  partialEqInst := object.Told.Insts.CoreCmpPartialEqTold
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    object.Told.Insts.CoreCmpEq
+}
+
+/-- [model::object::differs]:
+    Source: 'crates/model/src/object.rs', lines 25:0-27:1 -/
+def object.differs (told : object.Told) : Result Bool := do
+  match told with
+  | object.Told.Unsaid => ok false
+  | object.Told.Same => ok false
+  | object.Told.Different => ok true
+
+/-- [model::object::still_is]:
+    Source: 'crates/model/src/object.rs', lines 32:0-34:1
+    Visibility: public -/
+def object.still_is
+  (is_object : Bool) (same_size : Bool) (tag : object.Told)
+  (time : object.Told) :
+  Result Bool
+  := do
+  if is_object
+  then
+    if same_size
+    then
+      let b ← object.differs tag
+      if b
+      then ok false
+      else let b1 ← object.differs time
+           ok (¬ b1)
+    else ok false
+  else ok false
+
+/-- [model::object::{impl core::clone::Clone for model::object::Here}::clone]:
+    Source: 'crates/model/src/object.rs', lines 38:9-38:14
+    Visibility: public -/
+def object.Here.Insts.CoreCloneClone.clone
+  (self : object.Here) : Result object.Here := do
+  ok self
+
+/-- Trait implementation: [model::object::{impl core::clone::Clone for model::object::Here}]
+    Source: 'crates/model/src/object.rs', lines 38:9-38:14 -/
+@[reducible]
+def object.Here.Insts.CoreCloneClone : core.clone.Clone object.Here := {
+  clone := object.Here.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::Copy for model::object::Here}]
+    Source: 'crates/model/src/object.rs', lines 38:16-38:20 -/
+@[reducible]
+def object.Here.Insts.CoreMarkerCopy : core.marker.Copy object.Here := {
+  cloneInst := object.Here.Insts.CoreCloneClone
+}
+
+/-- [model::object::{impl core::fmt::Debug for model::object::Here}::fmt]:
+    Source: 'crates/model/src/object.rs', lines 38:22-38:27
+    Visibility: public -/
+def object.Here.Insts.CoreFmtDebug.fmt
+  (self : object.Here) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | object.Here.Nothing => core.fmt.Formatter.write_str f (toStr "Nothing")
+  | object.Here.Part => core.fmt.Formatter.write_str f (toStr "Part")
+  | object.Here.Whole => core.fmt.Formatter.write_str f (toStr "Whole")
+
+/-- Trait implementation: [model::object::{impl core::fmt::Debug for model::object::Here}]
+    Source: 'crates/model/src/object.rs', lines 38:22-38:27 -/
+@[reducible]
+def object.Here.Insts.CoreFmtDebug : core.fmt.Debug object.Here := {
+  fmt := object.Here.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::StructuralPartialEq for model::object::Here}]
+    Source: 'crates/model/src/object.rs', lines 38:29-38:38 -/
+@[reducible]
+def object.Here.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq object.Here := {
+}
+
+/-- [model::object::{impl core::cmp::PartialEq<model::object::Here> for model::object::Here}::eq]:
+    Source: 'crates/model/src/object.rs', lines 38:29-38:38
+    Visibility: public -/
+def object.Here.Insts.CoreCmpPartialEqHere.eq
+  (self : object.Here) (other : object.Here) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::object::{impl core::cmp::PartialEq<model::object::Here> for model::object::Here}]
+    Source: 'crates/model/src/object.rs', lines 38:29-38:38 -/
+@[reducible]
+def object.Here.Insts.CoreCmpPartialEqHere : core.cmp.PartialEq object.Here
+  object.Here := {
+  eq := object.Here.Insts.CoreCmpPartialEqHere.eq
+}
+
+/-- Trait implementation: [model::object::{impl core::cmp::Eq for model::object::Here}]
+    Source: 'crates/model/src/object.rs', lines 38:40-38:42 -/
+@[reducible]
+impl_def object.Here.Insts.CoreCmpEq : core.cmp.Eq object.Here := {
+  partialEqInst := object.Here.Insts.CoreCmpPartialEqHere
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    object.Here.Insts.CoreCmpEq
+}
+
+/-- [model::object::{impl core::clone::Clone for model::object::Known}::clone]:
+    Source: 'crates/model/src/object.rs', lines 50:9-50:14
+    Visibility: public -/
+def object.Known.Insts.CoreCloneClone.clone
+  (self : object.Known) : Result object.Known := do
+  ok self
+
+/-- Trait implementation: [model::object::{impl core::clone::Clone for model::object::Known}]
+    Source: 'crates/model/src/object.rs', lines 50:9-50:14 -/
+@[reducible]
+def object.Known.Insts.CoreCloneClone : core.clone.Clone object.Known := {
+  clone := object.Known.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::Copy for model::object::Known}]
+    Source: 'crates/model/src/object.rs', lines 50:16-50:20 -/
+@[reducible]
+def object.Known.Insts.CoreMarkerCopy : core.marker.Copy object.Known := {
+  cloneInst := object.Known.Insts.CoreCloneClone
+}
+
+/-- [model::object::{impl core::fmt::Debug for model::object::Known}::fmt]:
+    Source: 'crates/model/src/object.rs', lines 50:22-50:27
+    Visibility: public -/
+def object.Known.Insts.CoreFmtDebug.fmt
+  (self : object.Known) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugBool self.empty
+  let dyn1 := Dyn.mk _ object.Here.Insts.CoreFmtDebug self.here
+  let dyn2 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugBool) self.vouched
+  core.fmt.Formatter.debug_struct_field3_finish f (toStr "Known") (toStr
+    "empty") dyn (toStr "here") dyn1 (toStr "vouched") dyn2
+
+/-- Trait implementation: [model::object::{impl core::fmt::Debug for model::object::Known}]
+    Source: 'crates/model/src/object.rs', lines 50:22-50:27 -/
+@[reducible]
+def object.Known.Insts.CoreFmtDebug : core.fmt.Debug object.Known := {
+  fmt := object.Known.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::StructuralPartialEq for model::object::Known}]
+    Source: 'crates/model/src/object.rs', lines 50:29-50:38 -/
+@[reducible]
+def object.Known.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq object.Known := {
+}
+
+/-- [model::object::{impl core::cmp::PartialEq<model::object::Known> for model::object::Known}::eq]:
+    Source: 'crates/model/src/object.rs', lines 50:29-50:38
+    Visibility: public -/
+def object.Known.Insts.CoreCmpPartialEqKnown.eq
+  (self : object.Known) (other : object.Known) : Result Bool := do
+  if self.empty = other.empty
+  then
+    if self.vouched = other.vouched
+    then object.Here.Insts.CoreCmpPartialEqHere.eq self.here other.here
+    else ok false
+  else ok false
+
+/-- Trait implementation: [model::object::{impl core::cmp::PartialEq<model::object::Known> for model::object::Known}]
+    Source: 'crates/model/src/object.rs', lines 50:29-50:38 -/
+@[reducible]
+def object.Known.Insts.CoreCmpPartialEqKnown : core.cmp.PartialEq object.Known
+  object.Known := {
+  eq := object.Known.Insts.CoreCmpPartialEqKnown.eq
+}
+
+/-- [model::object::{impl core::cmp::Eq for model::object::Known}::assert_fields_are_eq]:
+    Source: 'crates/model/src/object.rs', lines 50:40-50:42
+    Visibility: public -/
+def object.Known.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : object.Known) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::object::{impl core::cmp::Eq for model::object::Known}]
+    Source: 'crates/model/src/object.rs', lines 50:40-50:42 -/
+@[reducible]
+def object.Known.Insts.CoreCmpEq : core.cmp.Eq object.Known := {
+  partialEqInst := object.Known.Insts.CoreCmpPartialEqKnown
+  assert_fields_are_eq := object.Known.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::object::{impl core::clone::Clone for model::object::Ask}::clone]:
+    Source: 'crates/model/src/object.rs', lines 61:9-61:14
+    Visibility: public -/
+def object.Ask.Insts.CoreCloneClone.clone
+  (self : object.Ask) : Result object.Ask := do
+  ok self
+
+/-- Trait implementation: [model::object::{impl core::clone::Clone for model::object::Ask}]
+    Source: 'crates/model/src/object.rs', lines 61:9-61:14 -/
+@[reducible]
+def object.Ask.Insts.CoreCloneClone : core.clone.Clone object.Ask := {
+  clone := object.Ask.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::Copy for model::object::Ask}]
+    Source: 'crates/model/src/object.rs', lines 61:16-61:20 -/
+@[reducible]
+def object.Ask.Insts.CoreMarkerCopy : core.marker.Copy object.Ask := {
+  cloneInst := object.Ask.Insts.CoreCloneClone
+}
+
+/-- [model::object::{impl core::fmt::Debug for model::object::Ask}::fmt]:
+    Source: 'crates/model/src/object.rs', lines 61:22-61:27
+    Visibility: public -/
+def object.Ask.Insts.CoreFmtDebug.fmt
+  (self : object.Ask) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | object.Ask.Nothing => core.fmt.Formatter.write_str f (toStr "Nothing")
+  | object.Ask.WhetherThere =>
+    core.fmt.Formatter.write_str f (toStr "WhetherThere")
+  | object.Ask.WhetherRight =>
+    core.fmt.Formatter.write_str f (toStr "WhetherRight")
+
+/-- Trait implementation: [model::object::{impl core::fmt::Debug for model::object::Ask}]
+    Source: 'crates/model/src/object.rs', lines 61:22-61:27 -/
+@[reducible]
+def object.Ask.Insts.CoreFmtDebug : core.fmt.Debug object.Ask := {
+  fmt := object.Ask.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::StructuralPartialEq for model::object::Ask}]
+    Source: 'crates/model/src/object.rs', lines 61:29-61:38 -/
+@[reducible]
+def object.Ask.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq object.Ask := {
+}
+
+/-- [model::object::{impl core::cmp::PartialEq<model::object::Ask> for model::object::Ask}::eq]:
+    Source: 'crates/model/src/object.rs', lines 61:29-61:38
+    Visibility: public -/
+def object.Ask.Insts.CoreCmpPartialEqAsk.eq
+  (self : object.Ask) (other : object.Ask) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::object::{impl core::cmp::PartialEq<model::object::Ask> for model::object::Ask}]
+    Source: 'crates/model/src/object.rs', lines 61:29-61:38 -/
+@[reducible]
+def object.Ask.Insts.CoreCmpPartialEqAsk : core.cmp.PartialEq object.Ask
+  object.Ask := {
+  eq := object.Ask.Insts.CoreCmpPartialEqAsk.eq
+}
+
+/-- Trait implementation: [model::object::{impl core::cmp::Eq for model::object::Ask}]
+    Source: 'crates/model/src/object.rs', lines 61:40-61:42 -/
+@[reducible]
+impl_def object.Ask.Insts.CoreCmpEq : core.cmp.Eq object.Ask := {
+  partialEqInst := object.Ask.Insts.CoreCmpPartialEqAsk
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    object.Ask.Insts.CoreCmpEq
+}
+
+/-- [model::object::{impl core::clone::Clone for model::object::Start}::clone]:
+    Source: 'crates/model/src/object.rs', lines 73:9-73:14
+    Visibility: public -/
+def object.Start.Insts.CoreCloneClone.clone
+  (self : object.Start) : Result object.Start := do
+  ok self
+
+/-- Trait implementation: [model::object::{impl core::clone::Clone for model::object::Start}]
+    Source: 'crates/model/src/object.rs', lines 73:9-73:14 -/
+@[reducible]
+def object.Start.Insts.CoreCloneClone : core.clone.Clone object.Start := {
+  clone := object.Start.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::Copy for model::object::Start}]
+    Source: 'crates/model/src/object.rs', lines 73:16-73:20 -/
+@[reducible]
+def object.Start.Insts.CoreMarkerCopy : core.marker.Copy object.Start := {
+  cloneInst := object.Start.Insts.CoreCloneClone
+}
+
+/-- [model::object::{impl core::fmt::Debug for model::object::Start}::fmt]:
+    Source: 'crates/model/src/object.rs', lines 73:22-73:27
+    Visibility: public -/
+def object.Start.Insts.CoreFmtDebug.fmt
+  (self : object.Start) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | object.Start.Send => core.fmt.Formatter.write_str f (toStr "Send")
+  | object.Start.Found => core.fmt.Formatter.write_str f (toStr "Found")
+  | object.Start.CarryOn => core.fmt.Formatter.write_str f (toStr "CarryOn")
+  | object.Start.Fetch => core.fmt.Formatter.write_str f (toStr "Fetch")
+
+/-- Trait implementation: [model::object::{impl core::fmt::Debug for model::object::Start}]
+    Source: 'crates/model/src/object.rs', lines 73:22-73:27 -/
+@[reducible]
+def object.Start.Insts.CoreFmtDebug : core.fmt.Debug object.Start := {
+  fmt := object.Start.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::object::{impl core::marker::StructuralPartialEq for model::object::Start}]
+    Source: 'crates/model/src/object.rs', lines 73:29-73:38 -/
+@[reducible]
+def object.Start.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq object.Start := {
+}
+
+/-- [model::object::{impl core::cmp::PartialEq<model::object::Start> for model::object::Start}::eq]:
+    Source: 'crates/model/src/object.rs', lines 73:29-73:38
+    Visibility: public -/
+def object.Start.Insts.CoreCmpPartialEqStart.eq
+  (self : object.Start) (other : object.Start) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::object::{impl core::cmp::PartialEq<model::object::Start> for model::object::Start}]
+    Source: 'crates/model/src/object.rs', lines 73:29-73:38 -/
+@[reducible]
+def object.Start.Insts.CoreCmpPartialEqStart : core.cmp.PartialEq object.Start
+  object.Start := {
+  eq := object.Start.Insts.CoreCmpPartialEqStart.eq
+}
+
+/-- Trait implementation: [model::object::{impl core::cmp::Eq for model::object::Start}]
+    Source: 'crates/model/src/object.rs', lines 73:40-73:42 -/
+@[reducible]
+impl_def object.Start.Insts.CoreCmpEq : core.cmp.Eq object.Start := {
+  partialEqInst := object.Start.Insts.CoreCmpPartialEqStart
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    object.Start.Insts.CoreCmpEq
+}
+
+/-- [model::object::ask]:
+    Source: 'crates/model/src/object.rs', lines 92:0-106:1
+    Visibility: public -/
+def object.ask (known : object.Known) : Result object.Ask := do
+  if known.empty
+  then ok object.Ask.WhetherThere
+  else
+    match known.here with
+    | object.Here.Nothing =>
+      if known.vouched
+      then ok object.Ask.WhetherRight
+      else ok object.Ask.Nothing
+    | object.Here.Part => ok object.Ask.Nothing
+    | object.Here.Whole => ok object.Ask.Nothing
+
+/-- [model::object::start]:
+    Source: 'crates/model/src/object.rs', lines 111:0-126:1
+    Visibility: public -/
+def object.start
+  (known : object.Known) (yes : Bool) : Result object.Start := do
+  if known.empty
+  then if yes
+       then ok object.Start.Found
+       else ok object.Start.Send
+  else
+    match known.here with
+    | object.Here.Nothing =>
+      if known.vouched
+      then if yes
+           then ok object.Start.Found
+           else ok object.Start.Fetch
+      else ok object.Start.Fetch
+    | object.Here.Part => ok object.Start.CarryOn
+    | object.Here.Whole => ok object.Start.Send
 
 /-- [model::rolling::FACTOR]
     Source: 'crates/model/src/rolling.rs', lines 18:0-18:42 -/
