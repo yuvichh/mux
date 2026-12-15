@@ -4,6 +4,7 @@ use crate::session::Session;
 use crate::wire::{self, Attrs, Kind, Named, Reply, Request, status};
 use model::artifact::path::{depth, is_safe_target};
 use model::artifact::{Entry, EntryKind, EntryMetadata, PERMISSION_BITS, Timestamp, is_part_name};
+use model::filter::Selection;
 use model::mirror::TRASH;
 use model::place::{
     Arrived, Capabilities, Description, Failure, Foreknown, Pending, Reader, Source,
@@ -85,11 +86,36 @@ impl Remote {
         Self::over(session, host, path).await
     }
 
+    /// List the selected entries without opening excluded directories.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::find`] on the selected paths.
+    pub async fn find_filtered(
+        host: &str,
+        port: Option<u16>,
+        path: &str,
+        options: &Options,
+        selection: &mut Selection,
+    ) -> Result<Self, Failure> {
+        let session = reach(host, port, options).await?;
+        Self::over_filtered(session, host, path, selection).await
+    }
+
     /// Looks at what is at `path` in a conversation that has begun.
     pub(crate) async fn over(
         session: Arc<Session>,
         host: &str,
         path: &str,
+    ) -> Result<Self, Failure> {
+        Self::over_filtered(session, host, path, &mut Selection::default()).await
+    }
+
+    pub(crate) async fn over_filtered(
+        session: Arc<Session>,
+        host: &str,
+        path: &str,
+        selection: &mut Selection,
     ) -> Result<Self, Failure> {
         let place = format!("{host}:{path}");
         let asked = if path.is_empty() { "." } else { path };
@@ -138,7 +164,7 @@ impl Remote {
             },
         ));
         if is_folder {
-            listed.walk(&session, &root, host).await?;
+            listed.walk(&session, &root, host, selection).await?;
         }
         listed.entries[1..].sort_by(|a, b| a.0.cmp(&b.0));
 
@@ -299,6 +325,7 @@ fn refused(reply: &Reply, place: &str) -> Failure {
 struct Listing {
     /// Each entry: its path in the tree, what it is, and where it is.
     entries: Vec<(String, EntryKind, Found)>,
+    excluded: Vec<String>,
     skipped: usize,
     unfinished: usize,
 }
@@ -314,6 +341,7 @@ impl Listing {
         session: &Arc<Session>,
         root: &str,
         host: &str,
+        selection: &mut Selection,
     ) -> Result<(), Failure> {
         let mut waiting: Vec<Folder> = vec![(String::new(), root.to_owned())];
         let mut listing = JoinSet::new();
@@ -323,13 +351,15 @@ impl Listing {
                     break;
                 };
                 let (session, host) = (session.clone(), host.to_owned());
-                listing.spawn(async move { list(&session, &path, &at, &host).await });
+                let rules = selection.rules.clone();
+                listing.spawn(async move { list(&session, &path, &at, &host, &rules).await });
             }
             let Some(listed) = listing.join_next().await else {
                 return Ok(());
             };
             let listed =
                 listed.map_err(|e| Failure::Fatal(format!("listing was cut short: {e}")))??;
+            selection.excluded.extend(listed.excluded);
             self.skipped += listed.skipped;
             self.unfinished += listed.unfinished;
             for (path, kind, found) in listed.entries {
@@ -343,7 +373,13 @@ impl Listing {
 }
 
 /// Lists one directory: `at` on the other machine, `path` in the tree.
-async fn list(session: &Session, path: &str, at: &str, host: &str) -> Result<Listing, Failure> {
+async fn list(
+    session: &Session,
+    path: &str,
+    at: &str,
+    host: &str,
+    rules: &model::filter::Rules,
+) -> Result<Listing, Failure> {
     let place = format!("{host}:{at}");
     let handle = match session
         .ask(&Request::Opendir(at.as_bytes()))
@@ -378,6 +414,15 @@ async fn list(session: &Session, path: &str, at: &str, host: &str) -> Result<Lis
             continue;
         }
         let name = text(name, &place)?;
+        let inside = if path.is_empty() {
+            name.clone()
+        } else {
+            format!("{path}/{name}")
+        };
+        if rules.excludes(&inside, attrs.kind() == Kind::Directory) {
+            listed.excluded.push(inside);
+            continue;
+        }
         // A part file is mux's own unfinished work, and no manifest may
         // name one.
         if is_part_name(&name) {
@@ -385,11 +430,6 @@ async fn list(session: &Session, path: &str, at: &str, host: &str) -> Result<Lis
             listed.unfinished += usize::from(attrs.kind() == Kind::File);
             continue;
         }
-        let inside = if path.is_empty() {
-            name.clone()
-        } else {
-            format!("{path}/{name}")
-        };
         let there = format!("{}/{name}", at.trim_end_matches('/'));
         // Anything else is a device, a socket or a pipe, and a link is
         // kept only if it stays inside the folder.

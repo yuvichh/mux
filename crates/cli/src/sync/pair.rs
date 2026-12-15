@@ -5,7 +5,8 @@ use super::Input;
 use crate::Location;
 use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Hash, Tree};
 use crate::engine;
-use crate::mirror::pair::{Files, Merge, Updates, merge};
+use crate::filter;
+use crate::mirror::pair::{Files, Merge, Updates, merge_filtered};
 use crate::place::Source;
 use anyhow::{Context, bail};
 use std::collections::BTreeMap;
@@ -127,10 +128,25 @@ impl<'a> Pair<'a> {
         left: &'a [Arc<dyn Source>],
         right: &'a [Arc<dyn Source>],
     ) -> anyhow::Result<Self> {
+        let all = filter::Selection::default();
+        Self::compare_filtered(path, (left, &all), (right, &all)).await
+    }
+
+    /// Compare two selected snapshots. Carry forward the previous digest
+    /// for every excluded file until both sides are compared again.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::compare`].
+    pub async fn compare_filtered(
+        path: PathBuf,
+        (left, first_walk): (&'a [Arc<dyn Source>], &filter::Selection),
+        (right, second_walk): (&'a [Arc<dyn Source>], &filter::Selection),
+    ) -> anyhow::Result<Self> {
         let last = read(&path)
             .with_context(|| format!("Cannot read the last sync. Check {}", path.display()))?;
         let ((a, first), (b, second)) = tokio::try_join!(snapshot(left), snapshot(right))?;
-        let plan = merge((&a, &first), (&b, &second), &last);
+        let plan = merge_filtered((&a, &first, first_walk), (&b, &second, second_walk), last);
         if !plan.conflicts.is_empty() {
             bail!(
                 "Two-way sync conflict at {:?}. Resolve the differences and retry. Neither folder was changed.",
@@ -153,24 +169,24 @@ impl<'a> Pair<'a> {
 
     /// The selected files from the first folder.
     pub fn to_right(&self) -> Input<'_> {
-        Input(
-            super::SourceOfSync::Places(self.left.sources),
-            Some(Selection {
+        Input {
+            selected: Some(Selection {
                 updates: &self.plan.to_right,
                 before: &self.right,
             }),
-        )
+            ..Input::places(self.left.sources)
+        }
     }
 
     /// The selected files from the second folder.
     pub fn to_left(&self) -> Input<'_> {
-        Input(
-            super::SourceOfSync::Places(self.right.sources),
-            Some(Selection {
+        Input {
+            selected: Some(Selection {
                 updates: &self.plan.to_left,
                 before: &self.left,
             }),
-        )
+            ..Input::places(self.right.sources)
+        }
     }
 
     /// Publish a baseline only after both directions have succeeded.

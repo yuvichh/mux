@@ -15,7 +15,6 @@ model.workspace = true
 rayon.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
-walkdir.workspace = true
 
 # A flush that covers many files at once: see `src/io.rs`.
 [target.'cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))'.dependencies]

@@ -1,6 +1,7 @@
 use bytes::Buf;
 use futures_core::Stream;
 use model::artifact::{Entry, EntryKind, EntryMetadata, FileDigest, Timestamp};
+use model::filter::Selection;
 use model::listing::{self, FILE_MODE, Listed};
 use model::location::Cloud;
 use model::object::{self, Told};
@@ -159,6 +160,15 @@ impl Objects {
         place: &Cloud,
         asked: Asked,
     ) -> Result<Self, Stopped> {
+        Self::look_filtered(store, place, asked, &mut Selection::default()).await
+    }
+
+    pub(crate) async fn look_filtered(
+        store: Operator,
+        place: &Cloud,
+        asked: Asked,
+        selection: &mut Selection,
+    ) -> Result<Self, Stopped> {
         let before = crate::reach::before(place);
         let written = place.to_string();
         let name = [place.path.rsplit('/').next(), Some(place.bucket.as_str())];
@@ -202,7 +212,7 @@ impl Objects {
                     looked.written
                 ))));
             }
-            None => looked.below(&place.path).await?,
+            None => looked.below(place, selection).await?,
         }
         Ok(Self(Arc::new(looked.inner)))
     }
@@ -258,18 +268,33 @@ impl Looked {
     }
 
     /// The place is everything below `path`.
-    async fn below(&mut self, path: &str) -> Result<(), Stopped> {
-        let prefix = if path.is_empty() {
-            String::new()
-        } else {
-            format!("{path}/")
-        };
-        let asking = self.inner.store.list_with(&prefix).recursive(true);
-        let listed = match asking.await {
-            Ok(listed) => listed,
-            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(self.stopped(&e)),
-        };
+    async fn below(&mut self, place: &Cloud, selection: &mut Selection) -> Result<(), Stopped> {
+        let path = &place.path;
+        let prefix = crate::prefix(path);
+        // Buckets return all keys in a flat listing. On Drive a recursive
+        // listing would open every folder before we could test its name.
+        let walk = place.scheme == "gdrive" && !selection.rules.is_empty();
+        let mut pending = vec![prefix.clone()];
+        let mut listed = Vec::new();
+        while let Some(dir) = pending.pop() {
+            let asking = self.inner.store.list_with(&dir).recursive(!walk);
+            let entries = match asking.await {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == ErrorKind::NotFound && dir == prefix => Vec::new(),
+                Err(e) => return Err(self.stopped(&e)),
+            };
+            for entry in entries {
+                if walk
+                    && entry.metadata().is_dir()
+                    && entry.path() != dir
+                    && let Some(child) = entry.path().strip_prefix(&prefix)
+                    && !selection.skip_key(child.trim_end_matches('/'), true)
+                {
+                    pending.push(entry.path().to_owned());
+                }
+                listed.push(entry);
+            }
+        }
         // A bucket may be empty. A path in one is there only if something
         // is at it or below it.
         if listed.is_empty() && !path.is_empty() {
@@ -284,6 +309,9 @@ impl Looked {
             let Some(below) = key.strip_prefix(&prefix) else {
                 continue;
             };
+            if selection.skip_key(below.trim_end_matches('/'), said.is_dir()) {
+                continue;
+            }
             let below = match said.mode() {
                 EntryMode::FILE => below.to_owned(),
                 EntryMode::DIR => format!("{}/", below.trim_end_matches('/')),

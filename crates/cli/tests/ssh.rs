@@ -582,3 +582,36 @@ fn inspection_reads_sftp_files_and_compares_link_targets() {
     assert_eq!(mismatch.status.code(), Some(1));
     assert!(text(&mismatch.stdout).contains("different\tlatest"));
 }
+
+#[test]
+fn filters_skip_ssh_folders_and_protect_local_and_remote_files() {
+    let Some(trial) = Trial::new() else { return };
+    let remote = format!("server:{}/", trial.path("other").display());
+    std::fs::create_dir_all(trial.path("other/dir/cache")).unwrap();
+    std::fs::write(trial.path("other/dir/cache/x"), b"original").unwrap();
+    std::fs::write(trial.path("other/dir/old"), b"remove").unwrap();
+    std::fs::create_dir(trial.path("from")).unwrap();
+    std::fs::write(trial.path("from/keep"), b"yes").unwrap();
+    let synced = trial.mux(&[
+        "sync",
+        "from",
+        &remote,
+        "--delete",
+        "--force",
+        "--exclude",
+        "cache/",
+    ]);
+    assert!(synced.status.success(), "{}", text(&synced.stderr));
+    assert_eq!(
+        std::fs::read(trial.path("other/dir/cache/x")).unwrap(),
+        b"original"
+    );
+    assert!(!trial.path("other/dir/old").exists());
+    let copied = trial.mux(&["cp", &remote, "local/", "--exclude", "cache/"]);
+    assert!(copied.status.success(), "{}", text(&copied.stderr));
+    assert_eq!(
+        std::fs::read(trial.path("local/other/keep")).unwrap(),
+        b"yes"
+    );
+    assert!(!trial.path("local/other/dir/cache").exists());
+}

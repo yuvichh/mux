@@ -12,6 +12,9 @@ use std::sync::Arc;
 
 #[derive(clap::Args)]
 pub(super) struct Args {
+    #[command(flatten)]
+    filters: super::filters::Args,
+
     /// Files or folders to send
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
@@ -31,7 +34,7 @@ pub(super) struct Args {
 
 pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::Result<()> {
     if args.ticket {
-        let offering = seed::Args::of(args.paths, args.reach, args.sharing);
+        let offering = seed::Args::of(args.paths, args.reach, args.sharing, args.filters);
         return seed::run(offering, key, json).await;
     }
     if args.sharing.is_said() {
@@ -41,6 +44,7 @@ pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::R
         );
     }
 
+    let rules = args.filters.read()?;
     // The words come first, and the key this machine listens as is worked
     // out from them: so it has a key of its own for this one offer, and
     // not the one it is known by.
@@ -64,6 +68,8 @@ pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::R
         for path in &args.paths {
             let offered = seed::Offered {
                 path,
+                rules: &rules,
+                json,
                 chunk_size: DEFAULT_CHUNK_SIZE,
                 origins: &[],
             };

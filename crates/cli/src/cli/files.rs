@@ -24,7 +24,15 @@ async fn open(text: &str, listing: Listing) -> anyhow::Result<Opened> {
     let sources = if listing == Listing::Complete {
         cp::sync_sources(&place, None, cp::Listing::Complete).await?
     } else {
-        cp::read_sources(&place, None, None, &[], listing).await?
+        cp::read_sources(
+            &place,
+            None,
+            None,
+            &[],
+            listing,
+            &mut mux::filter::Selection::default(),
+        )
+        .await?
     };
     let tree = engine::plan(&sources, None, DEFAULT_CHUNK_SIZE).await?.tree;
     let source = sources

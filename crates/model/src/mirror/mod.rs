@@ -16,6 +16,9 @@ pub use step::{Kind, Pair, Step};
 
 use crate::artifact::path::precedes;
 use crate::artifact::{Entry, EntryKind, EntryMetadata, Tree};
+use alloc::borrow::ToOwned;
+use alloc::collections::BTreeSet;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// The name of the folder, inside a destination, where a sync puts what it
@@ -80,11 +83,68 @@ impl Plan {
         self.count(Step::Remove) * 2 > had
     }
 
+    /// An omitted child also prevents removing its parent. Refuse a
+    /// conflicting replacement before executing any part of the plan.
+    /// Compare folded paths so a different spelling cannot bypass a
+    /// protected name on a case-insensitive volume.
+    ///
+    /// # Errors
+    ///
+    /// Returns the source path that would overwrite protected content.
+    pub fn protect(
+        &mut self,
+        source: &Tree,
+        destination: Option<&Tree>,
+        excluded: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        if excluded.is_empty() {
+            return Ok(());
+        }
+        let parents = protected_parents(source, excluded)?;
+        for planned in &mut self.steps {
+            if planned.step == Step::Remove
+                && let Some(old) = planned
+                    .destination
+                    .and_then(|i| destination?.entries().get(i))
+                && parents.contains(old.path.to_lowercase().as_str())
+            {
+                planned.step = Step::Keep;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the destination already holds what the source holds, as far
     /// as the plan goes: there is nothing to do but keep.
     pub fn is_done(&self) -> bool {
         self.steps.iter().all(|planned| planned.step == Step::Keep)
     }
+}
+
+// Also run this check on both two-way snapshots before the first write.
+fn protected_parents(
+    source: &Tree,
+    excluded: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, String> {
+    let mut parents = BTreeSet::new();
+    if excluded.is_empty() {
+        return Ok(parents);
+    }
+    let omitted: BTreeSet<_> = excluded.iter().map(|path| path.to_lowercase()).collect();
+    for path in &omitted {
+        for (i, _) in path.match_indices('/') {
+            parents.insert(path[..i].to_owned());
+        }
+    }
+    for entry in source.entries() {
+        let path = entry.path.to_lowercase();
+        if omitted.contains(&path)
+            || (entry.kind != EntryKind::Directory && parents.contains(&path))
+        {
+            return Err(entry.path.clone());
+        }
+    }
+    Ok(parents)
 }
 
 /// Works out what to do so that `destination` holds what `source` holds.

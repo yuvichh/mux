@@ -6,6 +6,7 @@ use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree};
 #[cfg(feature = "cloud")]
 use crate::cloud::{self, Store, Stored};
 use crate::engine;
+use crate::filter::{Rules, Selection};
 use crate::mirror::{self, Step};
 use crate::place::{Failure, Observer};
 #[cfg(feature = "ssh")]
@@ -25,6 +26,7 @@ pub struct Destination {
     path: String,
     folder: bool,
     location: String,
+    excluded: std::collections::BTreeSet<String>,
     backend: Backend,
 }
 
@@ -53,10 +55,28 @@ impl Destination {
     /// Returns errors from the provider or an ambiguous listing.
     #[cfg(feature = "cloud")]
     pub async fn cloud(place: &crate::Cloud, staging: PathBuf) -> Result<Self, Error> {
+        Self::cloud_filtered(place, staging, &Rules::default()).await
+    }
+
+    /// Inspect the selected entries of the destination.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::cloud`] on the selected paths.
+    #[cfg(feature = "cloud")]
+    pub async fn cloud_filtered(
+        place: &crate::Cloud,
+        staging: PathBuf,
+        rules: &Rules,
+    ) -> Result<Self, Error> {
+        let mut selection = Selection::new(rules);
         let store = Store::reach(place).await?;
-        let inventory = store.inventory(&place.path, name(&place.path)).await?;
+        let inventory = store
+            .inventory_filtered(&place.path, name(&place.path), &mut selection)
+            .await?;
         Ok(Self {
             location: place.to_string(),
+            excluded: selection.excluded,
             path: place.path.clone(),
             folder: place.folder,
             backend: Backend::Cloud {
@@ -75,10 +95,28 @@ impl Destination {
     /// Refuses ambiguous or incomplete listings and symlink roots.
     #[cfg(feature = "ssh")]
     pub async fn ssh(place: &crate::Remote, options: &ssh::Options) -> Result<Self, Error> {
+        Self::ssh_filtered(place, options, &Rules::default()).await
+    }
+
+    /// Inspect the selected entries of the destination.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::ssh`] on the selected paths.
+    #[cfg(feature = "ssh")]
+    pub async fn ssh_filtered(
+        place: &crate::Remote,
+        options: &ssh::Options,
+        rules: &Rules,
+    ) -> Result<Self, Error> {
+        let mut selection = Selection::new(rules);
         let machine = Machine::reach(&place.host, place.port, options).await?;
-        let inventory = machine.inventory(&place.path).await?;
+        let inventory = machine
+            .inventory_filtered(&place.path, &mut selection)
+            .await?;
         Ok(Self {
             location: place.to_string(),
+            excluded: selection.excluded,
             path: place.path.trim_end_matches('/').to_owned(),
             folder: place.path.ends_with('/'),
             backend: Backend::Ssh {
@@ -172,7 +210,7 @@ impl Input<'_> {
         copying: impl FnOnce(&Arc<Tree>),
     ) -> Result<Synced, Error> {
         let name = name(&to.path).to_owned();
-        let wanted = match &self.0 {
+        let wanted = match &self.source {
             SourceOfSync::Places(sources) => {
                 engine::plan(sources, Some(name.clone()), DEFAULT_CHUNK_SIZE)
                     .await?
@@ -184,11 +222,13 @@ impl Input<'_> {
         };
         check_source(to, &wanted)?;
         let (was, mut plan, implicit_directories) = to.plan(&wanted, options.remove);
-        self.select(&mut plan, &wanted, was.as_ref()).await?;
+        self.select(&mut plan, &wanted, was.as_ref(), &to.excluded)
+            .await?;
         let looked = Looked {
             plan,
             wanted,
             was,
+            excluded: to.excluded.clone(),
             destination: PathBuf::from(&to.location),
             implicit_directories,
         };

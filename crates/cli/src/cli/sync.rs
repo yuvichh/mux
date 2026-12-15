@@ -12,6 +12,7 @@ use anyhow::{Context, bail};
 use mux::Location;
 use mux::artifact::Tree;
 use mux::engine;
+use mux::filter::{Rules, Selection};
 use mux::mirror::Step;
 use mux::sync::{Input, Looked, Options};
 use std::path::Path;
@@ -19,6 +20,9 @@ use std::time::Duration;
 
 #[derive(clap::Args, Clone)]
 pub(super) struct Args {
+    #[command(flatten)]
+    filters: super::filters::Args,
+
     /// The place to match: a ticket, web address, file or folder
     #[arg(value_name = "SOURCE")]
     source: String,
@@ -54,10 +58,14 @@ pub(super) struct Args {
     stall_timeout: u64,
 }
 
-/// The two rules that keep a sync from losing what a person would want
+/// The rules that keep a sync from losing what a person would want
 /// back, and how to set each aside.
 #[derive(clap::Args, Clone)]
 struct Care {
+    /// Also delete excluded entries at the destination (requires --delete)
+    #[arg(long, requires = "delete")]
+    delete_excluded: bool,
+
     /// Keep nothing of what is taken away or replaced. Without this it is
     /// moved to a folder named `.mux-trash` inside the destination.
     #[arg(long)]
@@ -84,7 +92,13 @@ enum Told<'a> {
 }
 
 pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::Result<()> {
+    let rules = args.filters.read()?;
     let source = mux::locate(&args.source)?;
+    if !rules.is_empty() && matches!(source, Location::Ticket(_) | Location::Web(_)) {
+        return misuse(
+            "Filters require folder sources. Remove the filters or apply them when offering a folder.",
+        );
+    }
     let destination = mux::locate(&args.destination)?;
     if let (Location::Cloud(from), Location::Cloud(to)) = (&source, &destination)
         && from.scheme == to.scheme
@@ -102,7 +116,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         return misuse("For sync on a single SSH host, run mux there with two local paths.");
     }
     if args.two_way {
-        return two_way(args, json, &source, &destination).await;
+        return two_way(args, json, &source, &destination, &rules).await;
     }
     if !matches!(
         destination,
@@ -117,7 +131,7 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         let node = super::node(key, &args.reach).await?;
         let result = async {
             let input = Input::ticket(&node, ticket).await?;
-            direction(args, json, &destination, input).await
+            direction(args, json, &destination, input, &rules).await
         }
         .await;
         super::leave(&node).await;
@@ -132,34 +146,70 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
     } else {
         cp::Listing::Available
     };
-    let sources = cp::sync_sources(&source, inside.as_deref(), listing)
-        .await
-        .with_context(|| format!("cannot look at {source}"))?;
-    direction(args, json, &destination, Input::places(&sources)).await
+    let sources = cp::sync_filtered(
+        &source,
+        inside.as_deref(),
+        listing,
+        &mut Selection::new(&rules),
+        json,
+    )
+    .await
+    .with_context(|| format!("cannot look at {source}"))?;
+    let protected = if args.care.delete_excluded {
+        Rules::default()
+    } else {
+        rules
+    };
+    direction(
+        args,
+        json,
+        &destination,
+        Input::places(&sources),
+        &protected,
+    )
+    .await
 }
 
-async fn direction(args: &Args, json: bool, to: &Location, input: Input<'_>) -> anyhow::Result<()> {
+async fn direction(
+    args: &Args,
+    json: bool,
+    to: &Location,
+    input: Input<'_>,
+    protected: &Rules,
+) -> anyhow::Result<()> {
     match to {
-        Location::Local(path) => run_from(args, json, Path::new(path), input).await,
+        Location::Local(path) => {
+            run_from(args, json, Path::new(path), input.protect(protected)).await
+        }
         #[cfg(feature = "cloud")]
         Location::Cloud(path) => {
-            let target = mux::sync::Destination::cloud(path, cp::staging_for(path)).await?;
+            let target =
+                mux::sync::Destination::cloud_filtered(path, cp::staging_for(path), protected)
+                    .await?;
             to_remote(args, json, &target, input).await
         }
         #[cfg(feature = "ssh")]
         Location::Remote(path) => {
-            let target = mux::sync::Destination::ssh(path, &cp::how_to_reach()).await?;
+            let target =
+                mux::sync::Destination::ssh_filtered(path, &cp::how_to_reach(), protected).await?;
             to_remote(args, json, &target, input).await
         }
         _ => misuse("Choose a local, SSH or cloud destination."),
     }
 }
 
-async fn two_way(args: &Args, json: bool, left: &Location, right: &Location) -> anyhow::Result<()> {
+async fn two_way(
+    args: &Args,
+    json: bool,
+    left: &Location,
+    right: &Location,
+    rules: &Rules,
+) -> anyhow::Result<()> {
     let state = mux::sync::Pair::state(left, right).await?;
-    let first = cp::sync_sources(left, None, cp::Listing::Resuming).await?;
-    let second = cp::sync_sources(right, None, cp::Listing::Resuming).await?;
-    let pair = mux::sync::Pair::compare(state, &first, &second).await?;
+    let (mut a, mut b) = (Selection::new(rules), Selection::new(rules));
+    let first = cp::sync_filtered(left, None, cp::Listing::Resuming, &mut a, json).await?;
+    let second = cp::sync_filtered(right, None, cp::Listing::Resuming, &mut b, json).await?;
+    let pair = mux::sync::Pair::compare_filtered(state, (&first, &a), (&second, &b)).await?;
     let mut reverse = args.clone();
     std::mem::swap(&mut reverse.source, &mut reverse.destination);
     for (args, to, input) in [
@@ -169,7 +219,7 @@ async fn two_way(args: &Args, json: bool, left: &Location, right: &Location) -> 
         if !json {
             eprintln!("{} → {}", args.source, args.destination);
         }
-        direction(args, json, to, input).await?;
+        direction(args, json, to, input, rules).await?;
     }
     if !args.dry_run {
         pair.save().context("Could not record the common file hashes. Check the space and permissions in MUX_STAGING.")?;
@@ -286,9 +336,7 @@ fn path_of(tree: Option<&Tree>, entry: Option<usize>) -> Option<&str> {
     Some(tree?.entries().get(entry?)?.path.as_str())
 }
 
-/// Says what there was to do: a line for each path where there was
-/// something, and then how much of each.
-fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
+fn say_steps(json: bool, looked: &Looked) {
     let (plan, wanted, was) = (&looked.plan, &looked.wanted, looked.was.as_ref());
     for planned in &plan.steps {
         if planned.step == Step::Keep {
@@ -308,7 +356,16 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
             println!("{step}\t{path}");
         }
     }
+}
 
+/// Says what there was to do: a line for each path where there was
+/// something, and then how much of each.
+fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
+    if !args.two_way {
+        super::filters::report(json, &args.destination, &looked.excluded);
+    }
+    say_steps(json, looked);
+    let (plan, wanted) = (&looked.plan, &looked.wanted);
     let count = |step| plan.count(step);
     let bytes = plan.bytes(wanted);
     if json {

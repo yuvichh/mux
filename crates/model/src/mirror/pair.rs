@@ -2,6 +2,7 @@
 use super::reconcile::{Action, State, decide};
 use super::{Plan, Step};
 use crate::artifact::{FileDigest, Tree};
+use crate::filter::Selection;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -78,6 +79,27 @@ fn state(file: Option<&FileDigest>, last: Option<&FileDigest>) -> State {
         Some(_) if file == last => State::Original,
         Some(_) => State::Changed,
     }
+}
+
+/// Check both snapshots for names that collide with excluded content
+/// before a transfer starts. Preserve the last known digests of omitted
+/// files so the next unfiltered comparison can recognize one-sided edits.
+pub fn merge_filtered(
+    left: (&Tree, &Files, &Selection),
+    right: (&Tree, &Files, &Selection),
+    last: Files,
+) -> Merge {
+    let mut plan = merge((left.0, left.1), (right.0, right.1), &last);
+    for (source, target) in [(left.0, right.2), (right.0, left.2)] {
+        if let Err(path) = super::protected_parents(source, &target.excluded) {
+            plan.conflicts.push(path);
+        }
+    }
+    plan.common.extend(
+        last.into_iter()
+            .filter(|(name, _)| left.2.rules.excluded_root(name, false).is_some()),
+    );
+    plan
 }
 
 /// Reconcile regular files. Refuse names that could overwrite each other

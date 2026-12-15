@@ -19,7 +19,10 @@ mod trash;
 
 pub use error::{Error, Result};
 pub use folder::Folder;
-pub use index::{Indexed, Scanned, as_kept, as_kept_under, index, measure, scan};
+pub use index::{
+    Indexed, Scanned, as_kept, as_kept_under, index, index_filtered, measure, measure_filtered,
+    scan, scan_filtered,
+};
 pub use trash::{Trash, remove, touch};
 
 use model::location::Protocol;

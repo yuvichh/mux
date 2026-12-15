@@ -3,6 +3,7 @@ use super::{Machine, done, refused};
 use crate::Remote;
 use crate::wire::{Attrs, Kind, Reply, Request, status};
 use model::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree, is_safe_component};
+use model::filter::Selection;
 use model::place::{Failure, Source};
 
 /// A snapshot of the destination, with the connection used to inspect it.
@@ -33,6 +34,20 @@ impl Machine {
     ///
     /// Rejects incomplete listings, a link at the root, or unsupported files.
     pub async fn inventory(&self, path: &str) -> Result<Inventory, Failure> {
+        self.inventory_filtered(path, &mut Selection::default())
+            .await
+    }
+
+    /// Inspect selected paths for a sync.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::inventory`] on the selected paths.
+    pub async fn inventory_filtered(
+        &self,
+        path: &str,
+        selection: &mut Selection,
+    ) -> Result<Inventory, Failure> {
         let root = path.trim_end_matches('/');
         let name = root.rsplit('/').next().unwrap_or_default();
         if !is_safe_component(name) || root.split('/').any(|p| p == "..") {
@@ -43,7 +58,9 @@ impl Machine {
         let tree = match self.lstat(root).await? {
             None => None,
             Some(attrs) if matches!(attrs.kind(), Kind::Directory | Kind::File) => {
-                let remote = Remote::over(self.session.clone(), &self.host, root).await?;
+                let remote =
+                    Remote::over_filtered(self.session.clone(), &self.host, root, selection)
+                        .await?;
                 if remote.skipped() != remote.unfinished() {
                     return Err(Failure::Fatal(
                         "The SSH destination contains unsupported entries. Resolve them before syncing.".into(),

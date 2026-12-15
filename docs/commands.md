@@ -107,6 +107,62 @@ has. Otherwise it is the name the copy is given.
 
 A flag may be written before, between or after the places.
 
+### Filter a folder
+
+In builds after 0.5.0, use `--exclude <PATTERN>` to skip an entry and
+`--include <PATTERN>` to keep an exception. Repeat the flags in the order
+you want them checked. **The first match wins.** Unmatched entries stay
+in the transfer. Each folder you name starts a new root.
+
+```sh
+mux cp ./project gdrive://Backups/ --exclude node_modules/ --exclude .git/ --dry-run
+mux sync ./site server:/srv/site --include access.log --exclude '*.log' --delete --dry-run
+mux send ./photos --include '*/' --include '*.jpg' --exclude '*'
+mux cp ./project peer: --exclude-from ./skip.txt
+```
+
+Quote wildcards so your shell passes them to mux. Patterns use `/` on every
+platform. Names are case-sensitive, including names starting with a dot.
+
+| Pattern | Example | What it matches |
+| --- | --- | --- |
+| Name | `.git` | The name at any depth. |
+| `*` | `*.tmp` | Any run within a single name, including an empty run. |
+| `?` | `part?.zip` | One byte within a name, as in Git. |
+| Leading slash | `/out` | Only the entry at the root. |
+| Internal slash | `src/*.rs` | Rust files immediately inside the top-level src folder. |
+| Trailing slash | `cache/` | Directories named cache at any depth. A link is a separate entry. |
+| `**` between slashes | `src/**/test` | A test entry anywhere under src, including directly under it. |
+| Leading or trailing `**` | `**/log`, `docs/**` | A log entry at any depth, or everything inside docs. |
+
+`--exclude-from <FILE>` inserts a UTF-8 file of exclusions at that point
+in the command. Each nonblank line is one pattern. Lines beginning with
+`#` are comments. Mux reads only the files you specify. Brackets and
+exclamation marks are literal.
+
+These rules work with local, SSH and cloud folders for `cp` and `sync`.
+The root itself is always included, even when it is a single file. Once a
+folder is excluded, mux skips its entire contents. To select only JPEGs
+in the third example, the first rule keeps directories open for traversal.
+A bucket can return all keys together. Mux skips excluded keys before
+reading their contents.
+
+For `send`, `seed` and `cp` to `peer:`, the manifest contains only the
+selected entries. Choose filters when offering a folder. A receiver uses
+the ticket as offered. Web addresses and tickets reject filter flags.
+
+Use `cp --dry-run` or `sync --dry-run` to preview the selection. Excluded
+paths are listed on standard error or as `excluded` events with `--json`.
+An excluded folder gets one line for the whole subtree.
+
+With `sync --delete`, exclusions also protect destination entries and
+the directories needed to hold them. A replacement that would destroy a
+protected entry stops the sync. To remove excluded destination entries
+too, explicitly add `--delete-excluded` alongside `--delete`. Preview the
+result first. The trash and mass deletion checks still apply. Two-way
+sync applies the same filters to both sides and preserves the previous
+comparison for excluded files.
+
 ### What a copy does
 
 - It is written under a name ending `.mux-part` and renamed when it is
@@ -656,6 +712,8 @@ with a tab between the step and the path. `.` is the destination itself.
 | `--dry-run` | Say what would be done, and do none of it. |
 | `--two-way` | Merge files in two existing folders and stop if their edits conflict. |
 | `--delete` | Take away what the destination has and the source has not. Without it nothing is ever removed. |
+| `--include`, `--exclude`, `--exclude-from` | [Filter both listings](#filter-a-folder) before comparing them. |
+| `--delete-excluded` | With `--delete`, also remove excluded entries at the destination. |
 | `--force` | Go on though more than half of what the destination has would be removed. |
 | `--no-trash` | Keep nothing of what is replaced or removed. |
 | `--streams`, `--stall-timeout` | As for `cp`. |
@@ -792,6 +850,7 @@ field away or changes what one means.
 
 | `event` | When | Fields |
 | --- | --- | --- |
+| `excluded` | A filter omitted a file or directory. | `place` being listed and the relative `path` |
 | `start` | A copy begins. | `source` and `destination` as they were typed, `bytes` and `files` to copy |
 | `progress` | From time to time, and when all of it is there. | `bytes` at the destination, `of` how many |
 | `file` | A file is whole and has just been given its final name: it can be opened as the line is read. Small files are made to last several at a time, so their lines can come in groups. Each file that is copied gets one line: a file with no bytes as the copy begins. A file that was there already and is kept gets none. | `path` |
