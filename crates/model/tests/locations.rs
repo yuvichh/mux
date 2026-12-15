@@ -193,10 +193,11 @@ fn remote() -> impl Strategy<Value = (String, Location)> {
         Some(user) => format!("{user}@{host}"),
         None => host,
     });
-    // From the root, from the home folder, the home folder itself, or a
-    // name in the home folder that begins with the sign for it.
+    // Include literal tilde components under both the root and home.
     let path = prop_oneof![
         Just(String::new()),
+        Just("/~".to_owned()),
+        "/~/[^\\x00]{0,16}",
         "/[^\\x00/][^\\x00]{0,16}",
         "[^\\x00/~][^\\x00]{0,16}",
         "~[^\\x00]{0,8}",
@@ -208,7 +209,6 @@ fn remote() -> impl Strategy<Value = (String, Location)> {
             port,
             path: path.clone(),
         };
-        let from_root = path.starts_with('/') || path.is_empty();
         let text = match (port, url) {
             // What begins with the sign for the home folder is written
             // after it, or the sign would be taken for the folder.
@@ -216,10 +216,12 @@ fn remote() -> impl Strategy<Value = (String, Location)> {
             (None, false) => format!("{host}:{path}"),
             (port, _) => {
                 let port = port.map_or(String::new(), |port| format!(":{port}"));
-                let path = if from_root {
-                    path
-                } else {
+                // Only an unmarked absolute path can follow the host as is.
+                let marker = path == "/~" || path.starts_with("/~/");
+                let path = if marker || (!path.is_empty() && !path.starts_with('/')) {
                     format!("/~/{path}")
+                } else {
+                    path
                 };
                 format!("ssh://{host}{port}{path}")
             }
