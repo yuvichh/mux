@@ -126,6 +126,269 @@ impl Store {
             }
         }
     }
+
+    /// Create a directory at `path` (real folder on Drive, directory marker on buckets).
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the path is invalid or the provider refuses.
+    pub async fn mkdir(&self, path: &str) -> Result<(), Failure> {
+        let trimmed = check_cloud_path(path)?;
+        if let Some(drive) = &self.drive {
+            drive.directory(trimmed, true).await?;
+            return Ok(());
+        }
+        let marker = crate::prefix(trimmed);
+        self.operator
+            .create_dir(&marker)
+            .await
+            .map_err(|e| crate::objects::failure(&e, &self.named(trimmed), "created", self.refused))
+    }
+
+    /// Remove an empty directory at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `path` is missing, not a directory, or contains any files.
+    pub async fn rmdir(&self, path: &str) -> Result<(), Failure> {
+        let trimmed = check_cloud_path(path)?;
+        if let Some(drive) = &self.drive {
+            let item = drive.find(trimmed).await?.ok_or_else(|| {
+                Failure::Absent(format!("Nothing is at {}.", self.named(trimmed)))
+            })?;
+            if !item.folder() {
+                return Err(Failure::Fatal(format!(
+                    "{} is not a folder. Use `mux rm` to remove a file.",
+                    self.named(trimmed)
+                )));
+            }
+            if !drive.children(&item.id, None).await?.is_empty() {
+                return Err(Failure::Fatal(format!(
+                    "{} is not empty. Use `mux rm -r` to remove a folder and its contents.",
+                    self.named(trimmed)
+                )));
+            }
+            return drive.remove(&item.id, false).await;
+        }
+        let marker = crate::prefix(trimmed);
+        let listed = match self.operator.list_with(&marker).recursive(true).await {
+            Ok(listed) => listed,
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => Vec::new(),
+            Err(e) => {
+                return Err(crate::objects::failure(
+                    &e,
+                    &self.named(trimmed),
+                    "listed",
+                    self.refused,
+                ));
+            }
+        };
+        if listed
+            .iter()
+            .any(|e| e.path() != marker && e.metadata().is_file())
+        {
+            return Err(Failure::Fatal(format!(
+                "{} is not empty. Use `mux rm -r` to remove a folder and its contents.",
+                self.named(trimmed)
+            )));
+        }
+        let has_marker =
+            listed.iter().any(|e| e.path() == marker) || self.operator.stat(&marker).await.is_ok();
+        if !has_marker {
+            return Err(Failure::Absent(format!(
+                "Nothing is at {}.",
+                self.named(trimmed)
+            )));
+        }
+        self.operator
+            .delete(&marker)
+            .await
+            .map_err(|e| crate::objects::failure(&e, &self.named(trimmed), "removed", self.refused))
+    }
+
+    /// Create an empty file at `path` or update its modification time to `at`
+    /// without truncating existing contents.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `path` is a folder or cannot be written.
+    pub async fn touch(&self, path: &str, at: model::artifact::Timestamp) -> Result<(), Failure> {
+        if path.ends_with('/') {
+            return Err(Failure::Fatal(
+                "Give a file path without a trailing `/` for `mux touch`.".into(),
+            ));
+        }
+        let trimmed = check_cloud_path(path)?;
+        if let Some(drive) = &self.drive {
+            return drive.touch(trimmed, at).await;
+        }
+        if self.is_folder(trimmed).await? {
+            return Err(Failure::Fatal(format!(
+                "{} is a folder. Choose a file path.",
+                self.named(trimmed)
+            )));
+        }
+        let existing = match self.operator.stat(trimmed).await {
+            Ok(meta) if meta.is_file() => Some(meta.content_length()),
+            Ok(_) => None,
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => None,
+            Err(e) => {
+                return Err(crate::objects::failure(
+                    &e,
+                    &self.named(trimmed),
+                    "read",
+                    self.refused,
+                ));
+            }
+        };
+        let body = match existing {
+            Some(len) if len > 0 => self
+                .operator
+                .read(trimmed)
+                .await
+                .map_err(|e| {
+                    crate::objects::failure(&e, &self.named(trimmed), "read", self.refused)
+                })?
+                .to_vec(),
+            _ => Vec::new(),
+        };
+        let capability = self.operator.info().capability();
+        let mut writing = self.operator.writer_with(trimmed);
+        if capability.write_with_user_metadata {
+            let mtime = format!("{}.{:09}", at.seconds, at.nanos);
+            writing = writing.user_metadata([(crate::stored::TIME.to_owned(), mtime)]);
+        }
+        let mut writer = writing.await.map_err(|e| {
+            crate::objects::failure(&e, &self.named(trimmed), "written", self.refused)
+        })?;
+        if !body.is_empty() {
+            writer.write(body).await.map_err(|e| {
+                crate::objects::failure(&e, &self.named(trimmed), "written", self.refused)
+            })?;
+        }
+        writer.close().await.map_err(|e| {
+            crate::objects::failure(&e, &self.named(trimmed), "written", self.refused)
+        })?;
+        Ok(())
+    }
+
+    /// Server-side move within the same Drive or bucket. Returns pairs of
+    /// `(from_path, to_path)` moved (or planned when `dry_run` is true).
+    ///
+    /// # Errors
+    ///
+    /// Fails if `from` is absent, paths overlap, or the provider refuses.
+    pub async fn move_path(
+        &self,
+        from: &str,
+        to: &str,
+        dry_run: bool,
+    ) -> Result<Vec<(String, String)>, Failure> {
+        let from = check_cloud_path(from)?;
+        let to = check_cloud_path(to)?;
+        if from == to {
+            return Ok(Vec::new());
+        }
+        if let Some(drive) = &self.drive {
+            let src = drive
+                .find(from)
+                .await?
+                .ok_or_else(|| Failure::Absent(format!("Nothing is at {}.", self.named(from))))?;
+            if src.folder() && model::mirror::overlap(from, to) {
+                return Err(Failure::Fatal(format!(
+                    "Cannot move {} into itself.",
+                    self.named(from)
+                )));
+            }
+            if !dry_run {
+                drive.move_item(from, to).await?;
+            }
+            return Ok(vec![(self.named(from), self.named(to))]);
+        }
+        let is_file = match self.operator.stat(from).await {
+            Ok(meta) => meta.is_file(),
+            Err(e) if e.kind() == opendal::ErrorKind::NotFound => false,
+            Err(e) => {
+                return Err(crate::objects::failure(
+                    &e,
+                    &self.named(from),
+                    "read",
+                    self.refused,
+                ));
+            }
+        };
+        if is_file {
+            if !dry_run {
+                self.operator.copy(from, to).await.map_err(|e| {
+                    crate::objects::failure(&e, &self.named(from), "moved", self.refused)
+                })?;
+                self.operator.delete(from).await.map_err(|e| {
+                    crate::objects::failure(&e, &self.named(from), "removed", self.refused)
+                })?;
+            }
+            return Ok(vec![(self.named(from), self.named(to))]);
+        }
+        if model::mirror::overlap(from, to) {
+            return Err(Failure::Fatal(format!(
+                "Cannot move {} into itself.",
+                self.named(from)
+            )));
+        }
+        let below = crate::prefix(from);
+        let listed = self
+            .operator
+            .list_with(&below)
+            .recursive(true)
+            .await
+            .map_err(|e| crate::objects::failure(&e, &self.named(from), "listed", self.refused))?;
+        let mut pairs = Vec::new();
+        for entry in &listed {
+            if !entry.metadata().is_file() {
+                continue;
+            }
+            if let Some(suffix) = entry.path().strip_prefix(&below) {
+                let dst = crate::join(to, suffix);
+                pairs.push((entry.path().to_owned(), dst));
+            }
+        }
+        if pairs.is_empty() {
+            return Err(Failure::Absent(format!(
+                "Nothing is at {}.",
+                self.named(from)
+            )));
+        }
+        if !dry_run {
+            for (src_key, dst_key) in &pairs {
+                self.operator.copy(src_key, dst_key).await.map_err(|e| {
+                    crate::objects::failure(&e, &self.named(src_key), "moved", self.refused)
+                })?;
+            }
+            for (src_key, _) in &pairs {
+                self.operator.delete(src_key).await.map_err(|e| {
+                    crate::objects::failure(&e, &self.named(src_key), "removed", self.refused)
+                })?;
+            }
+            let _ = self.operator.delete(&below).await;
+        }
+        Ok(pairs
+            .into_iter()
+            .map(|(a, b)| (self.named(&a), self.named(&b)))
+            .collect())
+    }
+}
+
+fn check_cloud_path(path: &str) -> Result<&str, Failure> {
+    let trimmed = path.trim_matches('/');
+    let name = trimmed.rsplit('/').next().unwrap_or_default();
+    if trimmed.is_empty()
+        || !model::artifact::is_safe_component(name)
+        || trimmed.split('/').any(|p| p == ".." || p == ".")
+    {
+        return Err(Failure::Fatal(
+            "Give a non-empty cloud path without `.` or `..`.".into(),
+        ));
+    }
+    Ok(trimmed)
 }
 
 /// Whether a question to a store that was to be signed with whatever key

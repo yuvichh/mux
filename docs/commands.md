@@ -626,31 +626,60 @@ each other too. There is a `holder` line for each machine the ticket names:
 that did not answer. If the ticket names web addresses, each has an
 `origin` line that says whether a copy would read from it, and if not, why.
 
-## Inspect files and mount folders
+## Inspect, manage and mount places
 
 ```sh
-mux ls gdrive://Projects
+mux ls gdrive://Projects --max-depth 2
+mux du s3://my-bucket/datasets --exclude '*.tmp'
+mux tree ./project --max-depth 2 --exclude target/
 mux cat s3://my-bucket/site/index.html > index.html
-mux hash ./photos
+mux hash ./photos --include '*.jpg' --exclude '*'
 mux check ./photos gdrive://Archive/Photos
+mux mkdir gdrive://Archive/2026 s3://my-bucket/staging
+mux touch ./notes.txt s3://my-bucket/staging/marker
+mux mv ./draft.txt s3://my-bucket/staging/final.txt
+mux rm -r ./scratch --exclude '*.keep' --dry-run
+mux rmdir ./empty-dir
 mkdir -p ./mnt
 mux mount gdrive://Projects ./mnt
 ```
 
-- `mux ls PLACE` lists kind, bytes and relative path recursively.
+- `mux ls PLACE` lists kind, bytes and relative path recursively. Accepts
+  `--max-depth <N>` and `--include` / `--exclude` / `--exclude-from`.
+- `mux du PLACE` prints total bytes, file count and place (plus folder and
+  link counts on standard error and with `--json`). Accepts filter flags.
+- `mux tree PLACE` displays a folder as an indented tree. Accepts
+  `--max-depth <N>` and filter flags. With `--json`, emits `entry` events.
 - `mux cat FILE` streams one file to standard output. With `--json`,
   decode each chunk of base64 separately and concatenate the bytes.
   A failed read can leave partial output. Check the exit status before
   using it.
 - `mux hash PLACE` reads each regular file and prints its SHA-256 and
-  path, separated by a tab. On Google Drive, `mux hash` reuses Drive's
-  `sha256Checksum` without downloading file bytes.
+  path, separated by a tab. Accepts filter flags. On Google Drive,
+  `mux hash` reuses Drive's `sha256Checksum` without downloading file bytes.
 - `mux check LEFT RIGHT` compares paths, types, symbolic link targets and
   file contents. It reads matching-size files on both sides (or reuses
   Google Drive's `sha256Checksum`) and ignores timestamps, permissions and
   sync trash. With `--size-only`, `mux check` compares paths, entry kinds
-  and file sizes without reading file contents. Differences give exit code 1.
-  A comparison stops if the listing is incomplete.
+  and file sizes without reading file contents. Accepts filter flags.
+  Differences give exit code 1. A comparison stops if the listing is
+  incomplete.
+- `mux mkdir PLACE...` creates directories (including missing parents) on
+  local, SSH and cloud places.
+- `mux rmdir PLACE...` removes empty directories on local, SSH and cloud
+  places and stops if a directory still holds files.
+- `mux touch PLACE...` creates an empty file if absent or updates the
+  modification time of an existing file without truncating its bytes.
+- `mux rm PLACE...` removes files or folders on local, SSH and cloud places.
+  Removing a folder requires `--recursive` (`-r`). Accepts `--dry-run` and
+  filter flags; directories holding excluded entries are never removed.
+- `mux mv SOURCE... DESTINATION` moves or renames files and folders across
+  local, SSH and cloud places. Moves within the same local filesystem, SSH
+  server, Google Drive or bucket happen server-side without downloading
+  bytes. Moves across different places or with filters copy and verify the
+  destination first before removing the source, preserving any symbolic
+  links the destination cannot represent. Accepts `--dry-run`, filter
+  flags, `--streams` and `--stall-timeout`.
 - `mux mount PLACE FOLDER` shows a folder read-only through an existing
   empty directory outside the source. Mux lists the tree once and reads
   file ranges on demand. Press Ctrl-C to unmount. Mount again to refresh
@@ -898,7 +927,12 @@ field away or changes what one means.
 | `step` | One thing a sync does, or would do with `--dry-run`. | `step` and `path`, as on standard output without `--json` |
 | `synced` | A sync is finished. | `source`, `destination`, how many paths got each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files added or replaced, `fetched` bytes read from suppliers, `kept` bytes reused in those files, and `trash` holding replacements and deletions (or `null`) |
 | `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files to add or replace, and `stopped` with the reason a safety check would halt the sync or null |
-| `entry` | An item listed by `mux ls`. | `path`, `kind`, `bytes` |
+| `entry` | An item listed by `mux ls` or `mux tree`. | `path`, `kind`, `bytes` |
+| `size` | The totals computed by `mux du`. | `place`, `bytes`, `files`, `folders`, `links` |
+| `created` | A directory created by `mux mkdir`. | `place` |
+| `touched` | A file created or timestamp-updated by `mux touch`. | `place` |
+| `removed` | A path removed (or planned) by `mux rm` or `mux rmdir`. | `path`, `dry_run` |
+| `moved` | A path moved (or planned) by `mux mv`. | `source`, `destination`, `dry_run` |
 | `data` | A piece of a file from `mux cat`. | `base64` |
 | `hash` | A digest from `mux hash`. | `path`, `digest` |
 | `comparison` | A path compared by `mux check`. | `path`, `equal` |

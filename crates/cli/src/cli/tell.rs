@@ -134,6 +134,28 @@ pub(super) enum Line<'a> {
         kind: &'a str,
         bytes: u64,
     },
+    Size {
+        place: &'a str,
+        bytes: u64,
+        files: u64,
+        folders: u64,
+        links: u64,
+    },
+    Created {
+        place: &'a str,
+    },
+    Touched {
+        place: &'a str,
+    },
+    Removed {
+        path: &'a str,
+        dry_run: bool,
+    },
+    Moved {
+        source: &'a str,
+        destination: &'a str,
+        dry_run: bool,
+    },
     Data {
         base64: &'a str,
     },
@@ -404,12 +426,30 @@ mod tests {
         lines
     }
 
-    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 9] {
+    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 14] {
         [
             Line::Entry {
                 path,
                 kind: "file",
                 bytes: 7,
+            },
+            Line::Size {
+                place: source,
+                bytes: 7,
+                files: 1,
+                folders: 0,
+                links: 0,
+            },
+            Line::Created { place: source },
+            Line::Touched { place: source },
+            Line::Removed {
+                path,
+                dry_run: false,
+            },
+            Line::Moved {
+                source,
+                destination: path,
+                dry_run: false,
             },
             Line::Data { base64: "YQ==" },
             Line::Hash {
@@ -460,14 +500,19 @@ mod tests {
             Line::Synced { .. } => 9,
             Line::SyncPlan { .. } => 10,
             Line::Entry { .. } => 11,
-            Line::Data { .. } => 12,
-            Line::Hash { .. } => 13,
-            Line::Comparison { .. } => 14,
-            Line::Mounted { .. } => 15,
-            Line::Protocol { .. } => 16,
-            Line::Id { .. } => 17,
-            Line::Error { .. } => 18,
-            Line::Excluded { .. } => 19,
+            Line::Size { .. } => 12,
+            Line::Created { .. } => 13,
+            Line::Touched { .. } => 14,
+            Line::Removed { .. } => 15,
+            Line::Moved { .. } => 16,
+            Line::Data { .. } => 17,
+            Line::Hash { .. } => 18,
+            Line::Comparison { .. } => 19,
+            Line::Mounted { .. } => 20,
+            Line::Protocol { .. } => 21,
+            Line::Id { .. } => 22,
+            Line::Error { .. } => 23,
+            Line::Excluded { .. } => 24,
         }
     }
 
@@ -521,7 +566,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=19).collect::<Vec<_>>(),
+            (0..=24).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

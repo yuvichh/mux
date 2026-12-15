@@ -3,12 +3,16 @@
 use super::{
     cp::{self, Listing},
     exit::misuse,
+    filters,
     tell::{self, Line, output_error, report},
+    ui,
 };
 use anyhow::{Context, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree};
 use mux::engine::{self, inspect};
+use mux::filter::{Rules, Selection};
+use mux::listing::{depth, summarize, tree_lines};
 use mux::place::{Foreknown, Source};
 use std::io::Write;
 use std::path::Path;
@@ -20,20 +24,18 @@ struct Opened {
     known: Vec<Foreknown>,
 }
 
-async fn open(text: &str, listing: Listing) -> anyhow::Result<Opened> {
+async fn open(text: &str, listing: Listing, rules: &Rules) -> anyhow::Result<Opened> {
     let place = mux::locate(text)?;
+    if !rules.is_empty() && matches!(place, mux::Location::Ticket(_) | mux::Location::Web(_)) {
+        return misuse(
+            "Filters require folder places. Remove the filter flags or inspect a folder.",
+        );
+    }
+    let mut selection = Selection::new(rules);
     let sources = if listing == Listing::Complete {
-        cp::sync_sources(&place, None, cp::Listing::Complete).await?
+        cp::sync_filtered(&place, None, cp::Listing::Complete, &mut selection, false).await?
     } else {
-        cp::read_sources(
-            &place,
-            None,
-            None,
-            &[],
-            listing,
-            &mut mux::filter::Selection::default(),
-        )
-        .await?
+        cp::read_sources(&place, None, None, &[], listing, &mut selection).await?
     };
     let plan = engine::plan(&sources, None, DEFAULT_CHUNK_SIZE).await?;
     let known = plan.known().to_vec();
@@ -53,15 +55,28 @@ fn name<'a>(tree: &'a Tree, path: &'a str) -> &'a str {
     if path.is_empty() { tree.name() } else { path }
 }
 
-pub(super) async fn list(place: &str, json: bool) -> anyhow::Result<()> {
-    let Opened { tree, .. } = open(place, Listing::Available).await?;
+fn kind_word(kind: &EntryKind) -> &'static str {
+    match kind {
+        EntryKind::File { .. } => "file",
+        EntryKind::Directory => "folder",
+        EntryKind::Symlink { .. } => "link",
+    }
+}
+
+pub(super) async fn list(
+    place: &str,
+    max_depth: Option<usize>,
+    filters: &filters::Args,
+    json: bool,
+) -> anyhow::Result<()> {
+    let rules = filters.read()?;
+    let Opened { tree, .. } = open(place, Listing::Available, &rules).await?;
     for entry in tree.entries().iter().skip(usize::from(!tree.is_file())) {
+        if !tree.is_file() && max_depth.is_some_and(|limit| depth(&entry.path) > limit) {
+            continue;
+        }
         let path = name(&tree, &entry.path);
-        let kind = match entry.kind {
-            EntryKind::File { .. } => "file",
-            EntryKind::Directory => "folder",
-            EntryKind::Symlink { .. } => "link",
-        };
+        let kind = kind_word(&entry.kind);
         let bytes = entry.size();
         report(
             json,
@@ -72,8 +87,110 @@ pub(super) async fn list(place: &str, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(super) async fn du(place: &str, filters: &filters::Args, json: bool) -> anyhow::Result<()> {
+    let rules = filters.read()?;
+    let Opened { tree, .. } = open(place, Listing::Available, &rules).await?;
+    let summary = summarize(&tree);
+    report(
+        json,
+        &Line::Size {
+            place,
+            bytes: summary.bytes,
+            files: summary.files,
+            folders: summary.folders,
+            links: summary.links,
+        },
+        format_args!("{}\t{}\t{place}", summary.bytes, summary.files),
+    )?;
+    if !json {
+        let links = (summary.links > 0).then(|| {
+            format!(
+                ", {}",
+                ui::plural(usize::try_from(summary.links).unwrap_or(usize::MAX), "link")
+            )
+        });
+        eprintln!(
+            "total    {}  ({}, {}{})",
+            ui::bytes(summary.bytes),
+            ui::plural(usize::try_from(summary.files).unwrap_or(usize::MAX), "file"),
+            ui::plural(
+                usize::try_from(summary.folders).unwrap_or(usize::MAX),
+                "folder"
+            ),
+            links.as_deref().unwrap_or("")
+        );
+    }
+    Ok(())
+}
+
+pub(super) async fn tree(
+    place: &str,
+    max_depth: Option<usize>,
+    filters: &filters::Args,
+    json: bool,
+) -> anyhow::Result<()> {
+    let rules = filters.read()?;
+    let Opened { tree, .. } = open(place, Listing::Available, &rules).await?;
+    if tree.is_file() {
+        let entry = &tree.entries()[0];
+        let path = name(&tree, &entry.path);
+        report(
+            json,
+            &Line::Entry {
+                path,
+                kind: kind_word(&entry.kind),
+                bytes: entry.size(),
+            },
+            format_args!("{path}"),
+        )?;
+        return Ok(());
+    }
+    let rows = tree_lines(&tree, max_depth);
+    if json {
+        for row in &rows {
+            let entry = &tree.entries()[row.entry];
+            report(
+                true,
+                &Line::Entry {
+                    path: &entry.path,
+                    kind: kind_word(&entry.kind),
+                    bytes: entry.size(),
+                },
+                format_args!(""),
+            )?;
+        }
+        return Ok(());
+    }
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{}/", tree.name()).map_err(|e| output_error(&e))?;
+    let (mut files, mut folders) = (0usize, 0usize);
+    for row in &rows {
+        let entry = &tree.entries()[row.entry];
+        match &entry.kind {
+            EntryKind::Directory => {
+                folders += 1;
+                writeln!(out, "{}{}/", row.prefix, row.name)
+            }
+            EntryKind::File { .. } => {
+                files += 1;
+                writeln!(out, "{}{}", row.prefix, row.name)
+            }
+            EntryKind::Symlink { target } => {
+                writeln!(out, "{}{} -> {target}", row.prefix, row.name)
+            }
+        }
+        .map_err(|e| output_error(&e))?;
+    }
+    eprintln!(
+        "{}, {}",
+        ui::plural(folders, "folder"),
+        ui::plural(files, "file")
+    );
+    Ok(())
+}
+
 pub(super) async fn cat(place: &str, json: bool) -> anyhow::Result<()> {
-    let Opened { source, tree, .. } = open(place, Listing::Available).await?;
+    let Opened { source, tree, .. } = open(place, Listing::Available, &Rules::default()).await?;
     if !tree.is_file() {
         return misuse("cat reads one file. Use mux ls to find its path.");
     }
@@ -96,12 +213,13 @@ pub(super) async fn cat(place: &str, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) async fn hash(place: &str, json: bool) -> anyhow::Result<()> {
+pub(super) async fn hash(place: &str, filters: &filters::Args, json: bool) -> anyhow::Result<()> {
+    let rules = filters.read()?;
     let Opened {
         source,
         tree,
         known,
-    } = open(place, Listing::Available).await?;
+    } = open(place, Listing::Available, &rules).await?;
     for (file, entry) in tree
         .entries()
         .iter()
@@ -128,10 +246,12 @@ pub(super) async fn check(
     left: &str,
     right: &str,
     size_only: bool,
+    filters: &filters::Args,
     json: bool,
 ) -> anyhow::Result<()> {
-    let a = open(left, Listing::Complete).await?;
-    let b = open(right, Listing::Complete).await?;
+    let rules = filters.read()?;
+    let a = open(left, Listing::Complete, &rules).await?;
+    let b = open(right, Listing::Complete, &rules).await?;
     let equal = inspect::compare_with(
         (a.source.as_ref(), &a.tree, &a.known),
         (b.source.as_ref(), &b.tree, &b.known),
@@ -168,7 +288,7 @@ pub(super) async fn mount(
         {
             return misuse("Choose an empty mount point outside the source folder.");
         }
-        let Opened { source, tree, .. } = open(place, Listing::Mount).await?;
+        let Opened { source, tree, .. } = open(place, Listing::Mount, &Rules::default()).await?;
         let ready = || {
             let path = folder.to_string_lossy();
             if json {

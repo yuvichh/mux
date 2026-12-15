@@ -202,6 +202,20 @@ impl Inventory {
                 "Cannot remove the sync root. Choose a path inside it.".into(),
             ));
         }
+        self.remove_checked(path).await
+    }
+
+    /// Remove the listed root itself (a single file, or a now-empty root
+    /// directory). Used by `mux rm`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses changed files and nonempty directories.
+    pub async fn remove_root(&self) -> Result<(), Failure> {
+        self.remove_checked("").await
+    }
+
+    async fn remove_checked(&self, path: &str) -> Result<(), Failure> {
         let (target, directory) = self.checked(path).await?;
         let request = if directory {
             Request::Rmdir(target.as_bytes())

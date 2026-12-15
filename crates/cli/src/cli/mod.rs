@@ -6,6 +6,7 @@ mod exit;
 mod files;
 mod filters;
 mod get;
+mod manage;
 #[cfg(test)]
 mod page;
 mod probe;
@@ -215,12 +216,58 @@ enum Command {
     Cp(cp::Args),
     /// Make a folder hold what a place holds
     Sync(sync::Args),
+    /// Move or rename files and folders between places
+    #[command(override_usage = "mux mv [OPTIONS] <SOURCE>... <DESTINATION>")]
+    Mv(manage::MvArgs),
+    /// Remove files or folders from a local, SSH or cloud place
+    Rm(manage::RmArgs),
+    /// Create directories at one or more local, SSH or cloud places
+    Mkdir {
+        #[arg(required = true, value_name = "PLACE")]
+        places: Vec<String>,
+    },
+    /// Remove empty directories at one or more local, SSH or cloud places
+    Rmdir {
+        #[arg(required = true, value_name = "PLACE")]
+        places: Vec<String>,
+    },
+    /// Create an empty file or update its modification time
+    Touch {
+        #[arg(required = true, value_name = "PLACE")]
+        places: Vec<String>,
+    },
     /// List paths and sizes recursively
-    Ls { place: String },
+    Ls {
+        place: String,
+        /// Maximum directory depth to list (1 lists immediate children)
+        #[arg(long, value_name = "N")]
+        max_depth: Option<usize>,
+        #[command(flatten)]
+        filters: filters::Args,
+    },
+    /// Count files, folders and total bytes recursively
+    Du {
+        place: String,
+        #[command(flatten)]
+        filters: filters::Args,
+    },
+    /// Display a folder as an indented tree
+    Tree {
+        place: String,
+        /// Maximum directory depth to display (1 shows immediate children)
+        #[arg(long, value_name = "N")]
+        max_depth: Option<usize>,
+        #[command(flatten)]
+        filters: filters::Args,
+    },
     /// Stream one file to standard output
     Cat { place: String },
     /// Compute the SHA-256 of each file
-    Hash { place: String },
+    Hash {
+        place: String,
+        #[command(flatten)]
+        filters: filters::Args,
+    },
     /// Compare two files or trees by content
     Check {
         left: String,
@@ -228,6 +275,8 @@ enum Command {
         /// Compare paths, entry kinds and file sizes without reading file contents
         #[arg(long)]
         size_only: bool,
+        #[command(flatten)]
+        filters: filters::Args,
     },
     /// Mount a folder read-only on Linux or macOS until interrupted
     Mount {
@@ -288,14 +337,30 @@ pub(crate) fn main() -> ExitCode {
 
 async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command {
-        Command::Ls { place } => files::list(&place, cli.json).await,
+        Command::Mv(args) => manage::mv(&args, cli.json).await,
+        Command::Rm(args) => manage::rm(&args, cli.json).await,
+        Command::Mkdir { places } => manage::mkdir(&places, cli.json).await,
+        Command::Rmdir { places } => manage::rmdir(&places, cli.json).await,
+        Command::Touch { places } => manage::touch(&places, cli.json).await,
+        Command::Ls {
+            place,
+            max_depth,
+            filters,
+        } => files::list(&place, max_depth, &filters, cli.json).await,
+        Command::Du { place, filters } => files::du(&place, &filters, cli.json).await,
+        Command::Tree {
+            place,
+            max_depth,
+            filters,
+        } => files::tree(&place, max_depth, &filters, cli.json).await,
         Command::Cat { place } => files::cat(&place, cli.json).await,
-        Command::Hash { place } => files::hash(&place, cli.json).await,
+        Command::Hash { place, filters } => files::hash(&place, &filters, cli.json).await,
         Command::Check {
             left,
             right,
             size_only,
-        } => files::check(&left, &right, size_only, cli.json).await,
+            filters,
+        } => files::check(&left, &right, size_only, &filters, cli.json).await,
         Command::Mount {
             place,
             folder,

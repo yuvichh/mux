@@ -15,7 +15,7 @@ pub use inventory::Inventory;
 use crate::remote::{Options, reach};
 use crate::session::{Asked, Session};
 use crate::wire::{self, Attrs, Kind, Reply, Request, status};
-use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Tree};
+use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Timestamp, Tree, is_safe_component};
 use model::assembly::Assembly;
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
@@ -85,6 +85,200 @@ impl Machine {
             other => Err(refused(&other, "look at", &format!("{}:{path}", self.host))),
         }
     }
+
+    async fn lstat_opt(&self, path: &str) -> Result<Option<Attrs>, Failure> {
+        match self
+            .session
+            .ask(&Request::Lstat(path.as_bytes()))
+            .answer()
+            .await?
+        {
+            Reply::Attrs(found) => Ok(Some(found)),
+            Reply::Status { code, .. } if code == status::NO_SUCH_FILE => Ok(None),
+            other => Err(refused(&other, "inspect", &format!("{}:{path}", self.host))),
+        }
+    }
+
+    /// Create `path` and any missing parent directories on the remote host.
+    ///
+    /// # Errors
+    ///
+    /// Fails on unsafe paths, if a non-directory blocks the path, or on SFTP errors.
+    pub async fn mkdir(&self, path: &str) -> Result<(), Failure> {
+        let trimmed = check_remote_path(path)?;
+        let absolute = trimmed.starts_with('/');
+        let mut current = if absolute {
+            String::from("/")
+        } else {
+            String::new()
+        };
+        for part in trimmed.split('/').filter(|p| !p.is_empty()) {
+            if !current.is_empty() && !current.ends_with('/') {
+                current.push('/');
+            }
+            current.push_str(part);
+            match self.lstat_opt(&current).await? {
+                Some(attrs) if attrs.kind() == Kind::Directory => {}
+                Some(_) => {
+                    return Err(Failure::Fatal(format!(
+                        "{}:{current} already exists and is not a directory.",
+                        self.host
+                    )));
+                }
+                None => {
+                    let reply = self
+                        .session
+                        .ask(&Request::Mkdir(current.as_bytes()))
+                        .answer()
+                        .await?;
+                    done(
+                        &reply,
+                        "create directory",
+                        &format!("{}:{current}", self.host),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove an empty directory at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `path` is missing, not a directory, or not empty.
+    pub async fn rmdir(&self, path: &str) -> Result<(), Failure> {
+        let trimmed = check_remote_path(path)?;
+        match self.lstat_opt(trimmed).await? {
+            None => {
+                return Err(Failure::Absent(format!(
+                    "Nothing is at {}:{trimmed}.",
+                    self.host
+                )));
+            }
+            Some(attrs) if attrs.kind() != Kind::Directory => {
+                return Err(Failure::Fatal(format!(
+                    "{}:{trimmed} is not a directory. Use `mux rm` to remove a file.",
+                    self.host
+                )));
+            }
+            Some(_) => {}
+        }
+        let reply = self
+            .session
+            .ask(&Request::Rmdir(trimmed.as_bytes()))
+            .answer()
+            .await?;
+        done(
+            &reply,
+            "remove directory",
+            &format!("{}:{trimmed}", self.host),
+        )
+    }
+
+    /// Create an empty file at `path` or update its modification time to `at`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `path` is a directory, missing its parent, or cannot be written.
+    pub async fn touch(&self, path: &str, at: Timestamp) -> Result<(), Failure> {
+        if path.ends_with('/') {
+            return Err(Failure::Fatal(
+                "Give a file path without a trailing `/` for `mux touch`.".into(),
+            ));
+        }
+        let trimmed = check_remote_path(path)?;
+        let secs = u32::try_from(at.seconds).unwrap_or(0);
+        let attrs = Attrs {
+            modified: Some(secs),
+            ..Attrs::default()
+        };
+        let place = format!("{}:{trimmed}", self.host);
+        match self.lstat_opt(trimmed).await? {
+            Some(found) if found.kind() == Kind::Directory => Err(Failure::Fatal(format!(
+                "{place} is a directory. Choose a file path."
+            ))),
+            Some(_) => {
+                let reply = self
+                    .session
+                    .ask(&Request::Setstat {
+                        path: trimmed.as_bytes(),
+                        attrs,
+                    })
+                    .answer()
+                    .await?;
+                done(&reply, "update timestamp on", &place)
+            }
+            None => {
+                let handle = match self
+                    .session
+                    .ask(&Request::Create(trimmed.as_bytes()))
+                    .answer()
+                    .await?
+                {
+                    Reply::Handle(handle) => handle,
+                    other => return Err(refused(&other, "create", &place)),
+                };
+                let set = self
+                    .session
+                    .ask(&Request::Fsetstat {
+                        handle: &handle,
+                        attrs,
+                    })
+                    .answer()
+                    .await?;
+                self.session.send(&Request::Close(&handle));
+                done(&set, "update timestamp on", &place)
+            }
+        }
+    }
+
+    /// Rename `from` to `to` on the remote host using atomic replace when
+    /// supported by the server.
+    ///
+    /// # Errors
+    ///
+    /// Fails if either path is unsafe, `from` is missing, or the server refuses.
+    pub async fn rename(&self, from: &str, to: &str) -> Result<(), Failure> {
+        let from = check_remote_path(from)?;
+        let to = check_remote_path(to)?;
+        if from == to {
+            return Ok(());
+        }
+        if self.lstat_opt(from).await?.is_none() {
+            return Err(Failure::Absent(format!(
+                "Nothing is at {}:{from}.",
+                self.host
+            )));
+        }
+        let request = if self.session.greeting().replaces {
+            Request::Replace {
+                from: from.as_bytes(),
+                to: to.as_bytes(),
+            }
+        } else {
+            Request::Rename {
+                from: from.as_bytes(),
+                to: to.as_bytes(),
+            }
+        };
+        let reply = self.session.ask(&request).answer().await?;
+        done(&reply, "move", &format!("{}:{from} to {to}", self.host))
+    }
+}
+
+fn check_remote_path(path: &str) -> Result<&str, Failure> {
+    let trimmed = path.trim_end_matches('/');
+    let name = trimmed.rsplit('/').next().unwrap_or_default();
+    if trimmed.is_empty()
+        || !is_safe_component(name)
+        || trimmed.split('/').any(|p| p == ".." || p == ".")
+    {
+        return Err(Failure::Fatal(
+            "Give a named remote path without `.` or `..` traversal.".into(),
+        ));
+    }
+    Ok(trimmed)
 }
 
 /// A tree's files in a folder on a machine reached by SSH.

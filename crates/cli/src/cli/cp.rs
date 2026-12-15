@@ -464,14 +464,6 @@ impl Listing {
 
 /// Sync never copies a previous sync's trash. With --delete an incomplete
 /// source cannot safely establish that a destination file is extra.
-pub(super) async fn sync_sources(
-    location: &Location,
-    to: Option<&str>,
-    mode: Listing,
-) -> anyhow::Result<Vec<Arc<dyn Source>>> {
-    sync_filtered(location, to, mode, &mut Selection::default(), false).await
-}
-
 pub(super) async fn sync_filtered(
     location: &Location,
     to: Option<&str>,
@@ -1268,7 +1260,7 @@ impl Copy<'_> {
 /// Where a copy goes, as `cp` has it: into `to` if that is a folder or is
 /// written as one, under the name the source has. And otherwise at `to`
 /// itself, which is then the name the copy is given.
-fn destination(to: &str) -> (PathBuf, Option<String>) {
+pub(super) fn destination(to: &str) -> (PathBuf, Option<String>) {
     let path = Path::new(to);
     let written_as_folder = to.ends_with(['/', MAIN_SEPARATOR]) || to == "." || to == "..";
     if written_as_folder || path.is_dir() {
