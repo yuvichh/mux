@@ -983,7 +983,7 @@ struct Found {
 /// Makes sure `path` is a directory, creating it if nothing is there. A link
 /// to a directory does not count: what is written under it would land
 /// somewhere else.
-fn ensure_directory(path: &Path) -> Result<()> {
+pub(crate) fn ensure_directory(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
         Ok(found) if found.is_dir() => Ok(()),
         Ok(_) => Err(Error::new(

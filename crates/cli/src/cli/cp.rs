@@ -52,6 +52,14 @@ pub(super) struct Args {
     #[arg(long, default_value_t = 60, value_name = "SECONDS")]
     stall_timeout: u64,
 
+    /// Cap average transfer speed (e.g. 500K, 10M, 2MB/s)
+    #[arg(long, value_name = "RATE", value_parser = mux::filter::parse_rate)]
+    bwlimit: Option<u64>,
+
+    /// Follow symbolic links on local and SSH sources and copy their targets
+    #[arg(short = 'L', long)]
+    copy_links: bool,
+
     /// Say what would be copied, and copy nothing
     #[arg(long)]
     dry_run: bool,
@@ -84,6 +92,7 @@ pub(super) struct Get {
     pub(super) seed: bool,
     pub(super) max_peers: usize,
     pub(super) stall_timeout: u64,
+    pub(super) bwlimit: Option<u64>,
     pub(super) reach: Reach,
     pub(super) sharing: Sharing,
 }
@@ -107,6 +116,8 @@ impl Args {
             mirror: Vec::new(),
             streams: 8,
             stall_timeout: told.stall_timeout,
+            bwlimit: told.bwlimit,
+            copy_links: false,
             dry_run: false,
             seed: told.seed,
             max_peers: told.max_peers,
@@ -369,6 +380,9 @@ async fn keep_offering(
             let offered = seed::Offered {
                 path: &copy.path,
                 rules,
+                // -L applies to the input only. Do not follow pre-existing
+                // links in the destination when offering the result.
+                follow_links: false,
                 json,
                 chunk_size: DEFAULT_CHUNK_SIZE,
                 origins: copy.origin.as_slice(),
@@ -387,6 +401,11 @@ async fn keep_offering(
 /// `mux cp PATH... peer:`: offers the paths to other machines, as `mux
 /// seed` does, until it is stopped.
 async fn offer(args: Args, json: bool, key: Option<&Path>) -> anyhow::Result<()> {
+    if args.bwlimit.is_some() {
+        return misuse(
+            "Set --bwlimit on the receiving command, or omit it when offering to `peer:`.",
+        );
+    }
     if args.dry_run {
         return misuse(
             "--dry-run has nothing to say of `peer:`: offering changes nothing on this machine",
@@ -417,7 +436,13 @@ async fn offer(args: Args, json: bool, key: Option<&Path>) -> anyhow::Result<()>
         }
     }
     seed::run(
-        seed::Args::of(paths, args.reach, args.sharing, args.filters),
+        seed::Args::of(
+            paths,
+            args.reach,
+            args.sharing,
+            args.filters,
+            args.copy_links,
+        ),
         key,
         json,
     )
@@ -860,7 +885,7 @@ impl Copy<'_> {
     /// the path that was written, if anything was.
     async fn run(&self, source: &Location) -> anyhow::Result<Option<PathBuf>> {
         let args = self.args;
-        let mut selection = Selection::new(self.rules);
+        let mut selection = Selection::with_links(self.rules, args.copy_links);
         let sources = read_sources(
             source,
             Some(self.to),
@@ -969,6 +994,7 @@ impl Copy<'_> {
         let limits = DownloadOptions {
             max_peers: args.max_peers,
             stall_timeout: Duration::from_secs(args.stall_timeout),
+            bandwidth_limit: args.bwlimit,
         };
         let showing = Shown::new(self.json, self.from, self.to, folder);
         showing.copying(artifact.tree());
@@ -1019,6 +1045,7 @@ impl Copy<'_> {
             max_suppliers: self.args.max_peers,
             requests_per_supplier: self.args.streams.max(1),
             stall_timeout: Duration::from_secs(self.args.stall_timeout),
+            bandwidth_limit: self.args.bwlimit,
         };
         let result = found
             .fetch_into(node, place.clone(), limits, showing.observer())
@@ -1109,6 +1136,7 @@ impl Copy<'_> {
         let limits = engine::Options {
             requests_per_supplier: self.args.streams.max(1),
             stall_timeout: Duration::from_secs(self.args.stall_timeout),
+            bandwidth_limit: self.args.bwlimit,
             ..engine::Options::default()
         };
         let started = Instant::now();

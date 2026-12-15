@@ -119,14 +119,7 @@ impl Remote {
     ) -> Result<Self, Failure> {
         let place = format!("{host}:{path}");
         let asked = if path.is_empty() { "." } else { path };
-        let resolved = session
-            .ask(&Request::Realpath(asked.as_bytes()))
-            .answer()
-            .await?;
-        let root = match resolved {
-            Reply::Name(mut names) if names.len() == 1 => text(names.remove(0).name, &place)?,
-            other => return Err(refused(&other, &place)),
-        };
+        let root = realpath(&session, asked, &place).await?;
         let attrs = match session
             .ask(&Request::Stat(root.as_bytes()))
             .answer()
@@ -193,6 +186,10 @@ impl Remote {
             skipped: listed.skipped,
             unfinished: listed.unfinished,
         })))
+    }
+
+    pub(crate) fn root(&self) -> &str {
+        &self.0.found[0].path
     }
 
     /// How many things were left out: devices, sockets and the like, links
@@ -325,13 +322,23 @@ fn refused(reply: &Reply, place: &str) -> Failure {
 struct Listing {
     /// Each entry: its path in the tree, what it is, and where it is.
     entries: Vec<(String, EntryKind, Found)>,
+    /// Subdirectories to recurse into, with their canonical ancestor chain.
+    subdirs: Vec<Folder>,
     excluded: Vec<String>,
     skipped: usize,
     unfinished: usize,
 }
 
-/// A directory still to be listed: its path in the tree, and where it is.
-type Folder = (String, String);
+/// A directory still to be listed: its path in the tree, where it is, and
+/// canonical ancestors when following symbolic links.
+type Folder = (String, String, Vec<String>);
+
+fn modified_ts(attrs: &Attrs) -> Option<Timestamp> {
+    attrs.modified.map(|seconds| Timestamp {
+        seconds: i64::from(seconds),
+        nanos: 0,
+    })
+}
 
 impl Listing {
     /// Lists the folder at `root` and every folder in it, several at a
@@ -343,16 +350,24 @@ impl Listing {
         host: &str,
         selection: &mut Selection,
     ) -> Result<(), Failure> {
-        let mut waiting: Vec<Folder> = vec![(String::new(), root.to_owned())];
+        let follow = selection.follow_links;
+        let initial = if follow {
+            vec![root.to_owned()]
+        } else {
+            Vec::new()
+        };
+        let mut waiting: Vec<Folder> = vec![(String::new(), root.to_owned(), initial)];
         let mut listing = JoinSet::new();
         loop {
             while listing.len() < LISTED_AT_ONCE {
-                let Some((path, at)) = waiting.pop() else {
+                let Some((path, at, ancestors)) = waiting.pop() else {
                     break;
                 };
                 let (session, host) = (session.clone(), host.to_owned());
                 let rules = selection.rules.clone();
-                listing.spawn(async move { list(&session, &path, &at, &host, &rules).await });
+                listing.spawn(async move {
+                    list(&session, &path, &at, &host, &rules, follow, &ancestors).await
+                });
             }
             let Some(listed) = listing.join_next().await else {
                 return Ok(());
@@ -362,12 +377,8 @@ impl Listing {
             selection.excluded.extend(listed.excluded);
             self.skipped += listed.skipped;
             self.unfinished += listed.unfinished;
-            for (path, kind, found) in listed.entries {
-                if kind == EntryKind::Directory {
-                    waiting.push((path.clone(), found.path.clone()));
-                }
-                self.entries.push((path, kind, found));
-            }
+            waiting.extend(listed.subdirs);
+            self.entries.extend(listed.entries);
         }
     }
 }
@@ -379,32 +390,13 @@ async fn list(
     at: &str,
     host: &str,
     rules: &model::filter::Rules,
+    follow_links: bool,
+    ancestors: &[String],
 ) -> Result<Listing, Failure> {
     let place = format!("{host}:{at}");
-    let handle = match session
-        .ask(&Request::Opendir(at.as_bytes()))
-        .answer()
-        .await?
-    {
-        Reply::Handle(handle) => Opened { session, handle },
-        other => return Err(refused(&other, &place)),
-    };
-    let mut names: Vec<Named> = Vec::new();
-    loop {
-        match session
-            .ask(&Request::Readdir(&handle.handle))
-            .answer()
-            .await?
-        {
-            Reply::Name(more) => names.extend(more),
-            Reply::Status { code, .. } if code == status::EOF => break,
-            other => return Err(refused(&other, &place)),
-        }
-    }
-    drop(handle);
-
+    let names = directory_entries(session, at, &place).await?;
     let mut listed = Listing::default();
-    for Named { name, attrs } in names {
+    for Named { name, mut attrs } in names {
         if name == b"." || name == b".." {
             continue;
         }
@@ -419,6 +411,17 @@ async fn list(
         } else {
             format!("{path}/{name}")
         };
+        let there = format!("{}/{name}", at.trim_end_matches('/'));
+        let mut followed_real: Option<String> = None;
+        if follow_links && attrs.kind() == Kind::Link {
+            if rules.excludes(&inside, true) && rules.excludes(&inside, false) {
+                listed.excluded.push(inside);
+                continue;
+            }
+            let (resolved, real) = resolve_link(session, host, &there).await?;
+            attrs = resolved;
+            followed_real = real;
+        }
         if rules.excludes(&inside, attrs.kind() == Kind::Directory) {
             listed.excluded.push(inside);
             continue;
@@ -430,14 +433,39 @@ async fn list(
             listed.unfinished += usize::from(attrs.kind() == Kind::File);
             continue;
         }
-        let there = format!("{}/{name}", at.trim_end_matches('/'));
         // Anything else is a device, a socket or a pipe, and a link is
         // kept only if it stays inside the folder.
         let kind = match attrs.kind() {
-            Kind::Directory => Some(EntryKind::Directory),
-            Kind::File => Some(EntryKind::File {
-                size: size_of(&attrs, &format!("{host}:{there}"))?,
-            }),
+            Kind::Directory => {
+                let next_ancestors = if follow_links {
+                    let canon = followed_real.unwrap_or_else(|| {
+                        let base = ancestors.last().map_or(at, String::as_str);
+                        format!("{}/{name}", base.trim_end_matches('/'))
+                    });
+                    if ancestors.contains(&canon) {
+                        return Err(Failure::Fatal(format!(
+                            "{host}:{there} is a symbolic link loop. Remove the cycle or omit --copy-links."
+                        )));
+                    }
+                    let mut next = ancestors.to_vec();
+                    next.push(canon);
+                    next
+                } else {
+                    Vec::new()
+                };
+                listed
+                    .subdirs
+                    .push((inside.clone(), there.clone(), next_ancestors));
+                Some(EntryKind::Directory)
+            }
+            Kind::File => {
+                let size = size_of(&attrs, &format!("{host}:{there}"))?;
+                if rules.excludes_file(size, modified_ts(&attrs)) {
+                    listed.excluded.push(inside);
+                    continue;
+                }
+                Some(EntryKind::File { size })
+            }
             Kind::Link => target(session, &there, &inside)
                 .await?
                 .map(|target| EntryKind::Symlink { target }),
@@ -452,6 +480,74 @@ async fn list(
             .push((inside, kind, Found { path: there, attrs }));
     }
     Ok(listed)
+}
+
+async fn directory_entries(
+    session: &Session,
+    at: &str,
+    place: &str,
+) -> Result<Vec<Named>, Failure> {
+    let handle = match session
+        .ask(&Request::Opendir(at.as_bytes()))
+        .answer()
+        .await?
+    {
+        Reply::Handle(handle) => Opened { session, handle },
+        other => return Err(refused(&other, place)),
+    };
+    let mut names = Vec::new();
+    loop {
+        match session
+            .ask(&Request::Readdir(&handle.handle))
+            .answer()
+            .await?
+        {
+            Reply::Name(more) => names.extend(more),
+            Reply::Status { code, .. } if code == status::EOF => return Ok(names),
+            other => return Err(refused(&other, place)),
+        }
+    }
+}
+
+/// Return the target metadata and, for a directory, its canonical name.
+async fn resolve_link(
+    session: &Session,
+    host: &str,
+    there: &str,
+) -> Result<(Attrs, Option<String>), Failure> {
+    let place = format!("{host}:{there}");
+    let attrs = match session
+        .ask(&Request::Stat(there.as_bytes()))
+        .answer()
+        .await?
+    {
+        Reply::Attrs(resolved) => resolved,
+        Reply::Status { code, .. } if code == status::NO_SUCH_FILE => {
+            return Err(Failure::Fatal(format!(
+                "{place} is a broken symbolic link. Fix its target or omit --copy-links."
+            )));
+        }
+        other => return Err(refused(&other, &place)),
+    };
+    if attrs.kind() != Kind::Directory {
+        return Ok((attrs, None));
+    }
+    Ok((attrs, Some(realpath(session, there, &place).await?)))
+}
+
+pub(crate) async fn realpath(
+    session: &Session,
+    path: &str,
+    place: &str,
+) -> Result<String, Failure> {
+    match session
+        .ask(&Request::Realpath(path.as_bytes()))
+        .answer()
+        .await?
+    {
+        Reply::Name(mut names) if names.len() == 1 => text(names.remove(0).name, place),
+        other => Err(refused(&other, place)),
+    }
 }
 
 /// Where the link at `there` points, if its target stays inside the tree.

@@ -58,6 +58,8 @@ pub struct Options {
     pub requests_per_supplier: usize,
     /// Give up when next to nothing has arrived for this long.
     pub stall_timeout: Duration,
+    /// Optional cap on average transfer throughput, in bytes per second.
+    pub bandwidth_limit: Option<u64>,
 }
 
 impl Default for Options {
@@ -66,6 +68,7 @@ impl Default for Options {
             max_suppliers: 8,
             requests_per_supplier: 8,
             stall_timeout: Duration::from_secs(60),
+            bandwidth_limit: None,
         }
     }
 }
@@ -299,6 +302,41 @@ struct Run {
     /// It is kept here because whoever was waiting for the chunk to be
     /// stored may have been stopped before it could pass the failure on.
     failed: Mutex<Option<Failure>>,
+    /// Shared pacer when [`Options::bandwidth_limit`] is set.
+    limiter: Option<Limiter>,
+}
+
+/// One token bucket shared by every pipeline. Credit is measured in time:
+/// it starts empty and can accumulate at most a chunk while a read runs.
+struct Limiter {
+    rate: u64,
+    spent_until: tokio::sync::Mutex<Instant>,
+}
+
+impl Limiter {
+    fn new(rate: u64) -> Self {
+        Self {
+            rate: rate.max(1),
+            spent_until: tokio::sync::Mutex::new(Instant::now()),
+        }
+    }
+
+    async fn wait(&self, bytes: u64, run: &Run) {
+        if bytes == 0 {
+            return;
+        }
+        let nanos = (u128::from(bytes) * 1_000_000_000).div_ceil(u128::from(self.rate));
+        let cost = Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX));
+        // Queue in arrival order. Charge only on admission so cancelling a
+        // waiting pipeline leaves no debt for the remaining suppliers.
+        let mut spent = self.spent_until.lock().await;
+        let deadline = (*spent + cost).max(Instant::now());
+        while Instant::now() < deadline {
+            tokio::time::sleep_until(deadline.min(Instant::now() + MANAGER_TICK)).await;
+            run.progressed();
+        }
+        *spent = deadline;
+    }
 }
 
 impl Run {
@@ -314,6 +352,7 @@ impl Run {
             let wake = wake.clone();
             move || wake.notify_waiters()
         });
+        let limiter = options.bandwidth_limit.map(Limiter::new);
         Arc::new(Self {
             store,
             me,
@@ -329,6 +368,7 @@ impl Run {
             last_progress: Mutex::new(Instant::now()),
             crowded: AtomicBool::new(false),
             failed: Mutex::new(None),
+            limiter,
         })
     }
 
@@ -380,6 +420,13 @@ impl Run {
 
     fn is_complete(&self) -> bool {
         self.claims.is_complete()
+    }
+
+    fn chunk_bytes(&self, index: u64) -> u64 {
+        self.store
+            .tree()
+            .locate(index)
+            .map_or(0, |at| u64::from(at.len))
     }
 
     /// Records that there was progress: a chunk was stored, or enough of
@@ -806,19 +853,37 @@ struct Pipeline {
     stream: Option<Stream>,
 }
 
+impl Pipeline {
+    fn reserve(&self, micros_each: u64) -> Option<Reserved> {
+        let size = match (&self.paced, self.in_order) {
+            (Some(_), _) => Size::One,
+            (None, true) => Size::Run {
+                streams: 1,
+                micros_each,
+            },
+            (None, false) => Size::Run {
+                streams: self.run.streams.load(Ordering::Relaxed),
+                micros_each,
+            },
+        };
+        let mut cursor = sync::lock(&self.cursor);
+        self.run
+            .reserve(self.owner, &sync::read(&self.view).held, &mut cursor, size)
+    }
+}
+
 /// One request pipeline: reserve a run of chunks, fetch them one after
 /// another, and hand each to the store.
-async fn work(pipeline: Pipeline) -> Result<(), Ended> {
+async fn work(mut pipeline: Pipeline) -> Result<(), Ended> {
+    let mut stream = pipeline.stream.take();
     let Pipeline {
-        run,
-        supply,
+        ref run,
+        ref supply,
         from,
-        view,
+        ref view,
         owner,
-        cursor,
-        paced,
-        in_order,
-        mut stream,
+        ref paced,
+        ..
     } = pipeline;
     // How long a chunk took to come over the last run, in microseconds.
     let mut micros_each = 0;
@@ -826,21 +891,7 @@ async fn work(pipeline: Pipeline) -> Result<(), Ended> {
         if run.is_complete() {
             return Ok(());
         }
-        let size = match (&paced, in_order) {
-            (Some(_), _) => Size::One,
-            (None, true) => Size::Run {
-                streams: 1,
-                micros_each,
-            },
-            (None, false) => Size::Run {
-                streams: run.streams.load(Ordering::Relaxed),
-                micros_each,
-            },
-        };
-        let reserved = {
-            let mut cursor = sync::lock(&cursor);
-            run.reserve(owner, &sync::read(&view).held, &mut cursor, size)
-        };
+        let reserved = pipeline.reserve(micros_each);
         let reserved = if reserved.is_some() {
             reserved
         } else {
@@ -848,7 +899,7 @@ async fn work(pipeline: Pipeline) -> Result<(), Ended> {
             // may have more still to ask for than it will soon get to:
             // then what this one could fetch of it in that time is put
             // back, to be had from here.
-            let held = &sync::read(&view).held;
+            let held = &sync::read(view).held;
             // A supplier that takes many requests at once brings a chunk
             // as often as one of them is answered: that is how fast it is,
             // and not how long each answer is on its way.
@@ -885,11 +936,18 @@ async fn work(pipeline: Pipeline) -> Result<(), Ended> {
             };
             let index = claim.index;
 
+            if let Some(limiter) = &run.limiter {
+                limiter.wait(run.chunk_bytes(index), run).await;
+                if run.is_complete() {
+                    return Ok(());
+                }
+            }
+
             let asked = Instant::now();
-            let data = match fetch(&run, &*supply, &reserved, index, following).await {
+            let data = match fetch(run, supply.as_ref(), &reserved, index, following).await {
                 Some(Ok(data)) => data,
                 Some(Err(Failure::Absent(_))) => {
-                    sync::write(&view).refuse(index);
+                    sync::write(view).refuse(index);
                     continue;
                 }
                 // A request that the supplier would not take, or that it
@@ -915,7 +973,7 @@ async fn work(pipeline: Pipeline) -> Result<(), Ended> {
                 }
             };
             let taken = asked.elapsed();
-            if let Some(paced) = &paced {
+            if let Some(paced) = paced {
                 paced.learn(taken);
             }
             // How fast the run is going is taken over the whole of it. A
@@ -926,7 +984,7 @@ async fn work(pipeline: Pipeline) -> Result<(), Ended> {
             micros_each = (micros(began.elapsed()) / fetched).max(1);
             reserved.learn(micros_each, run.now());
 
-            see_through(&run, claim, from, data).await?;
+            see_through(run, claim, from, data).await?;
             if paced.as_ref().is_some_and(|paced| paced.is_over()) {
                 return Ok(());
             }
@@ -979,11 +1037,7 @@ async fn fetch(
     let mut chunk = supply.chunk(index, following, &arrived);
     let mut watch = tokio::time::interval_at(Instant::now() + WATCH, WATCH);
     watch.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let whole = run
-        .store
-        .tree()
-        .locate(index)
-        .map_or(0, |at| u64::from(at.len));
+    let whole = run.chunk_bytes(index);
     // What had arrived when the request last made progress, and when.
     let (began, mut marked, mut since) = (Instant::now(), 0, Instant::now());
     loop {
@@ -1127,5 +1181,59 @@ mod tests {
     #[test]
     fn a_supplier_is_named_by_the_start_of_its_id() {
         assert_eq!(short(&[0xab; 32]), "abababab");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn bandwidth_limit_paces_transfer_without_triggering_stall() {
+        use crate::conformance::Memory;
+        use crate::{CopyMode, copy_with};
+        use model::artifact::{Entry, EntryKind, EntryMetadata, MIN_CHUNK_SIZE, Tree};
+
+        let size = u64::from(MIN_CHUNK_SIZE) * 16; // 64 KiB across 16 chunks
+        let data = vec![0x5a; usize::try_from(size).unwrap()];
+        let tree = Arc::new(
+            Tree::new(
+                "data.bin",
+                MIN_CHUNK_SIZE,
+                vec![(
+                    Entry {
+                        path: String::new(),
+                        kind: EntryKind::File { size },
+                    },
+                    EntryMetadata {
+                        mode: 0o644,
+                        modified: None,
+                    },
+                )],
+            )
+            .unwrap(),
+        );
+        let src = Arc::new(Memory::holding(tree.clone(), &[data]).unwrap());
+        let dst = Arc::new(Memory::new(tree));
+        let started = Instant::now();
+        // Each 4 KiB chunk alone takes longer than the stall timeout.
+        let options = Options {
+            requests_per_supplier: 4,
+            stall_timeout: Duration::from_secs(3),
+            bandwidth_limit: Some(1024),
+            ..Options::default()
+        };
+        let copied = copy_with(
+            vec![src],
+            None,
+            MIN_CHUNK_SIZE,
+            |_| dst.clone(),
+            options,
+            Arc::new(|_| {}),
+            CopyMode::Replacing,
+        )
+        .await
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(copied.tree.total_size(), size);
+        assert!(
+            elapsed >= Duration::from_secs(64) && elapsed <= Duration::from_secs(65),
+            "expected ~64s pacing, got {elapsed:?}"
+        );
     }
 }

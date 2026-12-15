@@ -10,27 +10,46 @@ use model::mirror::TRASH;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use crate::io as fs_io;
+use crate::{folder::ensure_directory, io as fs_io};
 
 /// The trash of one sync into one folder.
 #[derive(Debug, Clone)]
 pub struct Trash {
     /// The folder that is being synced into.
     root: PathBuf,
-    /// Where this sync's trash goes: a folder of its own inside the trash.
+    /// Where this sync's trash goes: a folder of its own inside the trash,
+    /// or a user-supplied backup directory.
     at: PathBuf,
+    /// Optional suffix appended to backed-up file names (e.g. `.bak`).
+    suffix: String,
 }
 
 impl Trash {
     /// The trash of a sync into the folder `root`, which began at `began`.
     /// Nothing is made until something is put in it.
     pub fn new(root: &Path, began: Timestamp) -> Self {
+        Self::with_suffix(root, began, "")
+    }
+
+    /// As [`Self::new`], appending `suffix` to each backed-up file name.
+    pub fn with_suffix(root: &Path, began: Timestamp, suffix: &str) -> Self {
         let at = root
             .join(TRASH)
             .join(format!("{}.{:09}", began.seconds, began.nanos));
         Self {
             root: root.to_owned(),
             at,
+            suffix: suffix.to_owned(),
+        }
+    }
+
+    /// A custom backup directory outside the synced folder, with an optional
+    /// filename `suffix`.
+    pub fn at_dir(root: &Path, backup_dir: &Path, suffix: &str) -> Self {
+        Self {
+            root: root.to_owned(),
+            at: backup_dir.to_owned(),
+            suffix: suffix.to_owned(),
         }
     }
 
@@ -39,14 +58,52 @@ impl Trash {
         &self.at
     }
 
-    fn paths(&self, relative: &str) -> (PathBuf, PathBuf) {
+    fn paths(&self, relative: &str) -> io::Result<(PathBuf, PathBuf)> {
         let mut from = self.root.clone();
         let mut to = self.at.clone();
-        // The paths of a tree were checked when the tree was made: every
-        // part is a plain name.
-        from.extend(relative.split('/'));
-        to.extend(relative.split('/'));
-        (from, to)
+        if !model::artifact::is_safe_component(&format!("file{}", self.suffix)) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Use a filename suffix without separators.",
+            ));
+        }
+        for part in relative.split('/') {
+            if !model::artifact::is_safe_component(part) {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "Give a relative backup path.",
+                ));
+            }
+            from.push(part);
+            to.push(part);
+        }
+        Ok((from, to))
+    }
+
+    // A previous backup can itself contain links. Check every parent
+    // below the backup root before writing anything through that name.
+    fn prepare(&self, relative: &str) -> io::Result<()> {
+        if let Some(parent) = self.at.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut dir = self.at.clone();
+        ensure_directory(&dir)?;
+        if let Some((parents, _)) = relative.rsplit_once('/') {
+            for part in parents.split('/') {
+                dir.push(part);
+                ensure_directory(&dir)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn with_file_suffix(&self, path: PathBuf) -> PathBuf {
+        if self.suffix.is_empty() {
+            return path;
+        }
+        let mut os = path.into_os_string();
+        os.push(&self.suffix);
+        PathBuf::from(os)
     }
 
     /// Moves what is at `relative`, a path of the tree with `/` between its
@@ -57,14 +114,46 @@ impl Trash {
     ///
     /// Returns an error if it cannot be moved.
     pub fn take(&self, relative: &str) -> io::Result<()> {
-        let (from, to) = self.paths(relative);
-        if std::fs::symlink_metadata(&from).is_err_and(|e| e.kind() == ErrorKind::NotFound) {
+        let (from, to) = self.paths(relative)?;
+        if from
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        {
             return Ok(());
         }
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
+        self.prepare(relative)?;
+        self.move_entry(&from, to)
+    }
+
+    fn move_entry(&self, from: &Path, to: PathBuf) -> io::Result<()> {
+        let meta = from.symlink_metadata()?;
+        if meta.is_dir() {
+            if self.suffix.is_empty() && !to.try_exists()? {
+                match std::fs::rename(from, &to) {
+                    Err(e) if e.kind() == ErrorKind::CrossesDevices => {}
+                    result => return result,
+                }
+            }
+            ensure_directory(&to)?;
+            for entry in std::fs::read_dir(from)? {
+                let entry = entry?;
+                self.move_entry(&entry.path(), to.join(entry.file_name()))?;
+            }
+            return std::fs::remove_dir(from);
         }
-        std::fs::rename(&from, &to)
+        let to = self.with_file_suffix(to);
+        match std::fs::rename(from, &to) {
+            Err(e) if e.kind() == ErrorKind::CrossesDevices && meta.is_file() => {
+                copy_backup(from, &to)?;
+                std::fs::remove_file(from)
+            }
+            #[cfg(unix)]
+            Err(e) if e.kind() == ErrorKind::CrossesDevices && meta.is_symlink() => {
+                std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+                std::fs::remove_file(from)
+            }
+            result => result,
+        }
     }
 
     /// Gives the file at `relative` a second name in the trash, and leaves
@@ -77,15 +166,27 @@ impl Trash {
     ///
     /// Returns an error if the file can be neither linked nor copied.
     pub fn keep(&self, relative: &str) -> io::Result<()> {
-        let (from, to) = self.paths(relative);
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        let (from, to) = self.paths(relative)?;
+        self.prepare(relative)?;
+        let to = self.with_file_suffix(to);
         if std::fs::hard_link(&from, &to).is_ok() {
             return Ok(());
         }
-        std::fs::copy(&from, &to).map(drop)
+        copy_backup(&from, &to)
     }
+}
+
+// Never truncate an existing backup: it can still name another live file.
+fn copy_backup(from: &Path, to: &Path) -> io::Result<()> {
+    let parent = to.parent().ok_or(ErrorKind::InvalidInput)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut original = std::fs::File::open(from)?;
+    io::copy(&mut original, &mut temp)?;
+    temp.as_file()
+        .set_permissions(original.metadata()?.permissions())?;
+    temp.as_file().sync_all()?;
+    temp.persist(to).map_err(|e| e.error)?;
+    Ok(())
 }
 
 /// Takes away what is at `path` for good: a file, a link, or a folder with

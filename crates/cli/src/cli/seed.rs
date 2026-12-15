@@ -38,6 +38,10 @@ pub(super) struct Args {
     /// Chunk size, between 4K and 16M
     #[arg(long, default_value = "1M", value_parser = ui::parse_size, value_name = "SIZE")]
     chunk_size: u32,
+
+    /// Follow symbolic links and offer their targets
+    #[arg(short = 'L', long)]
+    copy_links: bool,
 }
 
 impl Args {
@@ -48,6 +52,7 @@ impl Args {
         reach: Reach,
         sharing: Sharing,
         filters: super::filters::Args,
+        copy_links: bool,
     ) -> Self {
         Self {
             paths,
@@ -56,6 +61,7 @@ impl Args {
             sharing,
             advertise: Vec::new(),
             chunk_size: DEFAULT_CHUNK_SIZE,
+            copy_links,
         }
     }
 }
@@ -80,6 +86,7 @@ pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::R
             path,
             chunk_size: args.chunk_size,
             rules: &rules,
+            follow_links: args.copy_links,
             json,
             origins: &[],
         };
@@ -127,6 +134,7 @@ pub(super) struct Offered<'a> {
     /// The file or the folder.
     pub(super) path: &'a Path,
     pub(super) rules: &'a mux::filter::Rules,
+    pub(super) follow_links: bool,
     pub(super) json: bool,
     pub(super) chunk_size: u32,
     /// Web addresses that hold the same file, for the ticket to name too.
@@ -178,7 +186,7 @@ pub(super) async fn index_and_seed(
     access: Access,
 ) -> anyhow::Result<Arc<Share>> {
     let (path, chunk_size) = (offered.path, offered.chunk_size);
-    let mut selection = mux::filter::Selection::new(offered.rules);
+    let mut selection = mux::filter::Selection::with_links(offered.rules, offered.follow_links);
     let total = store::measure_filtered(path, &mut selection)
         .with_context(|| format!("cannot read {}", path.display()))?;
     let bar = ui::bytes_bar(total, "hashing");

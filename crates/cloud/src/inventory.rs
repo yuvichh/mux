@@ -175,13 +175,19 @@ impl Store {
                     return Err(unsafe_listing());
                 }
                 let meta = self.stat(entry.path()).await?.ok_or_else(unsafe_listing)?;
+                let modified = mtime(&meta);
+                let age_time = modified.or_else(|| meta.last_modified().map(crate::objects::time));
+                if selection.skip_file(path, meta.content_length(), age_time) {
+                    exists = true;
+                    continue;
+                }
                 inventory
                     .versions
                     .insert(path.to_owned(), Version::bucket(&meta));
                 listed.push(Listed {
                     path: path.to_owned(),
                     size: meta.content_length(),
-                    modified: mtime(&meta),
+                    modified,
                 });
             }
         }
@@ -226,14 +232,14 @@ impl Inventory {
                 if selection.skip(&path, item.folder()) {
                     continue;
                 }
-                if self
-                    .versions
-                    .insert(path.clone(), Version::drive(&item))
-                    .is_some()
-                {
-                    return Err(unsafe_listing());
-                }
                 if item.folder() {
+                    if self
+                        .versions
+                        .insert(path.clone(), Version::drive(&item))
+                        .is_some()
+                    {
+                        return Err(unsafe_listing());
+                    }
                     listed.push(Listed {
                         path: prefix(&path),
                         size: 0,
@@ -241,10 +247,22 @@ impl Inventory {
                     });
                     todo.push((path, item.id));
                 } else {
+                    let size = item.size()?;
+                    let modified = item.modified();
+                    if selection.skip_file(&path, size, modified) {
+                        continue;
+                    }
+                    if self
+                        .versions
+                        .insert(path.clone(), Version::drive(&item))
+                        .is_some()
+                    {
+                        return Err(unsafe_listing());
+                    }
                     listed.push(Listed {
                         path,
-                        size: item.size()?,
-                        modified: item.modified(),
+                        size,
+                        modified,
                     });
                 }
             }

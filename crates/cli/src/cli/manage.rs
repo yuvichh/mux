@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Timestamp, Tree};
 use mux::filter::{Rules, Selection};
 use mux::listing::removable;
-use mux::store::Folder;
+use mux::store::{Folder, resolve_local};
 use mux::{Location, engine};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -56,6 +56,10 @@ pub(super) struct MvArgs {
     /// Give up after this long without receiving any data
     #[arg(long, default_value_t = 60, value_name = "SECONDS")]
     stall_timeout: u64,
+
+    /// Cap average transfer speed (e.g. 500K, 10M, 2MB/s)
+    #[arg(long, value_name = "RATE", value_parser = mux::filter::parse_rate)]
+    bwlimit: Option<u64>,
 }
 
 fn now() -> Timestamp {
@@ -520,14 +524,6 @@ async fn try_same_place_move(
     }
 }
 
-fn resolve_local(path: &Path) -> std::io::Result<PathBuf> {
-    let abs = std::path::absolute(path)?;
-    let mut ancestor = abs.clone();
-    while !ancestor.try_exists()? && ancestor.pop() {}
-    let tail = abs.strip_prefix(&ancestor).unwrap_or(Path::new(""));
-    Ok(ancestor.canonicalize()?.join(tail))
-}
-
 fn check_local_move_overlap(
     from_raw: &str,
     src_path: &Path,
@@ -799,6 +795,7 @@ async fn move_across(
     let limits = engine::Options {
         requests_per_supplier: args.streams.max(1),
         stall_timeout: Duration::from_secs(args.stall_timeout),
+        bandwidth_limit: args.bwlimit,
         ..engine::Options::default()
     };
     let (dst_shown, skipped_links) =

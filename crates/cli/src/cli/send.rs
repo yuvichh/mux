@@ -19,6 +19,10 @@ pub(super) struct Args {
     #[arg(required = true, value_name = "PATH")]
     paths: Vec<PathBuf>,
 
+    /// Follow symbolic links and send their targets
+    #[arg(short = 'L', long)]
+    copy_links: bool,
+
     /// Print a ticket in place of the four words. A ticket is long, and is
     /// for more than one machine: it goes with --to and --swarm, and the
     /// command then runs until it is stopped
@@ -34,7 +38,13 @@ pub(super) struct Args {
 
 pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::Result<()> {
     if args.ticket {
-        let offering = seed::Args::of(args.paths, args.reach, args.sharing, args.filters);
+        let offering = seed::Args::of(
+            args.paths,
+            args.reach,
+            args.sharing,
+            args.filters,
+            args.copy_links,
+        );
         return seed::run(offering, key, json).await;
     }
     if args.sharing.is_said() {
@@ -69,6 +79,7 @@ pub(super) async fn run(args: Args, key: Option<&Path>, json: bool) -> anyhow::R
             let offered = seed::Offered {
                 path,
                 rules: &rules,
+                follow_links: args.copy_links,
                 json,
                 chunk_size: DEFAULT_CHUNK_SIZE,
                 origins: &[],

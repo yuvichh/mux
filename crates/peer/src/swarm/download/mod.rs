@@ -46,6 +46,8 @@ pub struct DownloadOptions {
     pub max_peers: usize,
     /// Give up when no chunk has arrived for this long.
     pub stall_timeout: Duration,
+    /// Optional cap on average transfer throughput, in bytes per second.
+    pub bandwidth_limit: Option<u64>,
 }
 
 impl Default for DownloadOptions {
@@ -53,6 +55,7 @@ impl Default for DownloadOptions {
         Self {
             max_peers: 8,
             stall_timeout: Duration::from_secs(60),
+            bandwidth_limit: None,
         }
     }
 }
@@ -470,6 +473,7 @@ pub async fn fetch(
     let limits = engine::Options {
         max_suppliers: options.max_peers,
         stall_timeout: options.stall_timeout,
+        bandwidth_limit: options.bandwidth_limit,
         // A peer is asked for as many chunks at once as its route has room
         // for, and not for a set number.
         ..engine::Options::default()

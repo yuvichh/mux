@@ -2131,3 +2131,302 @@ fn mkdir_rmdir_touch_rm_and_mv_manage_local_files() {
     assert!(run(&["rm", "-r", "a"]).status.success());
     assert!(!root.join("a").exists());
 }
+
+#[test]
+fn size_age_and_file_lists_narrow_a_local_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+
+    // Set up files with different sizes and ages.
+    std::fs::create_dir_all(root.join("src/sub")).unwrap();
+    std::fs::write(root.join("src/tiny.txt"), b"hi").unwrap();
+    std::fs::write(root.join("src/mid.txt"), vec![b'a'; 2048]).unwrap();
+    std::fs::write(root.join("src/big.bin"), vec![b'b'; 8192]).unwrap();
+    std::fs::write(root.join("src/sub/old.log"), b"ancient").unwrap();
+    let old_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 7_200;
+    set_mtime(&root.join("src/sub/old.log"), old_secs);
+
+    // --min-size and --max-size select only mid.txt (2 KiB).
+    let by_size = run(&["ls", "src", "--min-size", "1K", "--max-size", "4K"]);
+    assert!(by_size.status.success(), "{by_size:?}");
+    let listed = String::from_utf8(by_size.stdout).unwrap();
+    assert!(listed.contains("mid.txt"), "{listed}");
+    assert!(!listed.contains("tiny.txt"), "{listed}");
+    assert!(!listed.contains("big.bin"), "{listed}");
+
+    // --min-age 1h selects only old.log; --max-age 30m omits old.log.
+    let older = run(&["ls", "src", "--min-age", "1h"]);
+    assert!(older.status.success(), "{older:?}");
+    let older_out = String::from_utf8(older.stdout).unwrap();
+    assert!(older_out.contains("sub/old.log"), "{older_out}");
+    assert!(!older_out.contains("tiny.txt"), "{older_out}");
+
+    let newer = run(&["ls", "src", "--max-age", "30m"]);
+    assert!(newer.status.success(), "{newer:?}");
+    let newer_out = String::from_utf8(newer.stdout).unwrap();
+    assert!(newer_out.contains("tiny.txt"), "{newer_out}");
+    assert!(!newer_out.contains("sub/old.log"), "{newer_out}");
+
+    // --include-from interleaved with --exclude, and --files-from.
+    std::fs::write(root.join("inc.txt"), "# keep txt\n*/\n*.txt\n").unwrap();
+    std::fs::write(
+        root.join("list.txt"),
+        "# explicit\n./tiny.txt\nsub/old.log\n",
+    )
+    .unwrap();
+    let inc = run(&["ls", "src", "--include-from", "inc.txt", "--exclude", "*"]);
+    assert!(inc.status.success(), "{inc:?}");
+    let inc_out = String::from_utf8(inc.stdout).unwrap();
+    assert!(inc_out.contains("tiny.txt") && inc_out.contains("mid.txt"));
+    assert!(!inc_out.contains("big.bin"));
+
+    let from_list = run(&["cp", "src", "picked", "--files-from", "list.txt"]);
+    assert!(from_list.status.success(), "{from_list:?}");
+    assert_eq!(std::fs::read(root.join("picked/tiny.txt")).unwrap(), b"hi");
+    assert_eq!(
+        std::fs::read(root.join("picked/sub/old.log")).unwrap(),
+        b"ancient"
+    );
+    assert!(!root.join("picked/mid.txt").exists());
+    assert!(!root.join("picked/big.bin").exists());
+
+    // Invalid filter ranges and zero --bwlimit return exit code 2 (misuse).
+    assert_eq!(
+        run(&["ls", "src", "--min-size", "10K", "--max-size", "1K"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&["ls", "src", "--min-age", "2h", "--max-age", "1h"])
+            .status
+            .code(),
+        Some(2)
+    );
+    assert_eq!(
+        run(&["cp", "src/mid.txt", "out.txt", "--bwlimit", "0"])
+            .status
+            .code(),
+        Some(2)
+    );
+
+    // Valid --bwlimit copies intact.
+    let limited = run(&["cp", "src/big.bin", "limited.bin", "--bwlimit", "10M"]);
+    assert!(limited.status.success(), "{limited:?}");
+    assert_eq!(std::fs::read(root.join("limited.bin")).unwrap().len(), 8192);
+}
+
+#[test]
+fn filtered_sync_does_not_mistake_a_large_source_for_a_deletion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["a", "b"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("a/doc"), b"larger").unwrap();
+    std::fs::write(root.join("b/doc"), b"old").unwrap();
+    let run = |extra: &[&str]| {
+        mux(&root.join("no-key"))
+            .current_dir(root)
+            .args(["sync", "a", "b", "--max-size", "3", "--delete", "--force"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let kept = run(&[]);
+    assert!(kept.status.success(), "{kept:?}");
+    assert_eq!(std::fs::read(root.join("b/doc")).unwrap(), b"old");
+    assert!(run(&["--delete-excluded"]).status.success());
+    assert!(!root.join("b/doc").exists());
+}
+
+#[test]
+fn filtered_pair_remembers_which_side_edited_a_hidden_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["a", "b"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("doc"), b"old").unwrap();
+    }
+    let sync = |extra: &[&str]| {
+        mux(&root.join("no-key"))
+            .current_dir(root)
+            .env("MUX_STAGING", root.join("stage"))
+            .args(["sync", "a", "b", "--two-way"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    assert!(sync(&[]).status.success());
+    std::fs::write(root.join("a/doc"), b"edited").unwrap();
+    assert!(sync(&["--max-size", "1"]).status.success());
+    let resumed = sync(&[]);
+    assert!(resumed.status.success(), "{resumed:?}");
+    assert_eq!(std::fs::read(root.join("b/doc")).unwrap(), b"edited");
+}
+
+#[test]
+fn backup_dir_must_be_separate_from_the_source_even_in_a_preview() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["a", "b"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("doc"), dir).unwrap();
+    }
+    let result = mux(&root.join("no-key"))
+        .current_dir(root)
+        .args(["sync", "a", "b", "--backup-dir", "a", "--dry-run"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stderr).contains("--backup-dir"));
+}
+
+#[cfg(unix)]
+#[test]
+fn backup_dir_never_writes_through_links_from_an_earlier_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for dir in ["a/sub", "b/sub", "backup", "other"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::fs::write(root.join("a/sub/doc"), b"newer").unwrap();
+    std::fs::write(root.join("b/sub/doc"), b"old").unwrap();
+    std::fs::write(root.join("other/doc"), b"unrelated").unwrap();
+    std::os::unix::fs::symlink("../other", root.join("backup/sub")).unwrap();
+    let run = || {
+        mux(&root.join("no-key"))
+            .current_dir(root)
+            .args(["sync", "a", "b", "--backup-dir", "backup"])
+            .output()
+            .unwrap()
+    };
+    let refused = run();
+    assert_eq!(std::fs::read(root.join("other/doc")).unwrap(), b"unrelated");
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(std::fs::read(root.join("b/sub/doc")).unwrap(), b"old");
+    std::fs::remove_file(root.join("backup/sub")).unwrap();
+    std::fs::create_dir(root.join("backup/sub")).unwrap();
+    std::fs::hard_link(root.join("other/doc"), root.join("backup/sub/doc")).unwrap();
+    let replaced = run();
+    assert!(replaced.status.success(), "{replaced:?}");
+    assert_eq!(std::fs::read(root.join("backup/sub/doc")).unwrap(), b"old");
+    assert_eq!(std::fs::read(root.join("other/doc")).unwrap(), b"unrelated");
+}
+
+#[test]
+fn sync_backs_up_replaced_and_removed_files_with_a_suffix() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+    std::fs::create_dir_all(root.join("s1")).unwrap();
+    std::fs::create_dir_all(root.join("s2/gone")).unwrap();
+    std::fs::write(root.join("s1/doc.txt"), b"v2-new").unwrap();
+    std::fs::write(root.join("s2/doc.txt"), b"v1").unwrap();
+    std::fs::write(root.join("s2/gone/extra.txt"), b"bye").unwrap();
+    assert_eq!(
+        run(&["sync", "s1", "s2", "--backup-dir", "s2/inside"])
+            .status
+            .code(),
+        Some(1)
+    );
+    assert_eq!(
+        run(&["sync", "s1", "s2", "--suffix", "bad/ext"])
+            .status
+            .code(),
+        Some(2)
+    );
+    let backed = run(&[
+        "sync",
+        "s1",
+        "s2",
+        "--delete",
+        "--force",
+        "--backup-dir",
+        "backups",
+        "--suffix",
+        ".bak",
+    ]);
+    assert!(backed.status.success(), "{backed:?}");
+    assert_eq!(std::fs::read(root.join("s2/doc.txt")).unwrap(), b"v2-new");
+    assert!(!root.join("s2/gone").exists());
+    assert_eq!(
+        std::fs::read(root.join("backups/doc.txt.bak")).unwrap(),
+        b"v1"
+    );
+    assert_eq!(
+        std::fs::read(root.join("backups/gone/extra.txt.bak")).unwrap(),
+        b"bye"
+    );
+    assert!(!root.join("s2/.mux-trash").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn copy_links_follows_targets_but_rejects_cycles_and_broken_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+    std::fs::create_dir_all(root.join("outside/nested")).unwrap();
+    std::fs::write(root.join("outside/target.txt"), b"external-bytes").unwrap();
+    std::fs::write(root.join("outside/nested/deep.txt"), b"deep-bytes").unwrap();
+    std::fs::create_dir_all(root.join("linked")).unwrap();
+    std::os::unix::fs::symlink(
+        root.join("outside/target.txt"),
+        root.join("linked/file.txt"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(root.join("outside/nested"), root.join("linked/dir")).unwrap();
+
+    let copied = run(&["cp", "-L", "linked", "deref"]);
+    assert!(copied.status.success(), "{copied:?}");
+    assert!(
+        !root
+            .join("deref/file.txt")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read(root.join("deref/file.txt")).unwrap(),
+        b"external-bytes"
+    );
+    assert_eq!(
+        std::fs::read(root.join("deref/dir/deep.txt")).unwrap(),
+        b"deep-bytes"
+    );
+
+    // Two-way sync refuses --copy-links.
+    assert_eq!(
+        run(&["sync", "--two-way", "-L", "s1", "s2"]).status.code(),
+        Some(2)
+    );
+
+    // Broken link and cycle are refused cleanly.
+    std::fs::create_dir_all(root.join("broken")).unwrap();
+    std::os::unix::fs::symlink(root.join("does-not-exist"), root.join("broken/dangling")).unwrap();
+    assert!(!run(&["ls", "-L", "broken"]).status.success());
+    assert!(
+        run(&["ls", "-L", "broken", "--exclude", "dangling"])
+            .status
+            .success()
+    );
+
+    std::fs::create_dir_all(root.join("loopdir")).unwrap();
+    std::os::unix::fs::symlink(root.join("loopdir"), root.join("loopdir/self")).unwrap();
+    let looped = run(&["ls", "-L", "loopdir"]);
+    assert!(!looped.status.success());
+    assert!(
+        String::from_utf8_lossy(&looped.stderr).contains("loop"),
+        "{}",
+        String::from_utf8_lossy(&looped.stderr)
+    );
+}

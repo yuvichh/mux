@@ -53,6 +53,10 @@ pub(super) struct Args {
     /// Give up after this long without receiving any data
     #[arg(long, default_value_t = 60, value_name = "SECONDS")]
     stall_timeout: u64,
+
+    /// Cap average transfer speed (e.g. 500K, 10M, 2MB/s)
+    #[arg(long, value_name = "RATE", value_parser = mux::filter::parse_rate)]
+    bwlimit: Option<u64>,
 }
 
 /// The four words in `text`, if that is what it is. A place is never
@@ -116,6 +120,7 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
         seed: args.seed,
         max_peers: args.max_peers,
         stall_timeout: args.stall_timeout,
+        bwlimit: args.bwlimit,
         reach: args.reach,
         sharing: args.sharing,
     };

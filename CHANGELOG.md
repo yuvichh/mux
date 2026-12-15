@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Add `--bwlimit <RATE>` across `cp`, `sync`, `mv` and `get`; add
+  `--include-from`, `--files-from`, `--min-size`, `--max-size`, `--min-age`
+  and `--max-age` filters across filtered commands; add `--copy-links` (`-L`)
+  to dereference symlinks on local and SSH sources with cycle detection; and
+  add `--backup-dir <DIR>` and `--suffix <EXT>` to `mux sync`.
 - Add `mux mv`, `mux rm`, `mux mkdir`, `mux rmdir`, `mux touch`, `mux du` and
   `mux tree` across local, SSH and cloud places, with server-side moves inside
   the same local filesystem, SSH server, Google Drive or bucket, and add

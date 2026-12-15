@@ -26,6 +26,30 @@ pub use index::{
 pub use trash::{Trash, remove, touch};
 
 use model::location::Protocol;
+use std::path::{Path, PathBuf};
+
+/// Resolve the existing part of a path before checking for overlapping trees.
+///
+/// # Errors
+///
+/// Returns an error if a parent cannot be inspected or a missing directory
+/// would have to be traversed with `..`.
+pub fn resolve_local(path: &Path) -> std::io::Result<PathBuf> {
+    let abs = std::path::absolute(path)?;
+    let mut ancestor = abs.clone();
+    while !ancestor.try_exists()? && ancestor.pop() {}
+    let tail = abs.strip_prefix(&ancestor).unwrap_or(Path::new(""));
+    if tail
+        .components()
+        .any(|p| p == std::path::Component::ParentDir)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Give a path without '..' after a missing directory.",
+        ));
+    }
+    Ok(ancestor.canonicalize()?.join(tail))
+}
 
 /// The kinds of place this crate provides.
 pub const PROTOCOLS: [Protocol; 1] = [Protocol {

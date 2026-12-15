@@ -30,6 +30,10 @@ pub struct Options {
     /// Keep what is taken away or replaced in a trash folder inside the
     /// destination.
     pub trash: bool,
+    /// Optional custom backup directory instead of `.mux-trash`.
+    pub backup_dir: Option<String>,
+    /// Optional suffix appended to backed-up file names (e.g. `.bak`).
+    pub suffix: String,
     /// Go on though more than half of what the destination has would be
     /// removed.
     pub force: bool,
@@ -402,10 +406,11 @@ impl<'a> Input<'a> {
         } else {
             (destination.clone(), None)
         };
+        let trash = local_trash(&destination, &trash_in, options)?;
         let clearing = Clearing {
             root: trash_in.clone(),
             below,
-            trash: options.trash.then(|| Trash::new(&trash_in, now())),
+            trash,
         };
         synced.trash = make_way(&synced.looked, clearing).await?;
 
@@ -532,6 +537,133 @@ fn cut_short(stopped: &tokio::task::JoinError) -> store::Error {
     )))
 }
 
+fn separate_local(root: &Path, backup: &Path) -> Result<(), Error> {
+    let resolve = |path: &Path| {
+        store::resolve_local(path).map_err(|source| Error::Change {
+            path: path.to_owned(),
+            source,
+        })
+    };
+    let (a, b) = (resolve(root)?, resolve(backup)?);
+    if a.starts_with(&b) || b.starts_with(&a) {
+        return Err(Error::Stopped(
+            "Choose a --backup-dir separate from both sync paths.".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate a custom backup location before listing or previewing a sync.
+///
+/// # Errors
+///
+/// Refuses a different store or a backup inside either sync tree.
+pub fn check_backup(from: &crate::Location, to: &crate::Location, raw: &str) -> Result<(), Error> {
+    backup_dir(Some(from), to, raw).map(drop)
+}
+
+fn backup_dir(
+    from: Option<&crate::Location>,
+    to: &crate::Location,
+    raw: &str,
+) -> Result<String, Error> {
+    use crate::Location;
+    let location = crate::locate(raw).map_err(|e| Error::Stopped(e.to_string()))?;
+    match (to, location) {
+        (Location::Local(dst), Location::Local(path)) => {
+            separate_local(Path::new(dst), Path::new(&path))?;
+            if let Some(Location::Local(src)) = from {
+                separate_local(Path::new(src), Path::new(&path))?;
+            }
+            Ok(path)
+        }
+        (Location::Cloud(dst), backup) => {
+            let dir = match backup {
+                Location::Cloud(other)
+                    if other.scheme == dst.scheme && other.bucket == dst.bucket =>
+                {
+                    other.path
+                }
+                Location::Local(path) => path,
+                _ => {
+                    return Err(Error::Stopped(
+                        "Choose a --backup-dir in the destination bucket or Drive.".into(),
+                    ));
+                }
+            };
+            let dir = dir.trim_matches('/');
+            check_remote_dir(&dst.path, dir)?;
+            if let Some(Location::Cloud(src)) = from
+                && src.scheme == dst.scheme
+                && src.bucket == dst.bucket
+            {
+                check_remote_dir(&src.path, dir)?;
+            }
+            Ok(dir.to_owned())
+        }
+        (Location::Remote(dst), backup) => {
+            let dir = match backup {
+                Location::Remote(other) if other.host == dst.host && other.port == dst.port => {
+                    other.path
+                }
+                Location::Local(path) => path,
+                _ => {
+                    return Err(Error::Stopped(
+                        "Choose a --backup-dir on the destination SSH host.".into(),
+                    ));
+                }
+            };
+            let dir = dir.trim_end_matches('/');
+            check_remote_dir(dst.path.trim_end_matches('/'), dir)?;
+            Ok(dir.to_owned())
+        }
+        _ => Err(Error::Stopped(
+            "Choose a --backup-dir on the same machine as the destination.".into(),
+        )),
+    }
+}
+
+fn check_remote_dir(root: &str, dir: &str) -> Result<(), Error> {
+    if dir
+        .trim_start_matches('/')
+        .split('/')
+        .any(|p| matches!(p, "" | "." | ".."))
+        || mirror::overlap(root, dir)
+    {
+        return Err(Error::Stopped(
+            "Choose a named --backup-dir separate from both sync paths, without '.' or '..'."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+fn local_trash(
+    destination: &Path,
+    trash_in: &Path,
+    options: &Options,
+) -> Result<Option<Trash>, Error> {
+    if !options.trash {
+        return Ok(None);
+    }
+    let Some(raw) = options.backup_dir.as_deref() else {
+        return Ok(Some(Trash::with_suffix(trash_in, now(), &options.suffix)));
+    };
+    let crate::Location::Local(dir_str) =
+        crate::locate(raw).map_err(|e| Error::Stopped(e.to_string()))?
+    else {
+        return Err(Error::Stopped(
+            "Choose a local folder for --backup-dir when syncing to a local destination.".into(),
+        ));
+    };
+    let backup = std::path::absolute(Path::new(&dir_str)).map_err(|source| Error::Change {
+        path: PathBuf::from(&dir_str),
+        source,
+    })?;
+    separate_local(destination, &backup)?;
+    Ok(Some(Trash::at_dir(trash_in, &backup, &options.suffix)))
+}
+
 fn now() -> Timestamp {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -624,14 +756,21 @@ async fn make_way(looked: &Looked, clearing: Clearing) -> Result<Option<PathBuf>
             path: clearing.on_disk(path),
             source,
         };
-        if let Some(trash) = &clearing.trash
-            && let Some(at) = trash.folder().parent()
-            && std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink())
-        {
-            return Err(Error::Stopped(format!(
-                "{} is a symbolic link. Sync trash must be a directory",
-                at.display()
-            )));
+        if let Some(trash) = &clearing.trash {
+            if std::fs::symlink_metadata(trash.folder()).is_ok_and(|m| m.is_symlink()) {
+                return Err(Error::Stopped(format!(
+                    "{} is a symbolic link. Sync backup directory must be a directory",
+                    trash.folder().display()
+                )));
+            }
+            if let Some(at) = trash.folder().parent()
+                && std::fs::symlink_metadata(at).is_ok_and(|m| m.is_symlink())
+            {
+                return Err(Error::Stopped(format!(
+                    "{} is a symbolic link. Sync trash must be a directory",
+                    at.display()
+                )));
+            }
         }
         // In the order of the paths: a folder goes with all that is in
         // it, and what was in it is then no longer there to take.

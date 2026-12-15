@@ -1,10 +1,12 @@
 //! Ordered rules for paths below a transfer root. The walk stops at an
 //! excluded directory, even if a later rule mentions one of its children.
+use crate::artifact::{Timestamp, is_safe_component};
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::str::FromStr;
 
 /// A pattern for one entry, relative to the folder that was named.
@@ -158,28 +160,140 @@ pub enum Action {
     Exclude,
 }
 
-/// Rules in command-line order, shared by concurrent directory listings.
+/// Non-pattern filters applied alongside ordered include/exclude rules.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Constraints {
+    /// Exact relative paths permitted by `--files-from`. `None` means no list
+    /// restriction.
+    pub files: Option<BTreeSet<String>>,
+    /// Minimum regular-file length in bytes (`--min-size`).
+    pub min_size: Option<u64>,
+    /// Maximum regular-file length in bytes (`--max-size`).
+    pub max_size: Option<u64>,
+    /// Keep only regular files modified at or after this time (`--max-age`).
+    pub modified_after: Option<Timestamp>,
+    /// Keep only regular files modified at or before this time (`--min-age`).
+    pub modified_before: Option<Timestamp>,
+}
+
+impl Constraints {
+    /// Whether no size, age or file-list restriction is set.
+    pub fn is_empty(&self) -> bool {
+        self.files.is_none()
+            && self.min_size.is_none()
+            && self.max_size.is_none()
+            && self.modified_after.is_none()
+            && self.modified_before.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
-pub struct Rules(Arc<[(Action, Pattern)]>);
+struct RuleSet {
+    patterns: Vec<(Action, Pattern)>,
+    bounds: Constraints,
+    ancestors: BTreeSet<String>,
+    protected: BTreeSet<String>,
+}
+
+/// Rules in command-line order, plus optional size, age and file-list
+/// constraints, shared by concurrent directory listings.
+#[derive(Clone, Debug, Default)]
+pub struct Rules(Option<Arc<RuleSet>>);
 
 impl FromIterator<(Action, Pattern)> for Rules {
     fn from_iter<T: IntoIterator<Item = (Action, Pattern)>>(items: T) -> Self {
-        Self(items.into_iter().collect())
+        Self::new(items.into_iter().collect(), Constraints::default())
     }
 }
 
 impl Rules {
-    /// Whether this walk is unfiltered.
+    /// Build a rule set from ordered pattern rules and optional constraints.
+    pub fn new(patterns: Vec<(Action, Pattern)>, constraints: Constraints) -> Self {
+        if patterns.is_empty() && constraints.is_empty() {
+            return Self(None);
+        }
+        let mut ancestors = BTreeSet::new();
+        if let Some(files) = &constraints.files {
+            for path in files {
+                for (i, _) in path.match_indices('/') {
+                    ancestors.insert(path[..i].to_owned());
+                }
+            }
+        }
+        Self(Some(Arc::new(RuleSet {
+            patterns,
+            bounds: constraints,
+            ancestors,
+            protected: BTreeSet::new(),
+        })))
+    }
+
+    /// Whether this walk is completely unfiltered.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
+    }
+
+    /// Whether any regular-file size or age bound is active.
+    pub fn has_file_bounds(&self) -> bool {
+        self.0.as_ref().is_some_and(|rules| {
+            let set = &rules.bounds;
+            set.min_size.is_some()
+                || set.max_size.is_some()
+                || set.modified_after.is_some()
+                || set.modified_before.is_some()
+        })
     }
 
     /// Check one entry whose parents have already been accepted.
     pub fn excludes(&self, path: &str, directory: bool) -> bool {
-        self.0
+        let Some(set) = &self.0 else {
+            return false;
+        };
+        if !set.protected.is_empty() && set.protected.contains(&path.to_lowercase()) {
+            return true;
+        }
+        if let Some(files) = &set.bounds.files {
+            let inside_listed_dir = || {
+                path.match_indices('/')
+                    .any(|(i, _)| files.contains(&path[..i]))
+            };
+            let listed = if directory {
+                files.contains(path) || set.ancestors.contains(path) || inside_listed_dir()
+            } else {
+                files.contains(path) || inside_listed_dir()
+            };
+            if !listed {
+                return true;
+            }
+        }
+        set.patterns
             .iter()
             .find(|(_, p)| p.matches(path, directory))
             .is_some_and(|(action, _)| *action == Action::Exclude)
+    }
+
+    /// Check size and modification-time bounds for a regular file.
+    pub fn excludes_file(&self, size: u64, modified: Option<Timestamp>) -> bool {
+        let Some(set) = self.0.as_ref().map(|rules| &rules.bounds) else {
+            return false;
+        };
+        if set.min_size.is_some_and(|min| size < min) {
+            return true;
+        }
+        if set.max_size.is_some_and(|max| size > max) {
+            return true;
+        }
+        if let Some(after) = set.modified_after
+            && modified.is_none_or(|t| (t.seconds, t.nanos) < (after.seconds, after.nanos))
+        {
+            return true;
+        }
+        if let Some(before) = set.modified_before
+            && modified.is_none_or(|t| (t.seconds, t.nanos) > (before.seconds, before.nanos))
+        {
+            return true;
+        }
+        false
     }
 
     /// For a flat object listing or a saved baseline, check each parent
@@ -205,20 +319,52 @@ pub struct Selection {
     pub rules: Rules,
     /// Omitted paths relative to this root.
     pub excluded: BTreeSet<String>,
+    /// Follow symbolic links when reading a source (`-L` / `--copy-links`).
+    pub follow_links: bool,
 }
 
 impl Selection {
-    /// Begin a new listing.
+    /// A file hidden by size or age on the source may still pass the same
+    /// bounds on the destination. Never interpret that as a deletion.
+    pub fn destination_rules(mut self) -> Rules {
+        if self.rules.has_file_bounds()
+            && !self.excluded.is_empty()
+            && let Some(set) = &mut self.rules.0
+        {
+            Arc::make_mut(set)
+                .protected
+                .extend(self.excluded.iter().map(|p| p.to_lowercase()));
+        }
+        self.rules
+    }
+
+    /// Begin a new listing that keeps symbolic links as links.
     pub fn new(rules: &Rules) -> Self {
+        Self::with_links(rules, false)
+    }
+
+    /// Begin a new source listing, optionally following symbolic links.
+    pub fn with_links(rules: &Rules, follow_links: bool) -> Self {
         Self {
             rules: rules.clone(),
             excluded: BTreeSet::new(),
+            follow_links,
         }
     }
 
     /// Ask before descending into a directory or opening a file.
     pub fn skip(&mut self, path: &str, directory: bool) -> bool {
         if !self.rules.excludes(path, directory) {
+            return false;
+        }
+        self.excluded.insert(path.to_owned());
+        true
+    }
+
+    /// Ask whether a regular file's size or modification time falls outside
+    /// the configured bounds.
+    pub fn skip_file(&mut self, path: &str, size: u64, modified: Option<Timestamp>) -> bool {
+        if !self.rules.excludes_file(size, modified) {
             return false;
         }
         self.excluded.insert(path.to_owned());
@@ -233,6 +379,174 @@ impl Selection {
         self.excluded.insert(root.to_owned());
         true
     }
+}
+
+/// Parse a byte size such as `512`, `10K`, `5MiB`, `1.5G` or `2MB`.
+///
+/// Bare suffixes (`K`, `M`, `G`, `T`, `P`) and IEC suffixes (`KiB`, `MiB`, …)
+/// use powers of 1024, matching rsync and rclone; decimal suffixes (`KB`,
+/// `MB`, `GB`, `TB`, `PB`) use powers of 1000.
+///
+/// # Errors
+///
+/// Returns an actionable message if `text` is empty, negative, overflows
+/// `u64`, or uses an unknown unit.
+pub fn parse_size(text: &str) -> Result<u64, String> {
+    let trimmed = text.trim();
+    let bad =
+        || format!("Invalid size {text:?}. Give bytes or a unit such as 512K, 10M, 1.5GiB or 2MB.");
+    if trimmed.is_empty() {
+        return Err(bad());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut split = 0;
+    let mut dot = false;
+    while split < bytes.len() {
+        let b = bytes[split];
+        if b.is_ascii_digit() {
+            split += 1;
+        } else if b == b'.' && !dot {
+            dot = true;
+            split += 1;
+        } else {
+            break;
+        }
+    }
+    let num = &trimmed[..split];
+    let unit_str = trimmed[split..].trim();
+    if num.is_empty() || num == "." {
+        return Err(bad());
+    }
+    let (whole_str, frac_str) = num.split_once('.').unwrap_or((num, ""));
+    let whole: u128 = if whole_str.is_empty() {
+        0
+    } else {
+        whole_str.parse().map_err(|_| bad())?
+    };
+    let (mut frac, mut scale): (u128, u128) = (0, 1);
+    for b in frac_str.bytes().take(9) {
+        if !b.is_ascii_digit() {
+            return Err(bad());
+        }
+        frac = frac * 10 + u128::from(b - b'0');
+        scale *= 10;
+    }
+    let unit: u128 = match unit_str.to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "ki" | "kib" => 1024,
+        "kb" => 1_000,
+        "m" | "mi" | "mib" => 1024_u128.pow(2),
+        "mb" => 1_000_000,
+        "g" | "gi" | "gib" => 1024_u128.pow(3),
+        "gb" => 1_000_000_000,
+        "t" | "ti" | "tib" => 1024_u128.pow(4),
+        "tb" => 1_000_000_000_000,
+        "p" | "pi" | "pib" => 1024_u128.pow(5),
+        "pb" => 1_000_000_000_000_000,
+        _ => return Err(bad()),
+    };
+    let major = whole.checked_mul(unit).ok_or_else(bad)?;
+    let minor = frac.checked_mul(unit).ok_or_else(bad)? / scale;
+    let total = major.checked_add(minor).ok_or_else(bad)?;
+    u64::try_from(total).map_err(|_| bad())
+}
+
+/// Parse a bandwidth limit in bytes per second, accepting an optional `/s`
+/// suffix (for example `500K`, `10M`, `10MB/s`).
+///
+/// # Errors
+///
+/// Rejects invalid sizes and zero rates.
+pub fn parse_rate(text: &str) -> Result<u64, String> {
+    let trimmed = text.trim();
+    let stripped = trimmed
+        .strip_suffix("/s")
+        .or_else(|| trimmed.strip_suffix("/S"))
+        .or_else(|| trimmed.strip_suffix("/sec"))
+        .or_else(|| trimmed.strip_suffix("/SEC"))
+        .unwrap_or(trimmed);
+    let rate = parse_size(stripped).map_err(|_| {
+        format!("Invalid bandwidth limit {text:?}. Use a rate such as 500K, 10M or 2MB/s.")
+    })?;
+    if rate == 0 {
+        return Err("Bandwidth limit must be at least 1 byte/s (for example 500K or 10M).".into());
+    }
+    Ok(rate)
+}
+
+/// Parse an age or duration into whole seconds. Accepts plain seconds or
+/// compound units `s`, `m`, `h`, `d`, `w`, `y` (for example `30s`, `1h30m`,
+/// `7d`).
+///
+/// # Errors
+///
+/// Returns an actionable message if `text` is empty, overflows, or uses an
+/// unknown unit.
+pub fn parse_duration(text: &str) -> Result<u64, String> {
+    let trimmed = text.trim();
+    let bad = || {
+        format!(
+            "Invalid duration {text:?}. Use units s, m, h, d, w or y (for example 30s, 2h, 1h30m or 7d)."
+        )
+    };
+    if trimmed.is_empty() {
+        return Err(bad());
+    }
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return trimmed.parse::<u64>().map_err(|_| bad());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    let mut total: u64 = 0;
+    while i < bytes.len() {
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == start || i >= bytes.len() {
+            return Err(bad());
+        }
+        let value: u64 = trimmed[start..i].parse().map_err(|_| bad())?;
+        let mult: u64 = match bytes[i].to_ascii_lowercase() {
+            b's' => 1,
+            b'm' => 60,
+            b'h' => 3_600,
+            b'd' => 86_400,
+            b'w' => 604_800,
+            b'y' => 31_536_000,
+            _ => return Err(bad()),
+        };
+        i += 1;
+        let part = value.checked_mul(mult).ok_or_else(bad)?;
+        total = total.checked_add(part).ok_or_else(bad)?;
+    }
+    Ok(total)
+}
+
+/// Normalize one relative path from `--files-from`.
+///
+/// # Errors
+///
+/// Rejects empty paths, parent traversal (`..`), and unsafe path components.
+pub fn normalize_file_entry(raw: &str) -> Result<String, String> {
+    let mut trimmed = raw.trim();
+    while let Some(rest) = trimmed.strip_prefix("./") {
+        trimmed = rest;
+    }
+    trimmed = trimmed.trim_start_matches('/').trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(format!(
+            "Entry {raw:?} in --files-from names nothing. Give a relative path such as `dir/file.txt`."
+        ));
+    }
+    for part in trimmed.split('/') {
+        if !is_safe_component(part) {
+            return Err(format!(
+                "Entry {raw:?} in --files-from has an invalid path component {part:?}."
+            ));
+        }
+    }
+    Ok(trimmed.to_owned())
 }
 
 #[cfg(kani)]

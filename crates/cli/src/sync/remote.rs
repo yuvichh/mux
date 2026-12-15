@@ -221,13 +221,39 @@ impl Destination {
         PathBuf::from(shown)
     }
 
-    async fn backup(&self, path: &str, to: &str) -> Result<(), Failure> {
+    async fn backup(&self, path: &str, to: &str, custom: bool) -> Result<(), Failure> {
         match &self.backend {
             #[cfg(feature = "cloud")]
-            Backend::Cloud { inventory, .. } => inventory.backup(path, to).await,
+            Backend::Cloud { inventory, .. } => {
+                let _ = custom;
+                inventory.backup(path, to).await
+            }
             #[cfg(feature = "ssh")]
-            Backend::Ssh { inventory, .. } => inventory.backup(path, to).await,
+            Backend::Ssh { inventory, .. } => {
+                if custom {
+                    inventory.backup_to(path, to).await
+                } else {
+                    inventory.backup(path, to).await
+                }
+            }
         }
+    }
+
+    async fn resolve_backup_dir(&self, raw: &str) -> Result<String, Error> {
+        let to = match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { place, .. } => crate::Location::Cloud(place.clone()),
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { place, .. } => crate::Location::Remote(place.clone()),
+        };
+        let dir = super::backup_dir(None, &to, raw)?;
+        #[cfg(feature = "ssh")]
+        match &self.backend {
+            Backend::Ssh { inventory, .. } => inventory.check_backup_dir(&dir).await?,
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { .. } => {}
+        }
+        Ok(dir)
     }
 
     async fn remove(&self, entry: &crate::artifact::Entry, trash: bool) -> Result<(), Failure> {
@@ -269,6 +295,10 @@ impl Input<'_> {
         copying: impl FnOnce(&Arc<Tree>),
     ) -> Result<Synced, Error> {
         let name = name(&to.path).to_owned();
+        let backup = match &options.backup_dir {
+            Some(raw) => Some(to.resolve_backup_dir(raw).await?),
+            None => None,
+        };
         let looked = self.plan_remote(to, &name, options).await?;
         let mut synced = Synced {
             looked,
@@ -283,7 +313,7 @@ impl Input<'_> {
             return Err(Error::Stopped(why));
         }
         if options.trash {
-            synced.trash = back_up(to, &synced.looked).await?;
+            synced.trash = back_up(to, &synced.looked, backup, &options.suffix).await?;
         }
         let picked = to_bring(&synced.looked.plan, &synced.looked.wanted);
         if !picked.is_empty()
@@ -457,7 +487,12 @@ fn split(path: &str) -> (&str, &str) {
     }
 }
 
-async fn back_up(to: &Destination, looked: &Looked) -> Result<Option<PathBuf>, Error> {
+async fn back_up(
+    to: &Destination,
+    looked: &Looked,
+    backup: Option<String>,
+    suffix: &str,
+) -> Result<Option<PathBuf>, Error> {
     let Some(was) = &looked.was else {
         return Ok(None);
     };
@@ -466,13 +501,20 @@ async fn back_up(to: &Destination, looked: &Looked) -> Result<Option<PathBuf>, E
     } else {
         (to.path.as_str(), "")
     };
-    let now = now();
-    let prefix = if parent.is_empty() || parent == "/" {
-        parent.to_owned()
+    let (dir, custom) = if let Some(dir) = backup {
+        (dir, true)
     } else {
-        format!("{parent}/")
+        let now = now();
+        let prefix = if parent.is_empty() || parent == "/" {
+            parent.to_owned()
+        } else {
+            format!("{parent}/")
+        };
+        (
+            format!("{prefix}{}/{}.{:09}", mirror::TRASH, now.seconds, now.nanos),
+            false,
+        )
     };
-    let dir = format!("{prefix}{}/{}.{:09}", mirror::TRASH, now.seconds, now.nanos);
     let mut saved = false;
     for step in &looked.plan.steps {
         if matches!(step.step, Step::Remove | Step::Replace)
@@ -480,7 +522,8 @@ async fn back_up(to: &Destination, looked: &Looked) -> Result<Option<PathBuf>, E
             && entry.is_file()
         {
             let path = if was.is_file() { below } else { &entry.path };
-            to.backup(&entry.path, &format!("{dir}/{path}")).await?;
+            to.backup(&entry.path, &format!("{dir}/{path}{suffix}"), custom)
+                .await?;
             saved = true;
         }
     }
@@ -518,7 +561,7 @@ fn check_links(wanted: &Tree) -> Result<(), Error> {
         .find(|e| matches!(e.kind, EntryKind::Symlink { .. }))
     {
         return Err(Error::Stopped(format!(
-            "Remote sync cannot preserve the link {:?}. Move it aside before syncing.",
+            "Remote sync cannot preserve the link {:?}. Pass --copy-links (-L) to transfer its target, or move it aside before syncing.",
             link.path
         )));
     }

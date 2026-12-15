@@ -24,14 +24,19 @@ struct Opened {
     known: Vec<Foreknown>,
 }
 
-async fn open(text: &str, listing: Listing, rules: &Rules) -> anyhow::Result<Opened> {
+async fn open(
+    text: &str,
+    listing: Listing,
+    rules: &Rules,
+    copy_links: bool,
+) -> anyhow::Result<Opened> {
     let place = mux::locate(text)?;
     if !rules.is_empty() && matches!(place, mux::Location::Ticket(_) | mux::Location::Web(_)) {
         return misuse(
             "Filters require folder places. Remove the filter flags or inspect a folder.",
         );
     }
-    let mut selection = Selection::new(rules);
+    let mut selection = Selection::with_links(rules, copy_links);
     let sources = if listing == Listing::Complete {
         cp::sync_filtered(&place, None, cp::Listing::Complete, &mut selection, false).await?
     } else {
@@ -66,11 +71,12 @@ fn kind_word(kind: &EntryKind) -> &'static str {
 pub(super) async fn list(
     place: &str,
     max_depth: Option<usize>,
+    copy_links: bool,
     filters: &filters::Args,
     json: bool,
 ) -> anyhow::Result<()> {
     let rules = filters.read()?;
-    let Opened { tree, .. } = open(place, Listing::Available, &rules).await?;
+    let Opened { tree, .. } = open(place, Listing::Available, &rules, copy_links).await?;
     for entry in tree.entries().iter().skip(usize::from(!tree.is_file())) {
         if !tree.is_file() && max_depth.is_some_and(|limit| depth(&entry.path) > limit) {
             continue;
@@ -87,9 +93,14 @@ pub(super) async fn list(
     Ok(())
 }
 
-pub(super) async fn du(place: &str, filters: &filters::Args, json: bool) -> anyhow::Result<()> {
+pub(super) async fn du(
+    place: &str,
+    copy_links: bool,
+    filters: &filters::Args,
+    json: bool,
+) -> anyhow::Result<()> {
     let rules = filters.read()?;
-    let Opened { tree, .. } = open(place, Listing::Available, &rules).await?;
+    let Opened { tree, .. } = open(place, Listing::Available, &rules, copy_links).await?;
     let summary = summarize(&tree);
     report(
         json,
@@ -126,11 +137,12 @@ pub(super) async fn du(place: &str, filters: &filters::Args, json: bool) -> anyh
 pub(super) async fn tree(
     place: &str,
     max_depth: Option<usize>,
+    copy_links: bool,
     filters: &filters::Args,
     json: bool,
 ) -> anyhow::Result<()> {
     let rules = filters.read()?;
-    let Opened { tree, .. } = open(place, Listing::Available, &rules).await?;
+    let Opened { tree, .. } = open(place, Listing::Available, &rules, copy_links).await?;
     if tree.is_file() {
         let entry = &tree.entries()[0];
         let path = name(&tree, &entry.path);
@@ -190,7 +202,8 @@ pub(super) async fn tree(
 }
 
 pub(super) async fn cat(place: &str, json: bool) -> anyhow::Result<()> {
-    let Opened { source, tree, .. } = open(place, Listing::Available, &Rules::default()).await?;
+    let Opened { source, tree, .. } =
+        open(place, Listing::Available, &Rules::default(), false).await?;
     if !tree.is_file() {
         return misuse("cat reads one file. Use mux ls to find its path.");
     }
@@ -213,13 +226,18 @@ pub(super) async fn cat(place: &str, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) async fn hash(place: &str, filters: &filters::Args, json: bool) -> anyhow::Result<()> {
+pub(super) async fn hash(
+    place: &str,
+    copy_links: bool,
+    filters: &filters::Args,
+    json: bool,
+) -> anyhow::Result<()> {
     let rules = filters.read()?;
     let Opened {
         source,
         tree,
         known,
-    } = open(place, Listing::Available, &rules).await?;
+    } = open(place, Listing::Available, &rules, copy_links).await?;
     for (file, entry) in tree
         .entries()
         .iter()
@@ -246,12 +264,13 @@ pub(super) async fn check(
     left: &str,
     right: &str,
     size_only: bool,
+    copy_links: bool,
     filters: &filters::Args,
     json: bool,
 ) -> anyhow::Result<()> {
     let rules = filters.read()?;
-    let a = open(left, Listing::Complete, &rules).await?;
-    let b = open(right, Listing::Complete, &rules).await?;
+    let a = open(left, Listing::Complete, &rules, copy_links).await?;
+    let b = open(right, Listing::Complete, &rules, copy_links).await?;
     let equal = inspect::compare_with(
         (a.source.as_ref(), &a.tree, &a.known),
         (b.source.as_ref(), &b.tree, &b.known),
@@ -288,7 +307,8 @@ pub(super) async fn mount(
         {
             return misuse("Choose an empty mount point outside the source folder.");
         }
-        let Opened { source, tree, .. } = open(place, Listing::Mount, &Rules::default()).await?;
+        let Opened { source, tree, .. } =
+            open(place, Listing::Mount, &Rules::default(), false).await?;
         let ready = || {
             let path = folder.to_string_lossy();
             if json {

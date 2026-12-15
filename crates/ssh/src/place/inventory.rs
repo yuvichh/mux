@@ -1,7 +1,7 @@
 //! SFTP operations on a previously listed sync destination.
-use super::{Machine, done, refused};
+use super::{Machine, done};
 use crate::Remote;
-use crate::wire::{Attrs, Kind, Reply, Request, status};
+use crate::wire::{Kind, Request};
 use model::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree, is_safe_component};
 use model::filter::Selection;
 use model::place::{Failure, Source};
@@ -16,19 +16,6 @@ pub struct Inventory {
 }
 
 impl Machine {
-    async fn lstat(&self, path: &str) -> Result<Option<Attrs>, Failure> {
-        match self
-            .session
-            .ask(&Request::Lstat(path.as_bytes()))
-            .answer()
-            .await?
-        {
-            Reply::Attrs(found) => Ok(Some(found)),
-            Reply::Status { code, .. } if code == status::NO_SUCH_FILE => Ok(None),
-            other => Err(refused(&other, "inspect", &format!("{}:{path}", self.host))),
-        }
-    }
-
     /// Inspect an exact destination without following a final symbolic link.
     ///
     /// # Errors
@@ -56,7 +43,7 @@ impl Machine {
                 "Give a named SSH destination without parent traversal.".into(),
             ));
         }
-        let (tree, remote) = match self.lstat(root).await? {
+        let (tree, remote) = match self.lstat_opt(root).await? {
             None => (None, None),
             Some(attrs) if matches!(attrs.kind(), Kind::Directory | Kind::File) => {
                 let remote =
@@ -119,7 +106,7 @@ impl Inventory {
         } else {
             format!("{}/{path}", self.root)
         };
-        let now = self.machine.lstat(&target).await?.ok_or_else(changed)?;
+        let now = self.machine.lstat_opt(&target).await?.ok_or_else(changed)?;
         let directory = match (entry.kind.clone(), now.kind()) {
             (EntryKind::Directory, Kind::Directory) => true,
             (EntryKind::File { size }, Kind::File)
@@ -134,6 +121,30 @@ impl Inventory {
         Ok((target, directory))
     }
 
+    /// Compare the server's absolute destination with a user-supplied backup directory.
+    ///
+    /// # Errors
+    ///
+    /// Refuses overlapping paths, including home-relative aliases.
+    pub async fn check_backup_dir(&self, dir: &str) -> Result<(), Failure> {
+        let Some(remote) = &self.remote else {
+            return Ok(());
+        };
+        let absolute = if dir.starts_with('/') {
+            dir.to_owned()
+        } else {
+            let home =
+                crate::remote::realpath(&self.machine.session, ".", &self.machine.host).await?;
+            format!("{}/{dir}", home.trim_end_matches('/'))
+        };
+        if model::mirror::overlap(remote.root(), &absolute) {
+            return Err(Failure::Fatal(
+                "Choose a --backup-dir outside the SSH destination.".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Link the old file into the trash before replacing it. Verify that
     /// each component below the trash root is a real directory.
     ///
@@ -141,13 +152,31 @@ impl Inventory {
     ///
     /// Refuses links, changed files and servers lacking hard links.
     pub async fn backup(&self, path: &str, to: &str) -> Result<(), Failure> {
+        self.backup_inner(path, to, false).await
+    }
+
+    /// Link the old file into a custom backup directory on the same host
+    /// before replacing or removing it.
+    ///
+    /// # Errors
+    ///
+    /// Refuses links, changed files, parent traversal, and servers lacking
+    /// hard links.
+    pub async fn backup_to(&self, path: &str, to: &str) -> Result<(), Failure> {
+        self.backup_inner(path, to, true).await
+    }
+
+    async fn backup_inner(&self, path: &str, to: &str, custom: bool) -> Result<(), Failure> {
         let (from, directory) = self.checked(path).await?;
         let (dir, _) = to
             .rsplit_once('/')
-            .ok_or_else(|| Failure::Fatal("Missing SSH trash directory.".into()))?;
-        if directory || !dir.split('/').any(|n| n == model::mirror::TRASH) {
+            .ok_or_else(|| Failure::Fatal("Missing SSH backup directory.".into()))?;
+        if directory
+            || (!custom && !dir.split('/').any(|n| n == model::mirror::TRASH))
+            || (custom && to.split('/').any(|n| n == ".."))
+        {
             return Err(Failure::Fatal(
-                "Choose a regular file and a sync trash path.".into(),
+                "Choose a regular file and a valid sync backup path.".into(),
             ));
         }
         let mut part = String::new();
@@ -159,7 +188,7 @@ impl Inventory {
             if name.is_empty() || name == "." {
                 continue;
             }
-            match self.machine.lstat(&part).await? {
+            match self.machine.lstat_opt(&part).await? {
                 Some(attrs) if attrs.kind() == Kind::Directory => {}
                 None => {
                     let reply = self
@@ -177,6 +206,30 @@ impl Inventory {
                 }
             }
         }
+        if custom && let Some(existing) = self.machine.lstat_opt(to).await? {
+            if existing.kind() != Kind::File {
+                return Err(Failure::Fatal(format!(
+                    "SSH backup target {to:?} already exists and is not a regular file."
+                )));
+            }
+            // Only replace an older backup after the new link succeeds.
+            let temp = format!("{dir}/.mux-backup-{}", std::process::id());
+            self.link(&from, &temp).await?;
+            let result = self.machine.rename(&temp, to).await;
+            if result.is_err() {
+                let _ = self
+                    .machine
+                    .session
+                    .ask(&Request::Remove(temp.as_bytes()))
+                    .answer()
+                    .await;
+            }
+            return result;
+        }
+        self.link(&from, to).await
+    }
+
+    async fn link(&self, from: &str, to: &str) -> Result<(), Failure> {
         let result = self
             .machine
             .session
