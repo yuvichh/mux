@@ -24,7 +24,7 @@ pub use ::ssh;
 #[cfg(feature = "web")]
 pub use ::web;
 pub use model::location::{Cloud, Location, Protocol, Remote};
-pub use model::{artifact, filter, mirror, place};
+pub use model::{artifact, filter, listing, mirror, place};
 pub use peer::{Error, Result, net, swarm};
 
 /// Every kind of place this build can use: the protocols of the backends

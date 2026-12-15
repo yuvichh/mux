@@ -395,4 +395,27 @@ impl Inventory {
             .await
             .map_err(|e| failure(&e, &self.store.named(&key), "removed", self.store.refused))
     }
+
+    /// Remove the listed root itself (a single object or a now-empty root folder).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the root file changed or the folder still contains entries.
+    pub async fn remove_root(&self, trash: bool) -> Result<(), Failure> {
+        let Some(tree) = self.tree.as_ref() else {
+            return Ok(());
+        };
+        if tree.is_file() {
+            return self.remove("", false, trash).await;
+        }
+        if self.root.is_empty() {
+            return Ok(());
+        }
+        if self.store.drive.is_some() {
+            return self.store.rmdir(&self.root).await;
+        }
+        let marker = prefix(&self.root);
+        let _ = self.store.operator.delete(&marker).await;
+        Ok(())
+    }
 }

@@ -12,8 +12,8 @@
 pub mod fate;
 
 use crate::artifact::path::parent_len;
-use crate::artifact::{Entry, EntryKind, EntryMetadata, Timestamp};
-use alloc::collections::BTreeSet;
+use crate::artifact::{Entry, EntryKind, EntryMetadata, Timestamp, Tree};
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use fate::Fate;
@@ -145,6 +145,142 @@ pub fn folder(listed: &[Listed]) -> Made {
     made
 }
 
+/// Nesting depth of a relative path (`""` is 0, `"a"` is 1, `"a/b"` is 2).
+pub fn depth(path: &str) -> usize {
+    if path.is_empty() {
+        0
+    } else {
+        path.bytes().filter(|&b| b == b'/').count() + 1
+    }
+}
+
+/// Counts and total bytes of a tree.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Summary {
+    /// Total bytes across all regular files.
+    pub bytes: u64,
+    /// Number of regular files.
+    pub files: u64,
+    /// Number of subdirectories (excluding the root directory itself).
+    pub folders: u64,
+    /// Number of symbolic links.
+    pub links: u64,
+}
+
+/// Summarizes the entries in `tree`.
+pub fn summarize(tree: &Tree) -> Summary {
+    let mut out = Summary::default();
+    let skip = usize::from(!tree.is_file());
+    for entry in tree.entries().iter().skip(skip) {
+        match entry.kind {
+            EntryKind::File { size } => {
+                out.files += 1;
+                out.bytes = out.bytes.saturating_add(size);
+            }
+            EntryKind::Directory => out.folders += 1,
+            EntryKind::Symlink { .. } => out.links += 1,
+        }
+    }
+    out
+}
+
+/// One rendered row of a tree listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeLine {
+    /// Box-drawing prefix before the entry's basename.
+    pub prefix: String,
+    /// Basename of the entry.
+    pub name: String,
+    /// Index of this entry inside the [`Tree`].
+    pub entry: usize,
+}
+
+/// Computes box-drawing lines for `tree`, optionally capped at `max_depth`
+/// (1 shows immediate children of the root).
+pub fn tree_lines(tree: &Tree, max_depth: Option<usize>) -> Vec<TreeLine> {
+    if tree.is_file() {
+        return Vec::new();
+    }
+    let mut children: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (idx, entry) in tree.entries().iter().enumerate().skip(1) {
+        if max_depth.is_some_and(|limit| depth(&entry.path) > limit) {
+            continue;
+        }
+        let parent = &entry.path[..parent_len(entry.path.as_bytes())];
+        children.entry(parent).or_default().push(idx);
+    }
+    let mut out = Vec::new();
+    let mut ancestors = Vec::new();
+    collect_tree_lines(tree, &children, "", &mut ancestors, &mut out);
+    out
+}
+
+fn collect_tree_lines(
+    tree: &Tree,
+    children: &BTreeMap<&str, Vec<usize>>,
+    parent: &str,
+    ancestors: &mut Vec<bool>,
+    out: &mut Vec<TreeLine>,
+) {
+    let Some(list) = children.get(parent) else {
+        return;
+    };
+    for (pos, &idx) in list.iter().enumerate() {
+        let is_last = pos + 1 == list.len();
+        let mut prefix = String::new();
+        for &has_more in ancestors.iter() {
+            prefix.push_str(if has_more { "│   " } else { "    " });
+        }
+        prefix.push_str(if is_last { "└── " } else { "├── " });
+        let entry = &tree.entries()[idx];
+        let name = entry
+            .path
+            .rsplit('/')
+            .next()
+            .unwrap_or(entry.path.as_str())
+            .into();
+        out.push(TreeLine {
+            prefix,
+            name,
+            entry: idx,
+        });
+        if entry.kind == EntryKind::Directory {
+            ancestors.push(!is_last);
+            collect_tree_lines(tree, children, &entry.path, ancestors, out);
+            ancestors.pop();
+        }
+    }
+}
+
+/// Returns entry indices of `tree` to remove in bottom-up order (children
+/// before parents), protecting every path in `excluded` and every ancestor
+/// directory that holds one. When `include_root` is true, the root directory
+/// itself is removed if nothing inside it was excluded.
+pub fn removable(tree: &Tree, excluded: &BTreeSet<String>, include_root: bool) -> Vec<usize> {
+    let mut protected = BTreeSet::new();
+    for path in excluded {
+        let lower = path.to_lowercase();
+        for (i, _) in lower.match_indices('/') {
+            protected.insert(lower[..i].into());
+        }
+        protected.insert(lower);
+    }
+    let mut order = Vec::new();
+    for (idx, entry) in tree.entries().iter().enumerate().rev() {
+        if idx == 0 {
+            if excluded.is_empty() && (tree.is_file() || include_root) {
+                order.push(0);
+            }
+            continue;
+        }
+        if protected.contains(&entry.path.to_lowercase()) {
+            continue;
+        }
+        order.push(idx);
+    }
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +405,78 @@ mod tests {
                 modified: Some(at)
             }
         );
+    }
+
+    #[test]
+    fn depth_summary_tree_lines_and_removable_work_together() {
+        let made = folder(&[
+            listed("a.txt", 10),
+            listed("dir/keep.txt", 4),
+            listed("dir/sub/drop.log", 7),
+            listed("empty/", 0),
+        ]);
+        let tree = Tree::new("root", MIN_CHUNK_SIZE, made.entries).unwrap();
+        assert_eq!(depth(""), 0);
+        assert_eq!(depth("a.txt"), 1);
+        assert_eq!(depth("dir/sub/drop.log"), 3);
+
+        assert_eq!(
+            summarize(&tree),
+            Summary {
+                bytes: 21,
+                files: 3,
+                folders: 3,
+                links: 0,
+            }
+        );
+
+        let shallow: Vec<String> = tree_lines(&tree, Some(1))
+            .into_iter()
+            .map(|l| format!("{}{}", l.prefix, l.name))
+            .collect();
+        assert_eq!(shallow, ["├── a.txt", "├── dir", "└── empty"]);
+
+        let full: Vec<String> = tree_lines(&tree, None)
+            .into_iter()
+            .map(|l| format!("{}{}", l.prefix, l.name))
+            .collect();
+        assert_eq!(
+            full,
+            [
+                "├── a.txt",
+                "├── dir",
+                "│   ├── keep.txt",
+                "│   └── sub",
+                "│       └── drop.log",
+                "└── empty",
+            ]
+        );
+
+        // With no exclusions, removable yields deepest entries first and ends at root (0).
+        let all: Vec<&str> = removable(&tree, &BTreeSet::new(), true)
+            .into_iter()
+            .map(|i| tree.entries()[i].path.as_str())
+            .collect();
+        assert_eq!(
+            all,
+            [
+                "empty",
+                "dir/sub/drop.log",
+                "dir/sub",
+                "dir/keep.txt",
+                "dir",
+                "a.txt",
+                ""
+            ]
+        );
+
+        // With dir/sub/kept and dir/keep.txt protected, both the present entry
+        // and every ancestor directory (dir/sub, dir, root) are preserved.
+        let excluded = BTreeSet::from(["dir/sub/kept".into(), "dir/keep.txt".into()]);
+        let filtered: Vec<&str> = removable(&tree, &excluded, true)
+            .into_iter()
+            .map(|i| tree.entries()[i].path.as_str())
+            .collect();
+        assert_eq!(filtered, ["empty", "dir/sub/drop.log", "a.txt"]);
     }
 }

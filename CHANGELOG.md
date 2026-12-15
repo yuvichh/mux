@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Add `mux mv`, `mux rm`, `mux mkdir`, `mux rmdir`, `mux touch`, `mux du` and
+  `mux tree` across local, SSH and cloud places, with server-side moves inside
+  the same local filesystem, SSH server, Google Drive or bucket, and add
+  `--include` / `--exclude` / `--exclude-from` and `--max-depth` to inspection
+  commands (`ls`, `hash`, `check`, `du`, `tree`).
 - Add `--checksum` (`-c`), `--size-only`, `--update` (`-u`) and
   `--ignore-existing` to `mux cp` and `mux sync`, plus `mux check --size-only`.
   Reuse Google Drive's `sha256Checksum` without downloading bytes, and cache

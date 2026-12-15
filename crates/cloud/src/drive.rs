@@ -418,6 +418,72 @@ impl Drive {
         }
         Ok(out)
     }
+
+    pub(crate) async fn touch(&self, path: &str, at: Timestamp) -> Result<(), Failure> {
+        let nanos = i32::try_from(at.nanos / 1_000_000 * 1_000_000).unwrap_or(0);
+        let modified = opendal::raw::Timestamp::new(at.seconds, nanos)
+            .map_err(|_| Failure::Fatal("Timestamp out of range for Google Drive.".into()))?
+            .to_string();
+        if let Some(item) = self.find(path).await? {
+            if item.folder() {
+                return Err(Failure::Fatal(format!(
+                    "gdrive://{path} is a folder. Choose a file path."
+                )));
+            }
+            let url = format!("{}/{}", self.files(), item.id);
+            let request = self
+                .client
+                .patch(url)
+                .json(&json!({"modifiedTime": modified}));
+            checked(self.request(request).await?)?;
+            return Ok(());
+        }
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent = self.directory(dir, true).await?.ok_or_else(invalid)?;
+        let request = self.client.post(self.files()).json(&json!({
+            "name": name,
+            "parents": [parent],
+            "mimeType": "application/octet-stream",
+            "modifiedTime": modified,
+        }));
+        checked(self.request(request).await?)?;
+        Ok(())
+    }
+
+    pub(crate) async fn move_item(&self, from: &str, to: &str) -> Result<(), Failure> {
+        let src = self
+            .find(from)
+            .await?
+            .ok_or_else(|| Failure::Absent(format!("Nothing is at gdrive://{from}.")))?;
+        if let Some(existing) = self.find(to).await? {
+            if existing.id == src.id {
+                return Ok(());
+            }
+            if existing.folder() || src.folder() {
+                return Err(Failure::Fatal(format!(
+                    "gdrive://{to} already exists and cannot be replaced by a folder move."
+                )));
+            }
+            self.remove(&existing.id, false).await?;
+        }
+        let (old_dir, _) = from.rsplit_once('/').unwrap_or(("", from));
+        let (new_dir, new_name) = to.rsplit_once('/').unwrap_or(("", to));
+        let old_parent = self.directory(old_dir, false).await?.ok_or_else(invalid)?;
+        let new_parent = self.directory(new_dir, true).await?.ok_or_else(invalid)?;
+        let url = format!("{}/{}", self.files(), src.id);
+        let mut request = self.client.patch(url).json(&json!({"name": new_name}));
+        if old_parent != new_parent {
+            request = request.query(&[
+                ("addParents", new_parent.as_str()),
+                ("removeParents", old_parent.as_str()),
+            ]);
+        }
+        checked(self.request(request).await?)?;
+        if src.folder() {
+            self.folders.lock().await.clear();
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

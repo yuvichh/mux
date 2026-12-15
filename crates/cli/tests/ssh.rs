@@ -688,3 +688,50 @@ fn ssh_sync_and_cp_support_checksum_and_ignore_existing() {
     assert!(chk.status.success(), "{}", text(&chk.stderr));
     assert_eq!(std::fs::read(trial.path("dst/data.bin")).unwrap(), b"1111");
 }
+
+#[test]
+fn ssh_file_management_commands_and_moves_work() {
+    let Some(trial) = Trial::new() else { return };
+    let r = |rel: &str| format!("server:{}", trial.path(rel).display());
+
+    // mkdir, touch, du, tree over SFTP.
+    assert!(trial.mux(&["mkdir", &r("box/sub")]).status.success());
+    assert!(trial.path("box/sub").is_dir());
+    assert!(trial.mux(&["touch", &r("box/sub/a.txt")]).status.success());
+    std::fs::write(trial.path("box/sub/a.txt"), b"hello").unwrap();
+    assert!(trial.mux(&["touch", &r("box/sub/a.txt")]).status.success());
+    assert_eq!(
+        std::fs::read(trial.path("box/sub/a.txt")).unwrap(),
+        b"hello"
+    );
+
+    let du = trial.mux(&["du", &r("box"), "--json"]);
+    assert!(du.status.success(), "{}", text(&du.stderr));
+    let sz: serde_json::Value = serde_json::from_slice(&du.stdout).unwrap();
+    assert_eq!(sz["bytes"], 5);
+    assert_eq!(sz["files"], 1);
+
+    // Same-host server-side rename over SFTP.
+    let mv = trial.mux(&["mv", &r("box/sub/a.txt"), &r("box/moved.txt")]);
+    assert!(mv.status.success(), "{}", text(&mv.stderr));
+    assert!(!trial.path("box/sub/a.txt").exists());
+    assert_eq!(
+        std::fs::read(trial.path("box/moved.txt")).unwrap(),
+        b"hello"
+    );
+
+    // rmdir removes now-empty sub dir; rm -r --exclude keeps excluded file.
+    assert!(trial.mux(&["rmdir", &r("box/sub")]).status.success());
+    assert!(!trial.path("box/sub").exists());
+    std::fs::write(trial.path("box/drop.log"), b"x").unwrap();
+    let rm = trial.mux(&["rm", "-r", &r("box"), "--exclude", "*.txt"]);
+    assert!(rm.status.success(), "{}", text(&rm.stderr));
+    assert!(!trial.path("box/drop.log").exists());
+    assert!(trial.path("box/moved.txt").exists());
+
+    // Cross-place mv from SSH to local moves the file and removes remote source.
+    let pull = trial.mux(&["mv", &r("box/moved.txt"), "pulled.txt"]);
+    assert!(pull.status.success(), "{}", text(&pull.stderr));
+    assert!(!trial.path("box/moved.txt").exists());
+    assert_eq!(std::fs::read(trial.path("pulled.txt")).unwrap(), b"hello");
+}

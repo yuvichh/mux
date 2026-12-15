@@ -1237,3 +1237,88 @@ async fn cloud_sync_supports_checksum_compare_modes_and_caches_two_way_etags() {
         "--two-way --checksum must bypass cached ETags"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cloud_file_management_and_server_side_move_work() {
+    let trial = Trial::new().await;
+
+    // du, tree, mkdir, touch, rmdir on S3 bucket.
+    let du = trial
+        .mux(&["du", "s3://box/site", "--exclude", "css/", "--json"], &[])
+        .await;
+    assert!(du.status.success(), "{}", said(&du));
+    let size: serde_json::Value = serde_json::from_slice(&du.stdout).unwrap();
+    assert_eq!(size["event"], "size");
+    assert_eq!(size["files"], 2);
+
+    let tree = trial
+        .mux(&["tree", "s3://box/site", "--max-depth", "1"], &[])
+        .await;
+    assert!(tree.status.success(), "{}", said(&tree));
+    assert!(String::from_utf8_lossy(&tree.stdout).contains("index.html"));
+
+    assert!(
+        trial
+            .mux(&["mkdir", "s3://box/dir"], &[])
+            .await
+            .status
+            .success()
+    );
+    assert!(
+        trial
+            .mux(&["rmdir", "s3://box/dir"], &[])
+            .await
+            .status
+            .success()
+    );
+
+    let touched = trial.mux(&["touch", "s3://box/note.txt"], &[]).await;
+    assert!(touched.status.success(), "{}", said(&touched));
+    assert_eq!(trial.bucket.object("note.txt").unwrap(), b"");
+
+    // Server-side mv inside the same S3 bucket downloads 0 bytes!
+    let reads_before = trial.reads_of("");
+    let moved = trial
+        .mux(
+            &["mv", "s3://box/site/index.html", "s3://box/moved.html"],
+            &[],
+        )
+        .await;
+    assert!(moved.status.success(), "{}", said(&moved));
+    assert_eq!(trial.reads_of(""), reads_before);
+    assert!(trial.bucket.object("site/index.html").is_none());
+    assert_eq!(
+        trial.bucket.object("moved.html").unwrap(),
+        b"<h1>mux</h1>\n"
+    );
+
+    // Cross-place mv local -> S3 (preserving any symlink S3 cannot store) and S3 -> local.
+    std::fs::create_dir_all(trial.path("send")).unwrap();
+    std::fs::write(trial.path("send/a.txt"), b"payload").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("a.txt", trial.path("send/link")).unwrap();
+    let up = trial.mux(&["mv", "send", "s3://box/uploaded/"], &[]).await;
+    assert!(up.status.success(), "{}", said(&up));
+    assert_eq!(
+        trial.bucket.object("uploaded/send/a.txt").unwrap(),
+        b"payload"
+    );
+    assert!(!trial.path("send/a.txt").exists());
+    #[cfg(unix)]
+    assert!(trial.path("send/link").symlink_metadata().is_ok());
+
+    let down = trial
+        .mux(&["mv", "s3://box/moved.html", "fetched.html"], &[])
+        .await;
+    assert!(down.status.success(), "{}", said(&down));
+    assert!(trial.bucket.object("moved.html").is_none());
+    assert_eq!(read(&trial.path("fetched.html")), b"<h1>mux</h1>\n");
+
+    // rm -r --exclude keeps excluded S3 objects.
+    let rm = trial
+        .mux(&["rm", "-r", "s3://box/site", "--exclude", "*.css"], &[])
+        .await;
+    assert!(rm.status.success(), "{}", said(&rm));
+    assert!(trial.bucket.object("site/empty").is_none());
+    assert!(trial.bucket.object("site/css/main.css").is_some());
+}

@@ -583,3 +583,78 @@ async fn objects_from_drive_exposes_native_sha256_and_reads_ranges() {
     assert_eq!(slice, b"drive");
     replies.await.unwrap();
 }
+
+#[tokio::test]
+async fn drive_touch_and_server_side_move_use_native_api() {
+    let (drive, listener) = server().await;
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        let lookup = "GET /drive/v3/files?";
+        // touch: find("draft.txt") -> None, then POST create with modifiedTime.
+        answer(&listener, lookup, 200, "", r#"{"files":[]}"#).await;
+        let (_, created_body) = answer(
+            &listener,
+            "POST /drive/v3/files ",
+            200,
+            "",
+            &file(
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                0,
+            )
+            .to_string(),
+        )
+        .await;
+        let created_json: serde_json::Value = serde_json::from_slice(&created_body).unwrap();
+        assert_eq!(created_json["name"], "draft.txt");
+        assert!(created_json["modifiedTime"].is_string());
+
+        // move_item("draft.txt", "Archive/final.txt"):
+        // 1) find("draft.txt") -> item id="old", name="draft.txt"
+        let mut draft = file("sha", 4);
+        draft["name"] = json!("draft.txt");
+        answer(
+            &listener,
+            lookup,
+            200,
+            "",
+            &json!({"files":[draft]}).to_string(),
+        )
+        .await;
+        // 2) find("Archive/final.txt") -> directory("Archive", false) -> Archive id="arch"
+        let arch = json!({"id":"arch","name":"Archive","mimeType":FOLDER});
+        answer(
+            &listener,
+            lookup,
+            200,
+            "",
+            &json!({"files":[arch]}).to_string(),
+        )
+        .await;
+        // child("arch", "final.txt") -> None
+        answer(&listener, lookup, 200, "", r#"{"files":[]}"#).await;
+        // 3) PATCH /drive/v3/files/old?addParents=arch&removeParents=home
+        let (head, body) = answer(
+            &listener,
+            "PATCH /drive/v3/files/old?",
+            200,
+            "",
+            r#"{"id":"old"}"#,
+        )
+        .await;
+        assert!(head.contains("addparents=arch"), "{head}");
+        assert!(head.contains("removeparents=home"), "{head}");
+        let patched: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(patched["name"], "final.txt");
+    });
+
+    let at = Timestamp {
+        seconds: 1_700_000_123,
+        nanos: 0,
+    };
+    drive.touch("draft.txt", at).await.unwrap();
+    drive
+        .move_item("draft.txt", "Archive/final.txt")
+        .await
+        .unwrap();
+    replies.await.unwrap();
+}

@@ -2016,3 +2016,118 @@ fn cp_honors_checksum_size_only_update_and_ignore_existing() {
     );
     assert_eq!(std::fs::read(root.join("b.bin")).unwrap(), b"kept-newer");
 }
+
+#[test]
+fn filtered_inspection_du_and_tree_commands_work() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    std::fs::create_dir_all(root.join("proj/src/deep")).unwrap();
+    std::fs::write(root.join("proj/readme.md"), b"12345").unwrap();
+    std::fs::write(root.join("proj/src/main.rs"), b"1234567890").unwrap();
+    std::fs::write(root.join("proj/src/deep/skip.tmp"), b"xxx").unwrap();
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+
+    // ls --max-depth 1 lists only immediate children.
+    let ls1 = run(&["ls", "proj", "--max-depth", "1"]);
+    assert!(ls1.status.success(), "{ls1:?}");
+    let out = String::from_utf8_lossy(&ls1.stdout);
+    assert!(out.contains("readme.md") && out.contains("src"), "{out}");
+    assert!(!out.contains("main.rs"), "{out}");
+
+    // du --exclude *.tmp --json counts only non-tmp files.
+    let du = run(&["du", "proj", "--exclude", "*.tmp", "--json"]);
+    assert!(du.status.success(), "{du:?}");
+    let size: serde_json::Value = serde_json::from_slice(&du.stdout).unwrap();
+    assert_eq!(size["event"], "size");
+    assert_eq!(size["bytes"], 15);
+    assert_eq!(size["files"], 2);
+
+    // tree renders box-drawing characters and honors --max-depth and filters.
+    let tree = run(&["tree", "proj", "--exclude", "*.tmp"]);
+    assert!(tree.status.success(), "{tree:?}");
+    let tree_out = String::from_utf8_lossy(&tree.stdout);
+    assert!(tree_out.contains("├── readme.md"), "{tree_out}");
+    assert!(
+        tree_out.contains("└── main.rs") || tree_out.contains("├── main.rs"),
+        "{tree_out}"
+    );
+    assert!(!tree_out.contains("skip.tmp"), "{tree_out}");
+
+    // hash and check both honor filter flags.
+    let hashed = run(&["hash", "proj", "--exclude", "*.tmp"]);
+    assert!(hashed.status.success(), "{hashed:?}");
+    let h_out = String::from_utf8_lossy(&hashed.stdout);
+    assert!(
+        !h_out.contains("skip.tmp") && h_out.contains("main.rs"),
+        "{h_out}"
+    );
+    std::fs::create_dir_all(root.join("copy/src/deep")).unwrap();
+    std::fs::write(root.join("copy/readme.md"), b"12345").unwrap();
+    std::fs::write(root.join("copy/src/main.rs"), b"1234567890").unwrap();
+    std::fs::write(root.join("copy/src/deep/skip.tmp"), b"DIFFERENT").unwrap();
+    assert!(!run(&["check", "proj", "copy"]).status.success());
+    assert!(
+        run(&["check", "proj", "copy", "--exclude", "*.tmp"])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn mkdir_rmdir_touch_rm_and_mv_manage_local_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+
+    // mkdir creates nested directories; touch creates and updates mtime without truncating.
+    assert!(run(&["mkdir", "a/b/c", "--json"]).status.success());
+    assert!(root.join("a/b/c").is_dir());
+    assert!(run(&["touch", "a/b/c/file.txt"]).status.success());
+    assert_eq!(std::fs::read(root.join("a/b/c/file.txt")).unwrap(), b"");
+    std::fs::write(root.join("a/b/c/file.txt"), b"keep-me").unwrap();
+    set_mtime(&root.join("a/b/c/file.txt"), 1_700_000_101);
+    assert!(run(&["touch", "a/b/c/file.txt"]).status.success());
+    assert_eq!(
+        std::fs::read(root.join("a/b/c/file.txt")).unwrap(),
+        b"keep-me"
+    );
+    assert!(
+        std::fs::metadata(root.join("a/b/c/file.txt"))
+            .unwrap()
+            .modified()
+            .unwrap()
+            > std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_501)
+    );
+
+    // rmdir refuses non-empty dir; rm refuses dir without -r.
+    assert!(!run(&["rmdir", "a/b/c"]).status.success());
+    assert_eq!(run(&["rm", "a/b/c"]).status.code(), Some(2));
+
+    // rm --dry-run deletes nothing; rm -r --exclude keeps excluded file and parent dirs.
+    std::fs::write(root.join("a/b/c/drop.log"), b"bye").unwrap();
+    assert!(run(&["rm", "-r", "a", "--dry-run"]).status.success());
+    assert!(root.join("a/b/c/drop.log").exists());
+    let pruned = run(&["rm", "-r", "a", "--exclude", "*.txt"]);
+    assert!(pruned.status.success(), "{pruned:?}");
+    assert!(!root.join("a/b/c/drop.log").exists());
+    assert_eq!(
+        std::fs::read(root.join("a/b/c/file.txt")).unwrap(),
+        b"keep-me"
+    );
+
+    // mv renames and moves files and folders; refuses moving a folder into itself.
+    assert_eq!(run(&["mv", "a", "a/sub/"]).status.code(), Some(2));
+    let moved = run(&["mv", "a/b/c/file.txt", "renamed.txt", "--json"]);
+    assert!(moved.status.success(), "{moved:?}");
+    let ev: serde_json::Value = serde_json::from_slice(&moved.stdout).unwrap();
+    assert_eq!(ev["event"], "moved");
+    assert!(!root.join("a/b/c/file.txt").exists());
+    assert_eq!(std::fs::read(root.join("renamed.txt")).unwrap(), b"keep-me");
+
+    // Now a/b/c is empty so rmdir removes it, and rm -r removes remaining a/.
+    assert!(run(&["rmdir", "a/b/c"]).status.success());
+    assert!(run(&["rm", "-r", "a"]).status.success());
+    assert!(!root.join("a").exists());
+}
