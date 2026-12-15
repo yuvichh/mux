@@ -84,6 +84,24 @@ fn assert_result(output: &Output, path: &Path, size: &str, checked: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pipes_do_not_emit_web_bytes_before_the_requested_digest_is_verified() {
+    let file = file();
+    let server = Server::start(serving(file.clone())).await;
+    let url = server.url("/sample.bin");
+    let wrong = format!("blake3:{}", Hash::of(b"wrong"));
+    let bad = cp([&url, "-", "--hash", &wrong]).await;
+    assert!(!bad.status.success());
+    assert_eq!(bad.stdout.len(), 0);
+    let empty = Server::start(serving(Vec::new())).await;
+    let bad_empty = cp([&empty.url("/empty"), "-", "--hash", &wrong]).await;
+    assert!(!bad_empty.status.success(), "{bad_empty:?}");
+    let right = format!("blake3:{}", Hash::of(&file));
+    let good = cp([&url, "-", "--hash", &right]).await;
+    assert!(good.status.success(), "{}", said(&good));
+    assert!(good.stdout == file, "incorrect verified output");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_web_address_is_copied_into_a_folder_or_under_a_name() {
     let file = file();
     let server = Server::start(serving(file.clone())).await;

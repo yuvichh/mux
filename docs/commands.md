@@ -117,6 +117,35 @@ has. Otherwise it is the name the copy is given.
 
 A flag may be written before, between or after the places.
 
+### Standard input and output
+
+Use a single `-` in place of one file. Write `./-` for a file literally
+named `-`.
+
+```sh
+tar -cf - ./photos | mux cp - s3://my-bucket/photos.tar
+mux cp server:/srv/photos.tar - | tar -tf -
+mux get "$TICKET" - > received.bin
+mux cp - - < input.bin > output.bin
+```
+
+`mux cp - DEST` reads standard input to the end before writing to a local
+file, SSH path or cloud object. The copy uses a private temporary folder
+so the transfer engine knows the length and can read chunks in any order.
+If `DEST` is a folder, the file is named `stdin`. Each input is a new
+copy even if the previous one was the same length.
+
+`mux cp SOURCE -` and `mux get SOURCE -` write just the file bytes to
+standard output. With `--json`, the output is a sequence of `data` events
+with base64 pieces, as for `mux cat`. Ordinary reads stream directly.
+Tickets, whole-file digests, mirrors and custom transfer limits use temporary
+disk space before output. A one-time sender receives confirmation only
+after mux has flushed the output. `mux cp - -` streams without waiting for
+the end of input unless a bandwidth limit is set.
+
+Pipes take one file, without `--dry-run`, filters, comparison, preservation
+or sharing options. For folders, use an archive or copy to a directory.
+
 ### Keep hard links
 
 ```sh
@@ -1084,7 +1113,7 @@ field away or changes what one means.
 | `touched` | A file created or timestamp-updated by `mux touch`. | `place` |
 | `removed` | A path removed (or planned) by `mux rm` or `mux rmdir`. | `path`, `dry_run` |
 | `moved` | A path moved (or planned) by `mux mv`. | `source`, `destination`, `dry_run` |
-| `data` | A piece of a file from `mux cat`. | `base64` |
+| `data` | A piece of a file from `mux cat` or a copy to standard output. | `base64` |
 | `hash` | A digest from `mux hash`. | `path`, `digest` |
 | `comparison` | A path compared by `mux check`. | `path`, `equal` |
 | `mounted` | The filesystem is ready. | `place`, `path`, `read_only`, `allow_other` |

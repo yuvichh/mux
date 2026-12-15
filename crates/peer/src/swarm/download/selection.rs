@@ -28,6 +28,12 @@ impl Found {
         let copied = self
             .transfer_to(node, None, |_| place, options, observer)
             .await?;
+        self.confirm(node).await;
+        Ok(copied)
+    }
+
+    /// Confirm a complete transfer after a staged output has been flushed.
+    pub async fn confirm(&self, node: &Node) {
         if !self.swarm() {
             super::say_done(
                 node,
@@ -37,7 +43,6 @@ impl Found {
             )
             .await;
         }
-        Ok(copied)
     }
 
     /// Fetches selected entries into the folder made by `open`. The selection

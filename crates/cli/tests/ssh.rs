@@ -757,6 +757,27 @@ fn ssh_backup_rejects_an_absolute_alias_of_a_relative_destination() {
 }
 
 #[test]
+fn pipes_round_trip_an_ssh_file() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let Some(trial) = Trial::new() else { return };
+    let remote = format!("server:{}", trial.path("remote").display());
+    let mut child = Command::new(BIN)
+        .args(["cp", "-", &remote])
+        .env("MUX_SSH", trial.path("ssh"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"abc\0\xff").unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let received = trial.mux(&["cp", &remote, "-"]);
+    assert_eq!(received.stdout, b"abc\0\xff", "{received:?}");
+}
+
+#[test]
 fn ssh_copy_links_filters_and_backup_dir_work() {
     let Some(trial) = Trial::new() else { return };
     let r = |rel: &str| format!("server:{}", trial.path(rel).display());

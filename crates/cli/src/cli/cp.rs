@@ -18,6 +18,8 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+mod pipe;
+
 #[derive(clap::Args)]
 pub(super) struct Args {
     #[command(flatten)]
@@ -27,7 +29,7 @@ pub(super) struct Args {
     compare: super::CompareFlags,
 
     /// What to copy, and last of all where to put it: `peer:` offers it to
-    /// other machines
+    /// other machines. Use `-` for standard input or output
     // Not `num_args = 2..`: that counts the places between two flags, and
     // would refuse `cp FROM --dry-run TO`.
     #[arg(required = true, value_name = "PLACE")]
@@ -98,6 +100,22 @@ pub(super) struct Get {
 }
 
 impl Args {
+    fn limits(&self) -> engine::Options {
+        engine::Options {
+            requests_per_supplier: self.streams.max(1),
+            stall_timeout: Duration::from_secs(self.stall_timeout),
+            bandwidth_limit: self.bwlimit,
+            ..engine::Options::default()
+        }
+    }
+
+    fn peer_limits(&self) -> engine::Options {
+        engine::Options {
+            max_suppliers: self.max_peers,
+            ..self.limits()
+        }
+    }
+
     /// What `mux get` means: what each of `sources` names, copied into
     /// `folder`. `node` is the one to fetch with, if there is one already.
     pub(super) fn get(
@@ -147,17 +165,36 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
         ));
     }
     let to = mux::locate(to)?;
+    // Every place is read before anything is copied, so that a command
+    // with one written wrong copies nothing.
+    let sources = from
+        .iter()
+        .map(|place| mux::locate(place))
+        .collect::<Result<Vec<_>, _>>()?;
+    if to == Location::Pipe || sources.contains(&Location::Pipe) {
+        pipe::validate(&args, &sources, &to)?;
+        if to == Location::Pipe {
+            return pipe::output(&args, &sources[0], json, key).await;
+        }
+    }
     if to == Location::Serve {
         return offer(args, json, key).await;
     }
-    // Every place is read before anything is copied, so that a command
-    // with one written wrong copies nothing.
-    let located: Result<Vec<Location>, _> = from.iter().map(|place| mux::locate(place)).collect();
-    let sources = located?;
     let rules = args.filters.read()?;
     if let Some(why) = options_refused(&args, &sources, &to, &rules) {
         return misuse(why);
     }
+    copy_places(&args, sources, &to, &rules, json, key).await
+}
+
+async fn copy_places(
+    args: &Args,
+    sources: Vec<Location>,
+    to: &Location,
+    rules: &Rules,
+    json: bool,
+    key: Option<&Path>,
+) -> anyhow::Result<()> {
     // Made when the first ticket is met: a copy that has to do with no
     // other machine opens no socket.
     let mut node: Option<Arc<Node>> = args.node.clone();
@@ -166,19 +203,19 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
     let mut outcome = Ok(());
     // A machine to copy to is reached once, for every source.
     #[cfg(feature = "ssh")]
-    let there = match &to {
-        Location::Remote(remote) => Some(There::reach(remote, &args).await?),
+    let there = match to {
+        Location::Remote(remote) => Some(There::reach(remote, args).await?),
         _ => None,
     };
     // And so is a store of objects.
     #[cfg(feature = "cloud")]
-    let away = match &to {
-        Location::Cloud(place) => Some(Away::reach(place, &args).await?),
+    let away = match to {
+        Location::Cloud(place) => Some(Away::reach(place, args).await?),
         _ => None,
     };
     let written = to.to_string();
     for source in sources {
-        let to: &str = match &to {
+        let to: &str = match to {
             Location::Local(to) => to,
             #[cfg(feature = "ssh")]
             Location::Remote(_) => &written,
@@ -195,10 +232,10 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
         };
         let from = source.to_string();
         let copy = Copy {
-            rules: &rules,
+            rules,
             from: &from,
             to,
-            args: &args,
+            args,
             json,
             #[cfg(feature = "ssh")]
             there: there.as_ref(),
@@ -241,7 +278,7 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
             path: report.root,
             origin: None,
         }));
-        outcome = keep_offering(&node, &args, &passed_on, &saved, json, &rules).await;
+        outcome = keep_offering(&node, args, &passed_on, &saved, json, rules).await;
     }
     if let Some(node) = node {
         super::leave(&node).await;
@@ -571,6 +608,9 @@ pub(super) async fn read_sources(
         Location::Cloud(place) => in_a_store(place, hash, mirrors, mode, selection).await,
         Location::Ticket(_) => {
             misuse("a ticket cannot be read here yet. `mux cp TICKET FOLDER` copies what it names.")
+        }
+        Location::Pipe => {
+            misuse("Use `mux cp - FILE` to read standard input. For a file named `-`, write `./-`.")
         }
         other => misuse(format!(
             "{other} is a place to copy to, and cannot be copied from"
@@ -917,6 +957,10 @@ impl Copy<'_> {
     /// the path that was written, if anything was.
     async fn run(&self, source: &Location) -> anyhow::Result<Option<PathBuf>> {
         let args = self.args;
+        if source == &Location::Pipe {
+            let (_stage, source) = pipe::input().await?;
+            return self.copy(vec![source], engine::CopyMode::Replacing).await;
+        }
         let mut selection = args.links.selection(self.rules)?;
         let sources = read_sources(
             source,
@@ -932,7 +976,11 @@ impl Copy<'_> {
             self.plan(&sources).await?;
             Ok(None)
         } else {
-            self.copy(sources).await
+            self.copy(
+                sources,
+                engine::CopyMode::Compare(args.compare.to_compare()),
+            )
+            .await
         }
     }
 
@@ -1123,14 +1171,13 @@ impl Copy<'_> {
         let started = Instant::now();
         let showing = Shown::there(self.json, self.from, self.to, before);
         showing.copying(found.artifact.tree());
-        let limits = engine::Options {
-            max_suppliers: self.args.max_peers,
-            requests_per_supplier: self.args.streams.max(1),
-            stall_timeout: Duration::from_secs(self.args.stall_timeout),
-            bandwidth_limit: self.args.bwlimit,
-        };
         let result = found
-            .fetch_into(node, place.clone(), limits, showing.observer())
+            .fetch_into(
+                node,
+                place.clone(),
+                self.args.peer_limits(),
+                showing.observer(),
+            )
             .await;
         showing.done();
         self.say_done(&saved, &result?, started, skipped(&place));
@@ -1226,14 +1273,12 @@ impl Copy<'_> {
 
     /// Copies what `sources` hold, says what was done, and gives the path
     /// that was written, if it is on this machine.
-    async fn copy(&self, sources: Vec<Arc<dyn Source>>) -> anyhow::Result<Option<PathBuf>> {
-        let compare_mode = engine::CopyMode::Compare(self.args.compare.to_compare());
-        let limits = engine::Options {
-            requests_per_supplier: self.args.streams.max(1),
-            stall_timeout: Duration::from_secs(self.args.stall_timeout),
-            bandwidth_limit: self.args.bwlimit,
-            ..engine::Options::default()
-        };
+    async fn copy(
+        &self,
+        sources: Vec<Arc<dyn Source>>,
+        compare_mode: engine::CopyMode<'_>,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let limits = self.args.limits();
         let started = Instant::now();
         #[cfg(feature = "ssh")]
         if let Some(there) = self.there {

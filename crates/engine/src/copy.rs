@@ -127,6 +127,19 @@ pub async fn plan(
                 "the source describes a tree that cannot be stored: {e}"
             ))
         })?;
+    // Empty files have no last chunk to trigger the store's digest check.
+    // Check their advertised digests before the destination can be opened.
+    for (entry, known) in tree.entries().iter().zip(&described.known) {
+        if entry.is_file()
+            && entry.size() == 0
+            && let Some(expected) = known.digest
+            && crate::store::Hasher::new(&expected).finish() != expected
+        {
+            return Err(Failure::Corrupt(format!(
+                "The empty file does not match {expected}. Check the source and digest."
+            )));
+        }
+    }
     Ok(Plan {
         tree: Arc::new(tree),
         known: described.known,
