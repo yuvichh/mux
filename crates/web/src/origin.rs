@@ -220,8 +220,9 @@ impl Source for Origin {
             let mut body = Body {
                 response,
                 arrived: Bytes::new(),
+                public_url: inner.url.clone(),
             };
-            self.check(&body.response, range)?;
+            found.check(&inner.url, &body.response, range)?;
             if !partial {
                 // The server sends the whole file or nothing: read past
                 // what is not wanted.
@@ -233,22 +234,25 @@ impl Source for Origin {
     }
 }
 
-impl Origin {
+impl Found {
     /// Holds an answer to what was found when the file was first asked
     /// for: the same version, and the part that was asked for, which is
     /// the bytes from the first of `asked` to the second, or the whole
     /// file.
-    fn check(&self, response: &Response, asked: Option<(u64, u64)>) -> Result<(), Failure> {
+    fn check(
+        &self,
+        url: &Url,
+        response: &Response,
+        asked: Option<(u64, u64)>,
+    ) -> Result<(), Failure> {
         let partial = asked.is_some();
-        let (inner, found) = (&self.0, &self.0.found);
         let (headers, status) = (response.headers(), response.status());
         let changed = || {
             Failure::Changed(format!(
-                "{} has changed on the server since the transfer began",
-                inner.url
+                "{url} has changed on the server since the transfer began"
             ))
         };
-        let same_version = found
+        let same_version = self
             .validator
             .as_ref()
             .is_none_or(|v| v.still_holds(text(headers, ETAG), text(headers, LAST_MODIFIED)));
@@ -256,46 +260,77 @@ impl Origin {
             // The whole file, where a part was asked for on condition that
             // the file had not changed.
             StatusCode::OK if partial => Err(changed()),
-            StatusCode::OK if !same_version || length(headers) != Some(found.size) => {
-                Err(changed())
-            }
+            StatusCode::OK if !same_version || length(headers) != Some(self.size) => Err(changed()),
             StatusCode::OK => Ok(()),
             StatusCode::PARTIAL_CONTENT if !partial => Err(Failure::Corrupt(format!(
-                "{} sent a part of the file when the whole of it was asked for",
-                inner.url
+                "{url} sent a part of the file when the whole of it was asked for"
             ))),
             StatusCode::PARTIAL_CONTENT => {
                 let range = text(headers, CONTENT_RANGE).and_then(headers::content_range);
                 let Some(range) = range else {
                     return Err(Failure::Corrupt(format!(
-                        "{} sent a part of the file without saying which",
-                        inner.url
+                        "{url} sent a part of the file without saying which"
                     )));
                 };
-                if !same_version || range.total.is_some_and(|total| total != found.size) {
+                if !same_version || range.total.is_some_and(|total| total != self.size) {
                     return Err(changed());
                 }
                 if Some((range.first, range.last)) != asked {
                     let (first, last) = asked.unwrap_or_default();
                     return Err(Failure::Corrupt(format!(
-                        "{} was asked for the bytes from {first} to {last} and sent those from \
+                        "{url} was asked for the bytes from {first} to {last} and sent those from \
                          {} to {}",
-                        inner.url, range.first, range.last
+                        range.first, range.last
                     )));
                 }
                 Ok(())
             }
-            _ => Err(refused(status, &inner.url)),
+            _ => Err(refused(status, url)),
         }
     }
 }
 
+// A registry already knows the size and pins the revision in its URL.
+// An origin may return a whole file for a range covering all of it.
+pub(crate) fn pinned(
+    response: Response,
+    public_url: Url,
+    size: u64,
+    first: u64,
+    last: u64,
+) -> Result<Box<dyn Reader>, Failure> {
+    let found = Found {
+        size,
+        ranges: true,
+        validator: None,
+        modified: None,
+        digest: None,
+    };
+    let whole =
+        response.status() == StatusCode::OK && first == 0 && last.checked_add(1) == Some(size);
+    found.check(&public_url, &response, (!whole).then_some((first, last)))?;
+    Ok(Box::new(Body {
+        response,
+        arrived: Bytes::new(),
+        public_url,
+    }))
+}
+
 /// The body of one answer, read in order.
-#[derive(Debug)]
 struct Body {
     response: Response,
+    // Redirects can contain short-lived credentials. Only report the original URL.
+    public_url: Url,
     /// What has arrived and not been handed over yet.
     arrived: Bytes,
+}
+
+impl std::fmt::Debug for Body {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Body")
+            .field("url", &self.public_url)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Body {
@@ -308,10 +343,10 @@ impl Body {
                 Ok(None) => {
                     return Err(Failure::Unreachable(format!(
                         "{} closed the connection before the end of the file",
-                        self.response.url()
+                        self.public_url
                     )));
                 }
-                Err(e) => return Err(unreachable(&e)),
+                Err(e) => return Err(unreachable(&e.without_url())),
             };
         }
         Ok(&mut self.arrived)
@@ -413,7 +448,7 @@ async fn get(
 }
 
 /// What a status that is not the file means for the transfer.
-fn refused(status: StatusCode, url: &Url) -> Failure {
+pub(crate) fn refused(status: StatusCode, url: &Url) -> Failure {
     let said = format!("the server at {url} answered {status}");
     match status {
         StatusCode::NOT_FOUND | StatusCode::GONE => {

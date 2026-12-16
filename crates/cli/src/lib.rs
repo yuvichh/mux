@@ -61,10 +61,30 @@ mod tests {
         assert_eq!(locate("./data").unwrap(), Location::Local("./data".into()));
         assert_eq!(locate("peer:").unwrap(), Location::Serve);
 
-        let error = locate("hf://org/model").unwrap_err();
+        let error = locate("oci://registry/image").unwrap_err();
         assert!(matches!(error, Error::InvalidLocation(_)), "{error}");
         let listed: Vec<&str> = protocols().iter().map(|p| p.scheme).collect();
         assert!(error.to_string().contains(&listed.join(", ")), "{error}");
+    }
+
+    #[test]
+    fn hub_snapshots_are_read_only_web_sources() {
+        let place = locate("hf://org/model@v1/weights.bin");
+        if cfg!(feature = "web") {
+            assert_eq!(place.unwrap().to_string(), "hf://org/model@v1/weights.bin");
+            assert!(
+                protocols()
+                    .iter()
+                    .any(|p| p.scheme == "hf" && p.reads && !p.writes)
+            );
+        } else {
+            assert!(
+                place
+                    .unwrap_err()
+                    .to_string()
+                    .contains("without the `web` feature")
+            );
+        }
     }
 
     /// A place in a store is one in a build that has the `cloud` feature,

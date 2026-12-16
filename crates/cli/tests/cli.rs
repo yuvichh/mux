@@ -168,6 +168,7 @@ fn protocols_lists_what_this_build_can_use_and_needs_no_key() {
     let mut expected = vec![["SCHEME", "READ", "WRITE"], ["file", "yes", "yes"]];
     if cfg!(feature = "web") {
         expected.extend([["http", "yes", "no"], ["https", "yes", "no"]]);
+        expected.push(["hf", "yes", "no"]);
     }
     expected.extend([["mux", "yes", "no"], ["peer", "no", "yes"]]);
     if cfg!(feature = "ssh") {

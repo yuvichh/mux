@@ -548,7 +548,11 @@ fn second_of(recorded: EntryMetadata) -> Option<i64> {
 fn same_manner(a: Recorded<'_>, b: Recorded<'_>) -> bool {
     match a.0.kind {
         EntryKind::File { .. } => a.1.mode == b.1.mode,
-        EntryKind::Directory => a.1.mode == b.1.mode && second_of(a.1) == second_of(b.1),
+        // Git snapshots and implicit object prefixes have no directory
+        // time to apply. Still restore permissions and any supplied time.
+        EntryKind::Directory => {
+            a.1.mode == b.1.mode && (a.1.modified.is_none() || second_of(a.1) == second_of(b.1))
+        }
         EntryKind::Symlink { .. } => true,
     }
 }

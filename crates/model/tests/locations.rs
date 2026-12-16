@@ -11,7 +11,8 @@ use std::fmt::Write;
 use std::net::IpAddr;
 
 /// A build with every protocol the model has a rule for.
-const EVERY: [Protocol; 11] = [
+const EVERY: [Protocol; 12] = [
+    protocol("hf", true, false),
     protocol("file", true, true),
     protocol("http", true, false),
     protocol("https", true, false),
@@ -246,6 +247,10 @@ fn written() -> impl Strategy<Value = (String, Location)> {
         web_address().prop_map(|(url, kept)| (url, Location::Web(kept))),
         ticket().prop_map(|ticket| (ticket.to_string(), Location::Ticket(ticket))),
         in_a_store(),
+        "hf://(datasets/|spaces/)?owner/repo(@[a-z0-9]{1,6})?/[a-z]{1,7}".prop_map(|s| {
+            let hub = parse(&s).unwrap();
+            (s, hub)
+        }),
         Just(("peer:".to_owned(), Location::Serve)),
         Just(("-".to_owned(), Location::Pipe)),
     ]
@@ -257,6 +262,7 @@ fn near_location() -> impl Strategy<Value = String> {
         Just("file:"),
         Just("file://"),
         Just("https://"),
+        Just("hf://"),
         Just("http:"),
         Just("mux://"),
         Just("peer:"),
@@ -325,6 +331,7 @@ proptest! {
             Location::Local(_) | Location::Pipe => "file",
             Location::Web(url) if url.starts_with("https:") => "https",
             Location::Web(_) => "http",
+            Location::Hub(_) => "hf",
             Location::Ticket(_) => "mux",
             Location::Remote(_) => "ssh",
             Location::Cloud(place) => match place.scheme.as_str() {

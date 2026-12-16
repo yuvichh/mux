@@ -318,7 +318,7 @@ async fn send(stream: &mut TcpStream, body: &[u8], state: &State) -> bool {
 }
 
 /// Reads a request as far as the empty line that ends its headers.
-async fn read_head(stream: &mut TcpStream) -> Option<String> {
+pub(crate) async fn read_head(stream: &mut TcpStream) -> Option<String> {
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
@@ -331,7 +331,7 @@ async fn read_head(stream: &mut TcpStream) -> Option<String> {
 }
 
 /// What a `Range` header asks for.
-enum Asked {
+pub(crate) enum Asked {
     /// The bytes from the first of these to the second.
     Part(usize, usize),
     /// Bytes that the file does not have.
@@ -339,7 +339,7 @@ enum Asked {
 }
 
 /// Reads `bytes=A-` or `bytes=A-B`.
-fn parse_range(range: &str, size: usize) -> Option<Asked> {
+pub(crate) fn parse_range(range: &str, size: usize) -> Option<Asked> {
     let (first, last) = range.strip_prefix("bytes=")?.split_once('-')?;
     let first: usize = first.parse().ok()?;
     let last = match last {

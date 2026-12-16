@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Read Hugging Face models, datasets and Spaces with `hf://`. Pin each
+  download to one commit and verify LFS files using the Hub's SHA-256.
+  Repeated syncs skip directories whose source has no timestamp to apply.
 - Copy, inspect and sync `webdav://` files and folders under
   `MUX_WEBDAV_ENDPOINT`. Keep empty folders and compare file contents
   when syncing to servers that assign their own modification times.

@@ -596,6 +596,16 @@ pub(super) async fn read_sources(
     match location {
         #[cfg(feature = "web")]
         Location::Web(url) => on_the_web(url, hash, mirrors).await,
+        #[cfg(feature = "web")]
+        Location::Hub(hub) => {
+            if !mirrors.is_empty() {
+                return misuse(
+                    "Remove --mirror when reading a Hugging Face snapshot. Use a web address for HTTP mirrors.",
+                );
+            }
+            let snapshot = mux::web::Snapshot::find(hub, hash, selection).await?;
+            Ok(vec![Arc::new(snapshot)])
+        }
         Location::Local(_) | Location::Remote(_) if hash.is_some() || !mirrors.is_empty() => {
             misuse(format!(
                 "--hash and --mirror are for a source on the web, and {location} is not"

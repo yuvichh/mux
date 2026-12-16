@@ -12,7 +12,7 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 #[derive(clap::Args)]
 pub(super) struct Args {
     /// What to fetch: the four words that `mux send` gave, a ticket, a web
-    /// address, or `host:path` on a machine reached by SSH
+    /// address, an `hf://` repository or path, or `host:path` on a machine reached by SSH
     #[arg(value_name = "WHAT")]
     what: String,
 
