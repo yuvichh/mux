@@ -1,8 +1,8 @@
-//! Web addresses: HTTP and HTTPS as a place to read from.
+//! Web addresses and Hugging Face Hub snapshots as places to read from.
 //!
 //! This crate knows how to ask a web server for a file. It does no
-//! scheduling, retrying or checking of its own: an [`Origin`] is a
-//! [`model::place::Source`], and the engine does the rest.
+//! scheduling, retrying or checking of its own: [`Origin`] and [`Snapshot`]
+//! implement [`model::place::Source`], and the engine does the rest.
 
 // Every public item is documented.
 #![warn(missing_docs)]
@@ -13,14 +13,16 @@
 )]
 
 pub mod headers;
+mod hub;
 mod origin;
 
+pub use hub::Snapshot;
 pub use origin::{Options, Origin, client, client_with_redirects};
 
 use model::location::Protocol;
 
 /// The kinds of place this crate provides.
-pub const PROTOCOLS: [Protocol; 2] = [
+pub const PROTOCOLS: [Protocol; 3] = [
     Protocol {
         scheme: "http",
         reads: true,
@@ -32,5 +34,11 @@ pub const PROTOCOLS: [Protocol; 2] = [
         reads: true,
         writes: false,
         about: "a file at a web address",
+    },
+    Protocol {
+        scheme: "hf",
+        reads: true,
+        writes: false,
+        about: "a model, dataset or Space on the Hugging Face Hub",
     },
 ];

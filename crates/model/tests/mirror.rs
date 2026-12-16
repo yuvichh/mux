@@ -84,6 +84,21 @@ fn tree_of(map: &Map) -> Tree {
     Tree::new("tree", MIN_CHUNK_SIZE, entries.collect()).unwrap()
 }
 
+#[test]
+fn a_snapshot_without_directory_times_has_nothing_to_retime() {
+    let mut root = directory(0o755, 100);
+    let destination = tree_of(&Map::from([(String::new(), root.clone())]));
+    root.1.modified = None;
+    let source = tree_of(&Map::from([(String::new(), root.clone())]));
+    assert!(plan(&source, Some(&destination), false).is_done());
+    root.1.mode = 0o700;
+    let private = tree_of(&Map::from([(String::new(), root)]));
+    assert_eq!(
+        plan(&private, Some(&destination), false).count(Step::Touch),
+        1
+    );
+}
+
 /// The path each step is about, which is the same in both trees.
 fn paths(plan: &Plan, source: &Tree, destination: &Tree) -> Vec<String> {
     let path = |tree: &Tree, entry: Option<usize>| Some(tree.entries()[entry?].path.clone());

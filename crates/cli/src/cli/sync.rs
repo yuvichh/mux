@@ -212,13 +212,33 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
 }
 
 async fn once(args: &Args, json: bool, key: Option<&Path>) -> anyhow::Result<()> {
+    let source = mux::locate(&args.source)?;
+    if matches!(source, Location::Hub(_)) {
+        if args.pair.two_way {
+            return misuse(
+                "Hugging Face repositories are read-only. Remove --two-way to sync from the Hub.",
+            );
+        }
+        // Git records no per-file modification times.
+        let mut snapshot = args.clone();
+        snapshot.compare.checksum = !args.compare.size_only;
+        return from_source(&snapshot, source, json, key).await;
+    }
+    from_source(args, source, json, key).await
+}
+
+async fn from_source(
+    args: &Args,
+    source: Location,
+    json: bool,
+    key: Option<&Path>,
+) -> anyhow::Result<()> {
     let rules = args.filters.read()?;
     if let Some(suffix) = args.care.suffix.as_deref()
         && (suffix.is_empty() || !mux::artifact::is_safe_component(&format!("file{suffix}")))
     {
         return misuse("Give a non-empty --suffix without path separators (for example `.bak`).");
     }
-    let source = mux::locate(&args.source)?;
     if !rules.is_empty() && matches!(source, Location::Ticket(_) | Location::Web(_)) {
         return misuse(
             "Filters require folder sources. Remove the filters or apply them when offering a folder.",

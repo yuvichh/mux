@@ -430,6 +430,42 @@ a copy into a folder. Nothing is installed there either.
 [Performance](performance.md#next-to-scp-rsync-and-sftp) has both ways
 timed next to `scp`, `rsync` and `sftp`.
 
+### From the Hugging Face Hub
+
+```sh
+mux ls hf://hf-internal-testing/tiny-random-bert
+mux probe hf://hf-internal-testing/tiny-random-bert/pytorch_model.bin --json
+mux cp hf://hf-internal-testing/tiny-random-bert ./model --exclude '*.h5'
+mux get hf://hf-internal-testing/tiny-random-bert@f171d7baecaf37b5da5a3616d8833b9969753535/config.json -
+mux sync hf://datasets/lhoestq/demo1/data ./data
+mux get hf://spaces/gradio/hello_world/README.md
+```
+
+`hf://owner/repo` names a whole model repository. Add `/path` for one
+file or folder. Use `hf://datasets/owner/repo` for a dataset or
+`hf://spaces/owner/repo` for a Space. Names in the file path are literal;
+quote a path containing spaces. A trailing slash requests a folder.
+
+Mux resolves `main` once and reads every file at that commit. To select
+a branch, tag or commit, put `@revision` after the repository name. Write
+slashes in a revision as `%2F`, as in `@refs%2Fpr%2F8`. For a repository
+without an owner, use an explicit revision before a path, for example
+`hf://gpt2@main/config.json`.
+
+Public repositories need no credentials. For private or gated repositories,
+obtain access on the Hub and set `HF_TOKEN` to a read token. To use another
+Hub, set `HF_ENDPOINT` to its HTTPS URL. Mux only sends the token to that
+origin. HTTP is accepted on loopback for local testing.
+
+`probe` shows the SHA-256 supplied for each Git LFS file. Mux checks that
+digest before committing the file or writing it to standard output. A Git
+blob ID includes a header, so it identifies a version for resuming but
+does not by itself make a download `verified`. Use `cp --hash` with a
+known digest for an individual file. Git supplies no file times, so
+`sync` compares equal-sized files by content unless you use `--size-only`.
+Mux reads repository metadata up to 64 MiB and refuses incomplete listings.
+The `web` feature provides `hf://` as a read-only source.
+
 ### From a bucket or a drive
 
 ```console
@@ -1097,6 +1133,7 @@ SCHEME  READ  WRITE  PLACE
 file    yes   yes    a file or folder on this machine; a path with no scheme means the same
 http    yes   no     a file at a web address, sent in the clear
 https   yes   no     a file at a web address
+hf      yes   no     a model, dataset or Space on the Hugging Face Hub
 mux     yes   no     content held by other machines, named by a ticket
 peer    no    yes    this machine, serving what it is given to other machines
 ssh     yes   yes    a file or a folder on a machine reached by SSH, written `host:path`

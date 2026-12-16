@@ -14,6 +14,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
 
+mod hub;
+pub use hub::Hub;
+
 /// A kind of place a build of mux can use, selected by a location's scheme.
 ///
 /// Each backend declares the protocols it provides. A build's list is that
@@ -46,7 +49,7 @@ const KNOWN: &[(&str, &str, Option<&str>)] = &[
     ("az", "cloud storage", Some("cloud")),
     ("gdrive", "cloud storage", Some("cloud")),
     ("webdav", "cloud storage", Some("cloud")),
-    ("hf", "model registries", None),
+    ("hf", "Hugging Face repositories", Some("web")),
     ("oci", "container registries", None),
     ("magnet", "torrents", None),
 ];
@@ -60,6 +63,8 @@ pub enum Location {
     Local(String),
     /// A web address, starting with `http://` or `https://`.
     Web(String),
+    /// A file, directory or repository snapshot on the Hugging Face Hub.
+    Hub(Hub),
     /// Content held by other machines.
     Ticket(Ticket),
     /// A file or folder on a machine reached by SSH.
@@ -144,6 +149,7 @@ impl Location {
         match scheme.as_str() {
             "file" => local(&file_url_path(rest)?),
             "http" | "https" => web(&scheme, rest),
+            "hf" => Hub::parse(rest).map(Self::Hub),
             "ssh" | "sftp" => Ok(Self::Remote(remote_url(&scheme, rest)?)),
             "s3" | "gs" | "az" | "gdrive" | "webdav" => Ok(Self::Cloud(cloud(&scheme, rest)?)),
             "mux" => Ok(Self::Ticket(format!("mux:{rest}").parse()?)),
@@ -182,6 +188,7 @@ impl fmt::Display for Location {
                 write!(f, "./{path}")
             }
             Self::Local(text) | Self::Web(text) => f.write_str(text),
+            Self::Hub(hub) => hub.fmt(f),
             Self::Ticket(ticket) => ticket.fmt(f),
             Self::Remote(remote) => remote.fmt(f),
             Self::Cloud(place) => place.fmt(f),
@@ -565,7 +572,7 @@ mod tests {
         writes: true,
         about: "a path",
     };
-    const WEB: [Protocol; 2] = [
+    const WEB: [Protocol; 3] = [
         Protocol {
             scheme: "http",
             reads: true,
@@ -577,6 +584,12 @@ mod tests {
             reads: true,
             writes: false,
             about: "a web address",
+        },
+        Protocol {
+            scheme: "hf",
+            reads: true,
+            writes: false,
+            about: "a repository",
         },
     ];
     const SSH: Protocol = Protocol {
@@ -813,7 +826,7 @@ mod tests {
     fn a_scheme_nobody_knows_lists_what_this_build_can_use() {
         let reason = refusal("ftp://example.org/file");
         assert!(reason.contains("`ftp:` is not a kind of place mux knows"));
-        assert!(reason.contains("file, http, https, mux, peer, ssh"));
+        assert!(reason.contains("file, http, https, hf, mux, peer, ssh"));
     }
 
     #[test]
@@ -955,7 +968,6 @@ mod tests {
     #[test]
     fn a_reserved_scheme_is_named_for_what_it_will_be() {
         for (text, place) in [
-            ("hf://org/model", "model registries"),
             ("oci://registry/image", "container registries"),
             ("magnet:?xt=urn:btih:abc", "torrents"),
         ] {
@@ -969,14 +981,19 @@ mod tests {
     fn a_build_without_a_backend_refuses_its_locations() {
         let only_files = [FILE];
         assert_eq!(Location::parse("data", &only_files).unwrap(), local("data"));
-        for text in ["https://example.org/a", "peer:", "mux://abc"] {
+        for text in [
+            "https://example.org/a",
+            "hf://org/repo",
+            "peer:",
+            "mux://abc",
+        ] {
             let Err(Error::InvalidLocation(reason)) = Location::parse(text, &only_files) else {
                 panic!("{text:?} was accepted");
             };
             assert!(reason.contains("this build of mux cannot use"), "{reason}");
             assert!(reason.contains("It can use: file."), "{reason}");
             // A place that a feature would add is named with its feature.
-            let optional = text.starts_with("https");
+            let optional = text.starts_with("https") || text.starts_with("hf:");
             assert_eq!(
                 reason.contains("without the `web` feature"),
                 optional,
@@ -990,12 +1007,12 @@ mod tests {
     #[test]
     fn a_protocol_without_a_rule_is_refused() {
         let odd = [Protocol {
-            scheme: "hf",
+            scheme: "odd",
             reads: true,
             writes: true,
             about: "a model",
         }];
-        let Err(Error::InvalidLocation(reason)) = Location::parse("hf://org/model", &odd) else {
+        let Err(Error::InvalidLocation(reason)) = Location::parse("odd://org/model", &odd) else {
             panic!("accepted");
         };
         assert!(reason.contains("no rule"), "{reason}");
