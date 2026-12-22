@@ -26,7 +26,7 @@ pub(crate) struct Item {
     pub(crate) modified: Option<Timestamp>,
     /// What tells this version from another.
     pub(crate) version: Option<String>,
-    /// The digest of its bytes, if the drive gives one that others give too.
+    /// The digest of its bytes, if the drive gives one.
     pub(crate) digest: Option<FileDigest>,
 }
 

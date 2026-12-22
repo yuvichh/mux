@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 model.workspace = true
+engine.workspace = true
 fs.workspace = true
 web.workspace = true
 base64.workspace = true

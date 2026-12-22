@@ -31,6 +31,8 @@ struct Held {
     bytes: Vec<u8>,
     /// How many times it was put.
     times: usize,
+    /// What tells this version of it from another, in quotes.
+    tag: String,
     /// What it was sent with to keep as `mtime`, if anything.
     kept: Option<String>,
 }
@@ -42,6 +44,9 @@ struct Arriving {
     parts: BTreeMap<u32, Vec<u8>>,
 }
 
+/// Makes the tag of an object from its bytes.
+pub(crate) type Tagging = fn(&[u8]) -> String;
+
 struct State {
     name: String,
     objects: Mutex<BTreeMap<String, Held>>,
@@ -51,6 +56,8 @@ struct State {
     locked: AtomicBool,
     /// Whether nothing is taken: the store is there and is full.
     full: AtomicBool,
+    /// What the tag of an object is made of, if not of how often it was put.
+    tagged: Mutex<Option<Tagging>>,
     /// The most keys in one answer to a listing.
     page: usize,
     asked: Mutex<Vec<Asked>>,
@@ -80,6 +87,7 @@ impl Bucket {
             arriving: Mutex::default(),
             locked: AtomicBool::new(false),
             full: AtomicBool::new(false),
+            tagged: Mutex::default(),
             page,
             asked: Mutex::default(),
         });
@@ -131,6 +139,12 @@ impl Bucket {
         self.state.full.store(full, Ordering::Relaxed);
     }
 
+    /// Tags what is put from now on with what `tagging` makes of its bytes:
+    /// S3 itself gives most objects their MD5.
+    pub(crate) fn tag_with(&self, tagging: Tagging) {
+        *self.state.tagged.lock().unwrap() = Some(tagging);
+    }
+
     /// Every request so far.
     pub(crate) fn asked(&self) -> Vec<Asked> {
         self.state.asked.lock().unwrap().clone()
@@ -138,18 +152,23 @@ impl Bucket {
 }
 
 impl State {
-    fn put(&self, key: &str, bytes: Vec<u8>, kept: Option<String>) -> usize {
+    /// Holds an object, and gives its tag.
+    fn put(&self, key: &str, bytes: Vec<u8>, kept: Option<String>) -> String {
         let mut objects = self.objects.lock().unwrap();
         let times = objects.get(key).map_or(0, |held| held.times) + 1;
-        let held = Held { bytes, times, kept };
+        let tag = match *self.tagged.lock().unwrap() {
+            Some(tagging) => format!("\"{}\"", tagging(&bytes)),
+            None => format!("\"v{times}\""),
+        };
+        let held = Held {
+            bytes,
+            times,
+            tag: tag.clone(),
+            kept,
+        };
         objects.insert(key.to_owned(), held);
-        times
+        tag
     }
-}
-
-/// What tells one version of an object from another.
-fn etag(times: usize) -> String {
-    format!("\"v{times}\"")
 }
 
 /// Answers one request. Returns whether the connection can carry another.
@@ -288,7 +307,7 @@ fn listing(state: &State, query: &str) -> Answer {
             body,
             "<Contents><Key>{key}</Key><LastModified>{LISTED}</LastModified>\
              <ETag>{}</ETag><Size>{}</Size><StorageClass>STANDARD</StorageClass></Contents>",
-            etag(held.times).replace('"', "&quot;"),
+            held.tag.replace('"', "&quot;"),
             held.bytes.len()
         );
         last = Some(key);
@@ -319,7 +338,7 @@ fn object(state: &State, key: &str, asked: &Asked) -> Answer {
         return refusal(404, "NoSuchKey", "The specified key does not exist.");
     };
     let bytes = &held.bytes;
-    let etag = etag(held.times);
+    let etag = held.tag.clone();
     if asked
         .if_match
         .as_ref()
@@ -400,8 +419,8 @@ fn taken(
     let mut arriving = state.arriving.lock().unwrap();
     match (method, said("uploadId"), said("partNumber")) {
         ("PUT", None, None) => {
-            let times = state.put(key, sent, kept);
-            fine(vec![("ETag", etag(times))], String::new())
+            let tag = state.put(key, sent, kept);
+            fine(vec![("ETag", tag)], String::new())
         }
         ("POST", None, None) if said("uploads").is_some() => {
             let id = format!("upload-{}", arriving.len() + 1);
@@ -441,13 +460,13 @@ fn taken(
                 return refusal(400, "EntityTooSmall", "Your proposed upload is too small");
             }
             let whole = upload.parts.into_values().flatten().collect();
-            let times = state.put(&upload.key, whole, upload.kept);
+            let tag = state.put(&upload.key, whole, upload.kept);
             let body = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CompleteMultipartUploadResult>\
                  <Bucket>{}</Bucket><Key>{key}</Key><ETag>{}</ETag>\
                  </CompleteMultipartUploadResult>",
                 state.name,
-                etag(times).replace('"', "&quot;")
+                tag.replace('"', "&quot;")
             );
             fine(vec![("Content-Type", "application/xml".into())], body)
         }

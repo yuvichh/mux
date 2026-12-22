@@ -25,6 +25,274 @@ noncomputable section
 
 namespace model
 
+/-- [model::alike::{impl core::clone::Clone for model::alike::Said}::clone]:
+    Source: 'crates/model/src/alike.rs', lines 15:9-15:14
+    Visibility: public -/
+def alike.Said.Insts.CoreCloneClone.clone
+  (self : alike.Said) : Result alike.Said := do
+  ok self
+
+/-- Trait implementation: [model::alike::{impl core::clone::Clone for model::alike::Said}]
+    Source: 'crates/model/src/alike.rs', lines 15:9-15:14 -/
+@[reducible]
+def alike.Said.Insts.CoreCloneClone : core.clone.Clone alike.Said := {
+  clone := alike.Said.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::alike::{impl core::marker::Copy for model::alike::Said}]
+    Source: 'crates/model/src/alike.rs', lines 15:16-15:20 -/
+@[reducible]
+def alike.Said.Insts.CoreMarkerCopy : core.marker.Copy alike.Said := {
+  cloneInst := alike.Said.Insts.CoreCloneClone
+}
+
+/-- [model::artifact::digest::{impl core::fmt::Debug for model::artifact::digest::DigestKind}::fmt]:
+    Source: 'crates/model/src/artifact/digest.rs', lines 9:22-9:27
+    Visibility: public -/
+def artifact.digest.DigestKind.Insts.CoreFmtDebug.fmt
+  (self : artifact.digest.DigestKind) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | artifact.digest.DigestKind.Blake3 =>
+    core.fmt.Formatter.write_str f (toStr "Blake3")
+  | artifact.digest.DigestKind.Sha256 =>
+    core.fmt.Formatter.write_str f (toStr "Sha256")
+  | artifact.digest.DigestKind.Md5 =>
+    core.fmt.Formatter.write_str f (toStr "Md5")
+  | artifact.digest.DigestKind.Dropbox =>
+    core.fmt.Formatter.write_str f (toStr "Dropbox")
+  | artifact.digest.DigestKind.QuickXor =>
+    core.fmt.Formatter.write_str f (toStr "QuickXor")
+
+/-- Trait implementation: [model::artifact::digest::{impl core::fmt::Debug for model::artifact::digest::DigestKind}]
+    Source: 'crates/model/src/artifact/digest.rs', lines 9:22-9:27 -/
+@[reducible]
+def artifact.digest.DigestKind.Insts.CoreFmtDebug : core.fmt.Debug
+  artifact.digest.DigestKind := {
+  fmt := artifact.digest.DigestKind.Insts.CoreFmtDebug.fmt
+}
+
+/-- [model::alike::{impl core::fmt::Debug for model::alike::Said}::fmt]:
+    Source: 'crates/model/src/alike.rs', lines 15:22-15:27
+    Visibility: public -/
+def alike.Said.Insts.CoreFmtDebug.fmt
+  (self : alike.Said) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | alike.Said.Nothing => core.fmt.Formatter.write_str f (toStr "Nothing")
+  | alike.Said.Digest __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared
+        artifact.digest.DigestKind.Insts.CoreFmtDebug) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "Digest") __self_01
+  | alike.Said.Hint __self_0 =>
+    let __self_01 :=
+      Dyn.mk _ (core.fmt.DebugShared
+        artifact.digest.DigestKind.Insts.CoreFmtDebug) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "Hint") __self_01
+
+/-- Trait implementation: [model::alike::{impl core::fmt::Debug for model::alike::Said}]
+    Source: 'crates/model/src/alike.rs', lines 15:22-15:27 -/
+@[reducible]
+def alike.Said.Insts.CoreFmtDebug : core.fmt.Debug alike.Said := {
+  fmt := alike.Said.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::alike::{impl core::marker::StructuralPartialEq for model::alike::Said}]
+    Source: 'crates/model/src/alike.rs', lines 15:29-15:38 -/
+@[reducible]
+def alike.Said.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq alike.Said := {
+}
+
+/-- [model::artifact::digest::{impl core::cmp::PartialEq<model::artifact::digest::DigestKind> for model::artifact::digest::DigestKind}::eq]:
+    Source: 'crates/model/src/artifact/digest.rs', lines 9:29-9:38
+    Visibility: public -/
+def artifact.digest.DigestKind.Insts.CoreCmpPartialEqDigestKind.eq
+  (self : artifact.digest.DigestKind) (other : artifact.digest.DigestKind) :
+  Result Bool
+  := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::artifact::digest::{impl core::cmp::PartialEq<model::artifact::digest::DigestKind> for model::artifact::digest::DigestKind}]
+    Source: 'crates/model/src/artifact/digest.rs', lines 9:29-9:38 -/
+@[reducible]
+def artifact.digest.DigestKind.Insts.CoreCmpPartialEqDigestKind :
+  core.cmp.PartialEq artifact.digest.DigestKind artifact.digest.DigestKind := {
+  eq := artifact.digest.DigestKind.Insts.CoreCmpPartialEqDigestKind.eq
+}
+
+/-- [model::alike::{impl core::cmp::PartialEq<model::alike::Said> for model::alike::Said}::eq]:
+    Source: 'crates/model/src/alike.rs', lines 15:29-15:38
+    Visibility: public -/
+def alike.Said.Insts.CoreCmpPartialEqSaid.eq
+  (self : alike.Said) (other : alike.Said) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | alike.Said.Nothing => ok true
+    | alike.Said.Digest __self_0 =>
+      match other with
+      | alike.Said.Nothing => ok true
+      | alike.Said.Digest __arg1_0 =>
+        artifact.digest.DigestKind.Insts.CoreCmpPartialEqDigestKind.eq __self_0
+          __arg1_0
+      | alike.Said.Hint _ => ok true
+    | alike.Said.Hint __self_0 =>
+      match other with
+      | alike.Said.Nothing => ok true
+      | alike.Said.Digest _ => ok true
+      | alike.Said.Hint __arg1_0 =>
+        artifact.digest.DigestKind.Insts.CoreCmpPartialEqDigestKind.eq __self_0
+          __arg1_0
+  else ok false
+
+/-- Trait implementation: [model::alike::{impl core::cmp::PartialEq<model::alike::Said> for model::alike::Said}]
+    Source: 'crates/model/src/alike.rs', lines 15:29-15:38 -/
+@[reducible]
+def alike.Said.Insts.CoreCmpPartialEqSaid : core.cmp.PartialEq alike.Said
+  alike.Said := {
+  eq := alike.Said.Insts.CoreCmpPartialEqSaid.eq
+}
+
+/-- [model::alike::{impl core::cmp::Eq for model::alike::Said}::assert_fields_are_eq]:
+    Source: 'crates/model/src/alike.rs', lines 15:40-15:42
+    Visibility: public -/
+def alike.Said.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : alike.Said) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::alike::{impl core::cmp::Eq for model::alike::Said}]
+    Source: 'crates/model/src/alike.rs', lines 15:40-15:42 -/
+@[reducible]
+def alike.Said.Insts.CoreCmpEq : core.cmp.Eq alike.Said := {
+  partialEqInst := alike.Said.Insts.CoreCmpPartialEqSaid
+  assert_fields_are_eq := alike.Said.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::alike::{impl core::clone::Clone for model::alike::Look}::clone]:
+    Source: 'crates/model/src/alike.rs', lines 27:9-27:14
+    Visibility: public -/
+def alike.Look.Insts.CoreCloneClone.clone
+  (self : alike.Look) : Result alike.Look := do
+  ok self
+
+/-- Trait implementation: [model::alike::{impl core::clone::Clone for model::alike::Look}]
+    Source: 'crates/model/src/alike.rs', lines 27:9-27:14 -/
+@[reducible]
+def alike.Look.Insts.CoreCloneClone : core.clone.Clone alike.Look := {
+  clone := alike.Look.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::alike::{impl core::marker::Copy for model::alike::Look}]
+    Source: 'crates/model/src/alike.rs', lines 27:16-27:20 -/
+@[reducible]
+def alike.Look.Insts.CoreMarkerCopy : core.marker.Copy alike.Look := {
+  cloneInst := alike.Look.Insts.CoreCloneClone
+}
+
+/-- [model::alike::{impl core::fmt::Debug for model::alike::Look}::fmt]:
+    Source: 'crates/model/src/alike.rs', lines 27:22-27:27
+    Visibility: public -/
+def alike.Look.Insts.CoreFmtDebug.fmt
+  (self : alike.Look) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ artifact.digest.DigestKind.Insts.CoreFmtDebug self.kind
+  let dyn1 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugBool) self.settles
+  core.fmt.Formatter.debug_struct_field2_finish f (toStr "Look") (toStr "kind")
+    dyn (toStr "settles") dyn1
+
+/-- Trait implementation: [model::alike::{impl core::fmt::Debug for model::alike::Look}]
+    Source: 'crates/model/src/alike.rs', lines 27:22-27:27 -/
+@[reducible]
+def alike.Look.Insts.CoreFmtDebug : core.fmt.Debug alike.Look := {
+  fmt := alike.Look.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::alike::{impl core::marker::StructuralPartialEq for model::alike::Look}]
+    Source: 'crates/model/src/alike.rs', lines 27:29-27:38 -/
+@[reducible]
+def alike.Look.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq alike.Look := {
+}
+
+/-- [model::alike::{impl core::cmp::PartialEq<model::alike::Look> for model::alike::Look}::eq]:
+    Source: 'crates/model/src/alike.rs', lines 27:29-27:38
+    Visibility: public -/
+def alike.Look.Insts.CoreCmpPartialEqLook.eq
+  (self : alike.Look) (other : alike.Look) : Result Bool := do
+  if self.settles = other.settles
+  then
+    artifact.digest.DigestKind.Insts.CoreCmpPartialEqDigestKind.eq self.kind
+      other.kind
+  else ok false
+
+/-- Trait implementation: [model::alike::{impl core::cmp::PartialEq<model::alike::Look> for model::alike::Look}]
+    Source: 'crates/model/src/alike.rs', lines 27:29-27:38 -/
+@[reducible]
+def alike.Look.Insts.CoreCmpPartialEqLook : core.cmp.PartialEq alike.Look
+  alike.Look := {
+  eq := alike.Look.Insts.CoreCmpPartialEqLook.eq
+}
+
+/-- [model::alike::{impl core::cmp::Eq for model::alike::Look}::assert_fields_are_eq]:
+    Source: 'crates/model/src/alike.rs', lines 27:40-27:42
+    Visibility: public -/
+def alike.Look.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : alike.Look) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::alike::{impl core::cmp::Eq for model::alike::Look}]
+    Source: 'crates/model/src/alike.rs', lines 27:40-27:42 -/
+@[reducible]
+def alike.Look.Insts.CoreCmpEq : core.cmp.Eq alike.Look := {
+  partialEqInst := alike.Look.Insts.CoreCmpPartialEqLook
+  assert_fields_are_eq := alike.Look.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::alike::READ]
+    Source: 'crates/model/src/alike.rs', lines 40:0-43:2
+    Visibility: public -/
+@[global_simps, irreducible]
+def alike.READ : alike.Look :=
+  { kind := artifact.digest.DigestKind.Sha256, settles := true }
+
+/-- [model::alike::first]:
+    Source: 'crates/model/src/alike.rs', lines 48:0-60:1
+    Visibility: public -/
+def alike.first
+  (ours : alike.Said) (theirs : alike.Said) : Result alike.Look := do
+  match theirs with
+  | alike.Said.Nothing =>
+    match ours with
+    | alike.Said.Nothing => ok alike.READ
+    | alike.Said.Digest kind => ok { kind, settles := true }
+    | alike.Said.Hint kind => ok { kind, settles := false }
+  | alike.Said.Digest kind => ok { kind, settles := true }
+  | alike.Said.Hint kind =>
+    match ours with
+    | alike.Said.Nothing => ok { kind, settles := false }
+    | alike.Said.Digest kind1 => ok { kind := kind1, settles := true }
+    | alike.Said.Hint _ => ok { kind, settles := false }
+
+/-- [model::alike::verdict]:
+    Source: 'crates/model/src/alike.rs', lines 64:0-72:1
+    Visibility: public -/
+def alike.verdict
+  (look : alike.Look) (equal : Bool) : Result (Option Bool) := do
+  if equal
+  then ok (some true)
+  else if look.settles
+       then ok (some false)
+       else ok none
+
 /-- [model::answer::{impl core::clone::Clone for model::answer::Range}::clone]:
     Source: 'crates/model/src/answer.rs', lines 14:9-14:14
     Visibility: public -/

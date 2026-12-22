@@ -3,6 +3,7 @@
 
 use crate::native::{Item, Native, split};
 use crate::objects::failure;
+use crate::reach;
 use crate::{Store, join, prefix};
 use model::artifact::{
     DEFAULT_CHUNK_SIZE, Entry, EntryKind, EntryMetadata, FileDigest, Timestamp, Tree,
@@ -11,7 +12,7 @@ use model::artifact::{
 use model::filter::Selection;
 use model::listing::{self, Listed};
 use model::mirror;
-use model::place::{Failure, Precision};
+use model::place::{Failure, Precision, Said};
 use opendal::{ErrorKind, Metadata};
 use std::collections::{HashMap, HashSet};
 
@@ -21,17 +22,43 @@ enum Version {
         tag: Option<String>,
         size: u64,
         time: Option<Timestamp>,
+        hint: Option<FileDigest>,
     },
     Drive(Item),
 }
 
 impl Version {
-    fn bucket(meta: &Metadata) -> Self {
+    fn bucket(meta: &Metadata, store: &Store) -> Self {
         Self::Bucket {
             tag: meta.etag().map(str::to_owned),
             size: meta.content_length(),
             time: meta.last_modified().map(crate::objects::time),
+            hint: reach::hint(&store.before, meta),
         }
+    }
+
+    /// What the store says of the bytes.
+    fn said(&self) -> Said {
+        match self {
+            Self::Bucket { hint, .. } => hint.map(Said::Hint).unwrap_or_default(),
+            Self::Drive(item) => item.digest.map(Said::Digest).unwrap_or_default(),
+        }
+    }
+
+    /// Whether this is what was seen before. A drive may work out the
+    /// digest of a file only after it has listed it, and then the file has
+    /// not changed.
+    fn is_still(&self, before: &Self) -> bool {
+        if let (Self::Drive(now), Self::Drive(before)) = (self, before) {
+            let digests = now.digest.zip(before.digest);
+            let same_digest = digests.is_none_or(|(now, before)| now == before);
+            let now = Item {
+                digest: before.digest,
+                ..now.clone()
+            };
+            return now == *before && same_digest;
+        }
+        self == before
     }
 }
 
@@ -139,7 +166,7 @@ impl Store {
                     name,
                     file.content_length(),
                     mtime(&file),
-                    Version::bucket(&file),
+                    Version::bucket(&file, self),
                 )?;
                 return Ok(inventory);
             }
@@ -170,7 +197,7 @@ impl Store {
                 }
                 inventory
                     .versions
-                    .insert(path.to_owned(), Version::bucket(&meta));
+                    .insert(path.to_owned(), Version::bucket(&meta, self));
                 listed.push(Listed {
                     path: path.to_owned(),
                     size: meta.content_length(),
@@ -205,7 +232,7 @@ impl Inventory {
                 name,
                 meta.content_length(),
                 meta.last_modified().map(crate::objects::time),
-                Version::bucket(&meta),
+                Version::bucket(&meta, &self.store),
             );
         }
         let below = prefix(&self.root);
@@ -223,8 +250,10 @@ impl Inventory {
             if meta.is_file() && selection.skip_file(path, size, modified) {
                 continue;
             }
-            self.versions
-                .insert(path.trim_end_matches('/').to_owned(), Version::bucket(meta));
+            self.versions.insert(
+                path.trim_end_matches('/').to_owned(),
+                Version::bucket(meta, &self.store),
+            );
             listed.push(Listed {
                 path: path.to_owned(),
                 size,
@@ -351,13 +380,11 @@ impl Inventory {
         }
     }
 
-    /// Provider-supplied digest for `path`, if known without downloading bytes
-    /// (for example Google Drive's `sha256Checksum`).
-    pub fn digest(&self, path: &str) -> Option<FileDigest> {
-        match self.versions.get(path)? {
-            Version::Drive(item) => item.digest,
-            Version::Bucket { .. } => None,
-        }
+    /// What the store says of the bytes at `path` without their being read,
+    /// such as Google Drive's `sha256Checksum`.
+    pub fn said(&self, path: &str) -> Said {
+        let version = self.versions.get(path);
+        version.map(Version::said).unwrap_or_default()
     }
 
     /// Read a byte range from a listed object for checksum verification.
@@ -392,9 +419,14 @@ impl Inventory {
         let current = if let Some(native) = &self.store.native {
             native.stat(&key).await?.map(Version::Drive)
         } else {
-            self.store.stat(&key).await?.as_ref().map(Version::bucket)
+            let there = self.store.stat(&key).await?;
+            there.map(|there| Version::bucket(&there, &self.store))
         };
-        if current.is_none() || current.as_ref() != self.versions.get(path) {
+        let before = self.versions.get(path);
+        let same = current
+            .zip(before)
+            .is_some_and(|(now, before)| now.is_still(before));
+        if !same {
             return Err(Failure::Changed(format!(
                 "{} changed during sync. Inspect it and run again.",
                 self.store.named(&key)
@@ -494,5 +526,28 @@ impl Inventory {
         let marker = prefix(&self.root);
         let _ = self.store.operator.delete(&marker).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A drive that works out the digest of a file a moment after it took
+    /// the file has not changed the file. One that gives another has.
+    #[test]
+    fn a_digest_that_is_said_later_is_no_change() {
+        let item = |digest: Option<u8>, version: &str| {
+            let mut item = Item::top("id".into());
+            item.version = Some(version.into());
+            item.digest = digest.map(|byte| FileDigest::QuickXor([byte; 20]));
+            Version::Drive(item)
+        };
+        let before = item(None, "1");
+        assert!(item(Some(1), "1").is_still(&before));
+        assert!(before.is_still(&item(Some(1), "1")));
+        assert!(item(Some(1), "1").is_still(&item(Some(1), "1")));
+        assert!(!item(Some(2), "1").is_still(&item(Some(1), "1")));
+        assert!(!item(Some(1), "2").is_still(&before));
     }
 }

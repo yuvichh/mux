@@ -96,7 +96,7 @@ has. Otherwise it is the name the copy is given.
 
 | Option | Meaning |
 | --- | --- |
-| `--hash <DIGEST>` | For a source on the web, or one object in cloud storage. The digest the source must have: `blake3:` or `sha256:` and 64 hex characters. A copy that does not have it is not kept. |
+| `--hash <DIGEST>` | For a source on the web, or one object in cloud storage. The digest the source must have, such as `sha256:` and 64 hex characters: see [digests](#digests). A copy that does not have it is not kept. |
 | `--mirror <URL>` | For a source on the web. Another address that holds the same file, read together with the source. Repeatable. It needs a digest of the file, from `--hash` or from a server that sends one: nothing else tells that two servers hold the same bytes. |
 | `--streams <N>` | The most requests to make at once to each source, each for a part of a file. The default is 8. A server that refuses some of them is used with those it takes. With 1, a file is one request. |
 | `--stall-timeout <SECONDS>` | Give up after this long with next to nothing received: under about a kilobyte a second on every stream. A slow link is waited for. The default is 60. |
@@ -106,7 +106,7 @@ has. Otherwise it is the name the copy is given.
 | `--preserve xattrs` | Copy portable `user.*` extended attributes on Linux and macOS. Combine options with commas, or use `--preserve all` for hard links, user attributes, ownership and ACLs. |
 | `--preserve acls` | Keep compatible access control lists on Linux and macOS. For peer transfers, request ACLs on both machines. |
 | `--preserve owner` | Keep the owning user and group on Linux and macOS. For peer transfers, request ownership on both machines. |
-| `--checksum`, `-c` | Compare existing destination files by SHA-256 content digest instead of size and modification time. Conflicts with `--size-only`. Reuses Google Drive's `sha256Checksum` without downloading bytes. |
+| `--checksum`, `-c` | Compare existing destination files by content digest instead of size and modification time. Conflicts with `--size-only`. Where cloud storage gives a [digest](#digests), its files are not downloaded for that. |
 | `--size-only` | Skip an existing destination file whenever its byte size matches, ignoring modification times. Conflicts with `--checksum`. |
 | `--update`, `-u` | Skip files where the destination is strictly newer than the source. |
 | `--ignore-existing` | Skip files that already exist at the destination. |
@@ -350,6 +350,32 @@ was written, its size in bytes, and how far it was checked.
 | `consistent` | No digest was known. The source stayed what it was throughout. For a folder, nothing checks that: its files are read once, as they are. A file that was there already with the size and time of the source was not read. |
 | `already there` | Every file was there with the size and time the source gives, and nothing was read. |
 
+### Digests
+
+A digest of a file is written as its kind, a colon and hex characters.
+
+| Kind | Hex characters | What it is |
+| --- | --- | --- |
+| `sha256:` | 64 | SHA-256, as `sha256sum` prints it. Google Drive, Hugging Face and container registries give it. |
+| `blake3:` | 64 | BLAKE3, as `b3sum` prints it. |
+| `md5:` | 32 | MD5, as `md5sum` prints it. It shows damage. It is no protection from someone who makes two files with one MD5 on purpose. |
+| `dropbox:` | 64 | The content hash of Dropbox. |
+| `quickxor:` | 40 | The quickXorHash of OneDrive. It shows damage, as MD5 does. |
+
+`--hash` takes any of them. Google Drive, Dropbox and OneDrive give the
+digest of a file with its name, and a copy from one of them is checked
+against it. To compare two files, `mux check` and `--checksum` use the
+digest that one side has, and read only the other. If neither has one, both
+are read and compared by SHA-256.
+
+A bucket gives a hint. Google Cloud Storage has the MD5 of most objects, and
+the ETag of an object in S3 is its MD5 unless it was sent in parts or
+encrypted with a key from KMS. A file with that MD5 is the same, and the
+object is not read. If the MD5 is another, the object is read and compared
+by SHA-256. A copy from a bucket is not checked against the MD5, which is
+four times as slow to work out as SHA-256. The MD5 of a blob in Azure is
+what its sender said, and mux does not use it.
+
 ### From a machine you can ssh to
 
 ```console
@@ -573,10 +599,12 @@ is told who you are the way its own tool is, so a machine where `aws`,
   of its own.
 - A copy that was cut off carries on when the command is run again, and a
   file that is there with the same size and time is not read.
-- The copy is `consistent`. S3, Google Cloud Storage and Azure send a part
-  of an object only if it is still the version that was listed, and a
-  drive is asked before each read. An object that changes while it is read
-  ends the copy with 5. With `--hash`, one object is `verified`.
+- A copy from Google Drive, Dropbox or OneDrive is `verified` against the
+  [digests](#digests) the drive gives. One from a bucket is `consistent`,
+  and with `--hash` one object is `verified`.
+- S3, Google Cloud Storage and Azure send a part of an object only if it is
+  still the version that was listed, and a drive is asked before each read.
+  An object that changes while it is read ends the copy with 5.
 - `mux sync s3://my-bucket/site ./site` and `mux probe s3://my-bucket/site`
   take the same places.
 
@@ -946,9 +974,9 @@ mux mount gdrive://Projects ./mnt
   path, separated by a tab. Accepts filter flags. On Google Drive,
   `mux hash` reuses Drive's `sha256Checksum` without downloading file bytes.
 - `mux check LEFT RIGHT` compares paths, types, symbolic link targets and
-  file contents. It reads matching-size files on both sides (or reuses
-  Google Drive's `sha256Checksum`) and ignores timestamps, permissions and
-  sync trash. With `--size-only`, `mux check` compares paths, entry kinds
+  file contents. It reads matching-size files on both sides, but not those
+  cloud storage gives a [digest](#digests) of, and ignores timestamps,
+  permissions and sync trash. With `--size-only`, `mux check` compares paths, entry kinds
   and file sizes without reading file contents. Accepts filter flags.
   Differences give exit code 1. A comparison stops if the listing is
   incomplete.
@@ -1082,7 +1110,7 @@ with a tab between the step and the path. `.` is the destination itself.
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Say what would be done, and do none of it. |
-| `--checksum`, `-c` | Compare matching-size files by SHA-256 content digest instead of size and modification time (for a ticket, by its chunk digests). With `--two-way`, forces re-hashing cloud files instead of reusing cached validators. Conflicts with `--size-only`. |
+| `--checksum`, `-c` | Compare matching-size files by content digest instead of size and modification time (for a ticket, by its chunk digests). Where cloud storage gives a [digest](#digests), its files are not downloaded for that. With `--two-way`, forces re-hashing cloud files instead of reusing cached validators. Conflicts with `--size-only`. |
 | `--size-only` | Compare files by size alone, ignoring modification times (one-way only). Conflicts with `--checksum`. |
 | `--update`, `-u` | Skip files where the destination is strictly newer than the source (one-way only). |
 | `--ignore-existing` | Skip files that already exist at the destination (one-way only). |

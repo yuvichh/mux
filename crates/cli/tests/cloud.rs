@@ -646,6 +646,56 @@ async fn inspect_and_compare_objects_without_copying_to_a_folder() {
     );
 }
 
+/// The tag S3 gives an object that was sent whole.
+fn md5(bytes: &[u8]) -> String {
+    let mut hasher = mux::engine::digest::Hasher::new(mux::artifact::DigestKind::Md5);
+    hasher.update(bytes);
+    let digest = hasher.finish().to_string();
+    digest.strip_prefix("md5:").unwrap().to_owned()
+}
+
+/// Files are compared with a bucket by the MD5 that is the tag of most
+/// objects, and those are not read. A tag that is something else, or the MD5
+/// of other bytes, has the object read.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_are_compared_with_a_bucket_by_the_tags_of_its_objects() {
+    let trial = Trial::new().await;
+    trial.bucket.tag_with(md5);
+    let local = trial.with_a_site_here();
+    let sent = ["sync", "site", "s3://box/copy", "--no-trash"];
+    let sent = trial.mux(&sent, &[]).await;
+    assert!(sent.status.success(), "{}", said(&sent));
+
+    let check = ["check", "site", "s3://box/copy", "--json"];
+    let checksum = ["sync", "--checksum", "site", "s3://box/copy", "--no-trash"];
+    let from_there = ["cp", "--checksum", "s3://box/copy", "here"];
+    std::fs::create_dir(trial.path("here")).unwrap();
+    let first = trial.mux(&["cp", "s3://box/copy", "here"], &[]).await;
+    assert!(first.status.success(), "{}", said(&first));
+    let reads = trial.reads_of("");
+    for args in [&check[..], &checksum, &from_there] {
+        let output = trial.mux(args, &[]).await;
+        assert!(output.status.success(), "{args:?} {}", said(&output));
+        assert_eq!(trial.reads_of(""), reads, "{args:?}");
+    }
+
+    // The tag says that these are other bytes, and might be something else.
+    std::fs::write(local.join("index.html"), b"<h1>bad</h1>\n").unwrap();
+    let differs = trial.mux(&check, &[]).await;
+    assert_eq!(differs.status.code(), Some(1), "{}", said(&differs));
+    assert_eq!(trial.reads_of(""), trial.reads_of("index.html") + reads - 1);
+    assert_eq!(trial.reads_of("copy/index.html"), 2);
+
+    // Here the tag is not the MD5 of the bytes, and they are the same.
+    trial
+        .bucket
+        .tag_with(|_| "0123456789abcdef0123456789abcdef".into());
+    trial.bucket.put("copy/index.html", b"<h1>bad</h1>\n");
+    let same = trial.mux(&check, &[]).await;
+    assert!(same.status.success(), "{}", said(&same));
+    assert_eq!(trial.reads_of("copy/index.html"), 3);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mount_never_hides_existing_files() {

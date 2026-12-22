@@ -19,7 +19,7 @@ use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Timestamp, Tree, i
 use model::assembly::Assembly;
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
-    Precision, Reader, Sink, Source,
+    Precision, Reader, Said, Sink, Source,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1256,7 +1256,7 @@ impl Sink for RemoteFolder {
                 seconds: i64::from(secs),
                 nanos: 0,
             }),
-            digest: None,
+            said: Said::default(),
             precision: Precision::Seconds,
         }))
     }

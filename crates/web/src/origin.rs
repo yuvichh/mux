@@ -186,6 +186,7 @@ impl Source for Origin {
                 .map(Validator::to_bytes)
                 .unwrap_or_default(),
             digest: self.digest(),
+            hint: None,
         };
         Box::pin(std::future::ready(Ok(Description {
             name: self.name(),

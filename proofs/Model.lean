@@ -5,6 +5,7 @@ public import Model.Types
 public import Model.FunsExternal
 public import Model.Funs
 public import Model.Basics
+public import Model.Alike
 public import Model.Answer
 public import Model.Bitfield
 public import Model.HardLink

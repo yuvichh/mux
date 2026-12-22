@@ -20,6 +20,33 @@ set_option maxRecDepth 2048
 
 namespace model
 
+/-- [model::artifact::digest::DigestKind]
+    Source: 'crates/model/src/artifact/digest.rs', lines 10:0-24:1
+    Visibility: public -/
+@[discriminant isize]
+inductive artifact.digest.DigestKind where
+| Blake3 : artifact.digest.DigestKind
+| Sha256 : artifact.digest.DigestKind
+| Md5 : artifact.digest.DigestKind
+| Dropbox : artifact.digest.DigestKind
+| QuickXor : artifact.digest.DigestKind
+
+/-- [model::alike::Said]
+    Source: 'crates/model/src/alike.rs', lines 16:0-24:1
+    Visibility: public -/
+@[discriminant isize]
+inductive alike.Said where
+| Nothing : alike.Said
+| Digest : artifact.digest.DigestKind → alike.Said
+| Hint : artifact.digest.DigestKind → alike.Said
+
+/-- [model::alike::Look]
+    Source: 'crates/model/src/alike.rs', lines 28:0-36:1
+    Visibility: public -/
+structure alike.Look where
+  kind : artifact.digest.DigestKind
+  settles : Bool
+
 /-- [model::answer::Range]
     Source: 'crates/model/src/answer.rs', lines 15:0-29:1
     Visibility: public -/

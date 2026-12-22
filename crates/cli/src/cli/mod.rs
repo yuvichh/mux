@@ -217,7 +217,7 @@ impl Sharing {
 #[allow(clippy::struct_excessive_bools, reason = "clap CLI flags")]
 #[derive(clap::Args, Clone, Copy, Default)]
 pub(super) struct CompareFlags {
-    /// Compare files by SHA-256 content digest instead of size and modification time
+    /// Compare files by content digest instead of size and modification time
     #[arg(short = 'c', long, conflicts_with = "size_only")]
     pub(super) checksum: bool,
 

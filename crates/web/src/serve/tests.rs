@@ -144,6 +144,7 @@ async fn a_file_that_is_served_is_a_source_to_mux() {
     let known = Foreknown {
         validator: Vec::new(),
         digest: Some(FileDigest::Sha256(sha256.as_ref().try_into().unwrap())),
+        hint: None,
     };
     let server = Running::start(Shown {
         source: Arc::new(Memory::holding(tree.clone(), &sample.files).unwrap()),

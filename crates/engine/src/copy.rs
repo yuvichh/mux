@@ -8,6 +8,7 @@
 //! The same files may be held by several sources, and then each chunk
 //! comes from whichever of them is free to send it.
 
+use crate::digest::Hasher;
 use crate::{Error, Options, Store, inspect, supplier, transfer};
 use model::artifact::{Artifact, FileDigest, Tree};
 use model::mirror::{Compare, Match};
@@ -132,7 +133,7 @@ pub async fn plan(
         if entry.is_file()
             && entry.size() == 0
             && let Some(expected) = known.digest
-            && crate::store::Hasher::new(&expected).finish() != expected
+            && Hasher::new(expected.kind()).finish() != expected
         {
             return Err(Failure::Corrupt(format!(
                 "The empty file does not match {expected}. Check the source and digest."
@@ -467,28 +468,24 @@ async fn current_with<P: Sink + 'static>(
             .first()
             .ok_or_else(|| Failure::Fatal("there is no source to copy from".into()))?;
         for (file, dest) in candidates {
-            let ours = inspect::digest(source.as_ref(), tree, known, file).await?;
-            let theirs = match dest.digest {
-                Some(d @ FileDigest::Sha256(_)) => d,
-                _ => {
-                    inspect::digest_chunks(dest.size, |offset, len| {
-                        let place = place.clone();
-                        async move {
-                            tokio::task::spawn_blocking(move || {
-                                place.read_existing(file, offset, len)
-                            })
-                            .await
-                            .unwrap_or_else(|stopped| {
-                                Err(Failure::Fatal(format!(
-                                    "reading destination for --checksum was cut short: {stopped}"
-                                )))
-                            })
-                        }
-                    })
-                    .await?
+            let read = |offset, len| {
+                let place = place.clone();
+                async move {
+                    tokio::task::spawn_blocking(move || place.read_existing(file, offset, len))
+                        .await
+                        .unwrap_or_else(|stopped| {
+                            Err(Failure::Fatal(format!(
+                                "reading destination for --checksum was cut short: {stopped}"
+                            )))
+                        })
                 }
             };
-            there[file] = ours == theirs;
+            let theirs = inspect::Side {
+                said: dest.said,
+                read: |kind| inspect::digest_chunks(kind, dest.size, read),
+            };
+            let ours = inspect::side(source.as_ref(), tree, known, file);
+            there[file] = inspect::same(ours, theirs).await?;
         }
     }
     Ok(there)
@@ -609,6 +606,7 @@ mod tests {
         let of = |bytes: &Vec<u8>| Foreknown {
             validator: b"v1".to_vec(),
             digest: (digests && !bytes.is_empty()).then(|| FileDigest::Blake3(Hash::of(bytes))),
+            hint: None,
         };
         sample.files.iter().map(of).collect()
     }

@@ -4,9 +4,9 @@
 use super::{Drive, FIELDS, Item, checked, decode, invalid};
 use crate::native::{self, split};
 use crate::upload::{Upload, remember};
+use model::artifact::{DigestKind, FileDigest};
 use model::place::Failure;
 use reqwest::{Response, StatusCode, Url, header};
-use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -15,24 +15,12 @@ impl Upload<'_> {
         self.piece(from, crate::stored::PART).await
     }
 
-    async fn digest(&self) -> Result<String, Failure> {
-        let mut hash = Context::new(&SHA256);
-        let mut at = 0;
-        while at < self.size {
-            let part = self.part(at).await?;
-            hash.update(&part);
-            self.progress.add(part.len());
-            at += part.len() as u64;
-        }
-        Ok(model::hex::encode(hash.finish().as_ref()))
-    }
-
-    fn noted(&self, parent: &str, old: Option<&native::Item>, digest: &str) -> PathBuf {
+    fn noted(&self, parent: &str, old: Option<&native::Item>, digest: FileDigest) -> PathBuf {
         let binding = json!([
             parent,
             self.key,
             old.map(|i| (&i.id, &i.version)),
-            digest,
+            model::hex::encode(digest.bytes()),
             self.modified.map(|t| (t.seconds, t.nanos))
         ]);
         self.note("drive", &binding)
@@ -93,8 +81,8 @@ impl Drive {
     ) -> Result<(), Failure> {
         let name = split(upload.key).1;
         let parent = self.parent(upload.key).await?;
-        let digest = upload.digest().await?;
-        let note = upload.noted(&parent, old, &digest);
+        let digest = upload.digest(DigestKind::Sha256).await?;
+        let note = upload.noted(&parent, old, digest);
         let metadata = upload.metadata(name, &parent, old.is_none());
         let endpoint = format!("{}/upload/drive/v3/files", self.base);
         let start = match old {
@@ -127,9 +115,7 @@ impl Drive {
             || !super::valid_id(&written.id)
             || written.name != name
             || old.is_some_and(|old| old.id != written.id)
-            || !written
-                .sha256_checksum
-                .is_some_and(|s| s.eq_ignore_ascii_case(&digest))
+            || written.sha256() != Some(digest)
         {
             return Err(Failure::Corrupt(format!(
                 "Drive did not confirm the size and SHA-256 of {}. Check the remote file before retrying.",

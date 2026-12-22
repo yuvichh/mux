@@ -1,5 +1,6 @@
+use crate::digest::Hasher;
 use crate::sync;
-use model::artifact::{Artifact, Bitfield, EntryKind, FileDigest, Hash, Tree};
+use model::artifact::{Artifact, Bitfield, EntryKind, Hash, Tree};
 use model::assembly::Assembly;
 use model::notes::Notes;
 use model::place::{Begun, Failure, Foreknown, Naming, Sink, Source, Verification};
@@ -680,7 +681,7 @@ impl Learned {
         let Some(expected) = self.files.get(file).and_then(|(known, _)| known.digest) else {
             return Ok(());
         };
-        let mut hasher = Hasher::new(&expected);
+        let mut hasher = Hasher::new(expected.kind());
         for index in tree.file_chunks(file) {
             let at = tree.locate(index).ok_or_else(out_of_range)?;
             hasher.update(&sink.read_back(file, at.offset, at.len)?);
@@ -727,46 +728,6 @@ impl Learned {
 /// The place of chunk `index` in a list with one place for each chunk.
 fn slot_of(digests: &mut [Option<Hash>], index: u64) -> Option<&mut Option<Hash>> {
     digests.get_mut(usize::try_from(index).ok()?)
-}
-
-/// Computes a digest of the kind that was given, over a whole file.
-pub(crate) enum Hasher {
-    Blake3(Box<blake3::Hasher>),
-    Sha256(Box<ring::digest::Context>),
-}
-
-impl Hasher {
-    pub(crate) fn new(kind: &FileDigest) -> Self {
-        match kind {
-            FileDigest::Blake3(_) => Self::Blake3(Box::default()),
-            FileDigest::Sha256(_) => {
-                let context = ring::digest::Context::new(&ring::digest::SHA256);
-                Self::Sha256(Box::new(context))
-            }
-        }
-    }
-
-    pub(crate) fn update(&mut self, bytes: &[u8]) {
-        match self {
-            Self::Blake3(hasher) => {
-                hasher.update(bytes);
-            }
-            Self::Sha256(context) => context.update(bytes),
-        }
-    }
-
-    pub(crate) fn finish(self) -> FileDigest {
-        match self {
-            Self::Blake3(hasher) => {
-                FileDigest::Blake3(Hash::from_bytes(*hasher.finalize().as_bytes()))
-            }
-            Self::Sha256(context) => {
-                let mut bytes = [0; 32];
-                bytes.copy_from_slice(context.finish().as_ref());
-                FileDigest::Sha256(bytes)
-            }
-        }
-    }
 }
 
 fn out_of_range() -> Failure {

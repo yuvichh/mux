@@ -403,6 +403,7 @@ impl Setup {
         let known = Foreknown {
             validator: validator.to_vec(),
             digest: None,
+            hint: None,
         };
         Self {
             foreknown: Some(vec![known; sample.artifact.entries().len()]),
@@ -1034,6 +1035,7 @@ fn with_file_digests(sample: &Sample, sha256: bool) -> Vec<Foreknown> {
     let known = |bytes: &Vec<u8>| Foreknown {
         validator: b"v1".to_vec(),
         digest: (!bytes.is_empty()).then(|| digest(bytes)),
+        hint: None,
     };
     sample.files.iter().map(known).collect()
 }

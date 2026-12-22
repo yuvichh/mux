@@ -15,8 +15,9 @@ conformance = []
 [dependencies]
 model.workspace = true
 blake3.workspace = true
-# Already shipped, as the TLS library's own: SHA-256 for a digest a user or a
-# server gives for a whole file.
+# Both shipped already, with the TLS library and the storage library: for a
+# digest a user, a server or a store gives of a whole file.
+md-5.workspace = true
 ring.workspace = true
 thiserror = { workspace = true, features = ["std"] }
 tokio.workspace = true

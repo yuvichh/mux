@@ -275,6 +275,7 @@ fn known(kind: &EntryKind, attrs: &Attrs) -> Foreknown {
     Foreknown {
         validator,
         digest: None,
+        hint: None,
     }
 }
 

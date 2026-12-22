@@ -440,12 +440,11 @@ impl<'a> Input<'a> {
                 let plan = source_plan
                     .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing plan".into())))?;
                 for &(step_idx, src_idx, dst_idx) in candidates {
-                    let (ours, theirs) = tokio::try_join!(
-                        engine::inspect::digest(source.as_ref(), &plan.tree, plan.known(), src_idx),
-                        engine::inspect::stream(dest, was, dst_idx, |_| Ok(()))
-                    )
-                    .map_err(engine::Error::from)?;
-                    matched.push((step_idx, ours == theirs));
+                    let same = engine::inspect::same(
+                        engine::inspect::side(source.as_ref(), &plan.tree, plan.known(), src_idx),
+                        engine::inspect::side(dest, was, &[], dst_idx),
+                    );
+                    matched.push((step_idx, same.await.map_err(engine::Error::from)?));
                 }
             }
             SourceOfSync::Ticket { found, .. } => {

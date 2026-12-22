@@ -9,7 +9,7 @@ use engine::conformance::Memory;
 use model::artifact::{MIN_CHUNK_SIZE, Timestamp};
 use model::filter::{Action, Rules, Selection};
 use model::location::Cloud;
-use model::place::{Failure, Sink, Source};
+use model::place::{Failure, Sink, Source, Verification};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::Path;
@@ -56,7 +56,7 @@ pub(crate) struct World {
     pub(crate) asked: Vec<String>,
     /// How many more parts of files are taken before the drive is gone.
     pub(crate) parts: Option<usize>,
-    /// Whether what is said of a file that was sent is wrong.
+    /// Whether the digest that is said of a file is wrong.
     pub(crate) lies: bool,
     /// How many requests are answered with a wish to be left alone.
     pub(crate) busy: usize,
@@ -691,6 +691,96 @@ async fn a_sync_keeps_what_it_replaces_and_removes_only_what_it_saw() {
                 .tree()
                 .is_none()
         );
+    }
+}
+
+/// A drive says what digest the bytes of a file have. A copy is held to it,
+/// and a file with other bytes does not get its name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_from_a_drive_is_checked_against_the_digest_it_gives() {
+    for drive in all().await {
+        // More than one piece of 4 MiB, of which Dropbox makes its digest.
+        let large: Vec<u8> = (0..9_000_000_u32).map(|n| (n % 253) as u8).collect();
+        for (path, bytes) in [("in/large", &large[..]), ("in/a", b"small"), ("in/no", b"")] {
+            drive.put(path, bytes);
+        }
+        let copy = async |into: &Path| {
+            let source: Arc<dyn Source> = Arc::new(drive.look("in").await.unwrap());
+            engine::copy(
+                vec![source],
+                None,
+                MIN_CHUNK_SIZE,
+                |tree: &Arc<Tree>| Arc::new(fs::Folder::inside(tree.clone(), into)),
+                engine::Options::default(),
+                Arc::new(|_| {}),
+            )
+            .await
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let copied = copy(tmp.path()).await.unwrap();
+        assert_eq!(copied.verification, Some(Verification::Verified));
+        assert_eq!(std::fs::read(tmp.path().join("in/large")).unwrap(), large);
+
+        drive.world.lock().unwrap().lies = true;
+        let tmp = tempfile::tempdir().unwrap();
+        let failed = why(copy(tmp.path()).await);
+        assert!(matches!(failed, Failure::Corrupt(_)), "{failed:?}");
+        assert!(!tmp.path().join("in/large").exists());
+        assert!(!tmp.path().join("in/a").exists());
+    }
+}
+
+/// Two files are compared by the digest the drive gives, and the drive is
+/// not asked for a byte.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_is_compared_with_a_drive_without_reading_the_drive() {
+    for drive in all().await {
+        let tmp = tempfile::tempdir().unwrap();
+        let from = tmp.path().join("in");
+        std::fs::create_dir(&from).unwrap();
+        for (name, bytes) in [("same", b"the same"), ("other", b"over it ")] {
+            std::fs::write(from.join(name), bytes).unwrap();
+            drive.put(&format!("in/{name}"), b"the same");
+        }
+        let here = fs::scan(&from, MIN_CHUNK_SIZE).unwrap();
+        let here = fs::Folder::whole(Arc::new(here.tree), here.root);
+        let there = drive.look("in").await.unwrap();
+        let plan = async |source: Arc<dyn Source>| {
+            engine::plan(&[source], None, MIN_CHUNK_SIZE).await.unwrap()
+        };
+        let ours = plan(Arc::new(here.clone())).await;
+        let theirs = plan(Arc::new(there.clone())).await;
+        drive.asked();
+        let mut found = Vec::new();
+        for (left, right) in [
+            (
+                (&here as &dyn Source, &ours),
+                (&there as &dyn Source, &theirs),
+            ),
+            ((&there, &theirs), (&here, &ours)),
+            ((&there, &theirs), (&there, &theirs)),
+        ] {
+            engine::inspect::compare_with(
+                (left.0, &left.1.tree, left.1.known()),
+                (right.0, &right.1.tree, right.1.known()),
+                false,
+                |path, same| {
+                    found.push((path.to_owned(), same));
+                    Ok(())
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let said: Vec<_> = found
+            .iter()
+            .filter(|(path, _)| !path.is_empty())
+            .map(|(path, same)| (path.as_str(), *same))
+            .collect();
+        let differs = [("other", false), ("same", true)];
+        let equal = [("other", true), ("same", true)];
+        assert_eq!(said, [differs, differs, equal].concat());
+        assert_eq!(drive.asked(), [""; 0]);
     }
 }
 

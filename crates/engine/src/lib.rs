@@ -17,6 +17,7 @@ mod claims;
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 mod copy;
+pub mod digest;
 #[cfg(test)]
 mod faults;
 pub mod inspect;

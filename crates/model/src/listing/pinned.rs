@@ -162,6 +162,7 @@ mod tests {
                 known: Foreknown {
                     validator: path.as_bytes().to_vec(),
                     digest: None,
+                    hint: None,
                 },
             })
             .collect();

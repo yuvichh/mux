@@ -22,9 +22,9 @@ fn no(summary: &str) -> Reply {
 }
 
 fn hash(bytes: &[u8]) -> String {
-    let blocks = bytes.chunks(BLOCK).map(|block| digest(&SHA256, block));
-    let blocks: Vec<u8> = blocks.flat_map(|digest| digest.as_ref().to_vec()).collect();
-    hex::encode(digest(&SHA256, &blocks).as_ref())
+    let mut hasher = engine::digest::Hasher::new(DigestKind::Dropbox);
+    hasher.update(bytes);
+    model::hex::encode(hasher.finish().bytes())
 }
 
 fn rev(node: &Node) -> String {
@@ -83,7 +83,7 @@ fn listed(world: &World, path: &str, from: usize) -> Reply {
         .iter()
         .skip(from)
         .take(PAGE)
-        .map(|n| said_of(n, false))
+        .map(|n| said_of(n, world.lies))
         .collect();
     let more = from + PAGE < all.len();
     let cursor = format!("{}:{path}", from + PAGE);
@@ -120,7 +120,7 @@ pub(crate) fn answer(world: &mut World, request: &Request, _host: &str) -> Reply
         }
         Reply::json(
             200,
-            &json!({"metadata": said_of(world.find(&to).unwrap(), false)}),
+            &json!({"metadata": said_of(world.find(&to).unwrap(), world.lies)}),
         )
     };
     match request.path.strip_prefix("/api/").unwrap() {
@@ -131,7 +131,7 @@ pub(crate) fn answer(world: &mut World, request: &Request, _host: &str) -> Reply
         "files/get_metadata" => {
             assert_ne!(args["path"], "");
             match world.find(&key(&args["path"])) {
-                Some(node) => Reply::json(200, &said_of(node, false)),
+                Some(node) => Reply::json(200, &said_of(node, world.lies)),
                 None => no("path/not_found"),
             }
         }
@@ -164,7 +164,7 @@ pub(crate) fn answer(world: &mut World, request: &Request, _host: &str) -> Reply
                 above = crate::native::split(above).0;
             }
             let node = world.put(&path, None, "");
-            Reply::json(200, &json!({"metadata": said_of(&node, false)}))
+            Reply::json(200, &json!({"metadata": said_of(&node, world.lies)}))
         }
         "files/copy_v2" => moved(world, true),
         "files/move_v2" => moved(world, false),
