@@ -8,9 +8,11 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use std::collections::HashMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
 /// What a registry can be shown.
 #[derive(PartialEq, Eq)]
@@ -20,6 +22,11 @@ pub(super) enum Login {
     /// A token that other tokens are given for.
     Identity(String),
 }
+
+/// How long a program that keeps logins is waited for: long enough for a
+/// person to let it into their keychain. One that never answers, as Docker
+/// Desktop's may when it is not running, is taken to have no login.
+const PATIENCE: Duration = Duration::from_secs(15);
 
 /// How Docker's own registry is named in a file of logins.
 const DOCKER_KEY: &str = "https://index.docker.io/v1/";
@@ -75,9 +82,10 @@ impl File {
     }
 
     fn login(&self, registry: &str) -> Option<Login> {
-        let kept = self
-            .helper(registry)
-            .and_then(|helper| ask_helper(helper, registry));
+        let kept = self.helper(registry).and_then(|helper| {
+            let program = format!("docker-credential-{helper}");
+            ask_helper(&program, registry, PATIENCE)
+        });
         kept.or_else(|| {
             let named = self.auths.iter().filter(|(key, _)| host(key) == registry);
             named.map(|(_, auth)| auth).find_map(Auth::login)
@@ -100,13 +108,13 @@ impl Auth {
 
 /// Asks the program that keeps logins for the one for `registry`. `None`
 /// if it has none or is not there: the registry may need none either.
-fn ask_helper(helper: &str, registry: &str) -> Option<Login> {
+fn ask_helper(helper: &str, registry: &str, patience: Duration) -> Option<Login> {
     let key = if registry == "docker.io" {
         DOCKER_KEY
     } else {
         registry
     };
-    let mut asked = Command::new(format!("docker-credential-{helper}"))
+    let mut asked = Command::new(helper)
         .arg("get")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -115,11 +123,28 @@ fn ask_helper(helper: &str, registry: &str) -> Option<Login> {
         .ok()?;
     // Taken, so that it is closed once it is written.
     let written = asked.stdin.take()?.write_all(key.as_bytes());
-    let answer = asked.wait_with_output().ok()?;
-    if written.is_err() || !answer.status.success() {
+    let mut answer = asked.stdout.take()?;
+    let (said, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let read = answer.read_to_end(&mut bytes);
+        // Nobody listens any more if it took too long.
+        let _ = said.send(read.map(|_| bytes));
+    });
+    let answer = heard.recv_timeout(patience);
+    if answer.is_err() {
+        tracing::warn!(
+            "{helper} did not answer in {} seconds. Carrying on with no login for {registry}.",
+            patience.as_secs()
+        );
+        let _ = asked.kill();
+    }
+    let done = asked.wait().ok()?;
+    let answer = answer.ok()?.ok()?;
+    if written.is_err() || !done.success() {
         return None;
     }
-    let kept: Kept = serde_json::from_slice(&answer.stdout).ok()?;
+    let kept: Kept = serde_json::from_slice(&answer).ok()?;
     if kept.secret.is_empty() {
         return None;
     }
@@ -185,6 +210,32 @@ mod tests {
             assert!(login(&file, registry).is_none(), "{registry}");
         }
         assert!(login("{}", "ghcr.io").is_none());
+    }
+
+    /// A program that never answers is stopped, and there is no login.
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_never_answers_is_not_waited_for_for_ever() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let program = tmp.path().join("helper");
+        let helper = |script: &str| {
+            std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+            let mode = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&program, mode).unwrap();
+            let started = std::time::Instant::now();
+            let program = program.to_str().unwrap();
+            let login = ask_helper(program, "ghcr.io", Duration::from_secs(5));
+            (login, started.elapsed())
+        };
+        let started = std::time::Instant::now();
+        let kept = r#"echo '{"Username":"<token>","Secret":"refresh"}'"#;
+        assert!(helper(kept).0 == Some(Login::Identity("refresh".into())));
+        assert!(helper("exit 1").0.is_none());
+        let (login, took) = helper("exec sleep 600");
+        assert!(login.is_none());
+        assert!(took >= Duration::from_secs(5), "{took:?}");
+        assert!(started.elapsed() < Duration::from_secs(60));
     }
 
     #[test]
