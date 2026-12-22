@@ -1,11 +1,11 @@
 //! Pipe endpoints for one-file copies. Keep diagnostic and progress lines
 //! off stdout. A digest must be checked before releasing the first byte.
-use super::{Args, Listing, misuse, read_sources};
+use super::{Args, Listing, checked, misuse, read_sources};
 use crate::cli::{files, leave, node, tell};
 use anyhow::Context;
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryMetadata, Tree};
 use mux::filter::Selection;
-use mux::place::Source;
+use mux::place::{Source, Verification};
 use mux::store::Folder;
 use mux::swarm::{Node, Ticket};
 use mux::{Location, engine};
@@ -14,14 +14,18 @@ use std::path::Path;
 use std::sync::Arc;
 
 pub(super) fn validate(args: &Args, from: &[Location], to: &Location) -> anyhow::Result<()> {
-    if from.len() != 1 {
+    if from.len() != 1 && (to == &Location::Pipe || from.contains(&Location::Pipe)) {
         return misuse(
             "A pipe takes one file. Give one source, or write ./- for a file named '-'.",
         );
     }
     if !matches!(
         to,
-        Location::Local(_) | Location::Remote(_) | Location::Cloud(_) | Location::Pipe
+        Location::Local(_)
+            | Location::Remote(_)
+            | Location::Cloud(_)
+            | Location::Web(_)
+            | Location::Pipe
     ) {
         return misuse("Copy standard input to a file, SSH path or cloud object first.");
     }
@@ -34,10 +38,10 @@ pub(super) fn validate(args: &Args, from: &[Location], to: &Location) -> anyhow:
         || !args.filters.read()?.is_empty()
     {
         return misuse(
-            "A pipe carries one file. Remove dry-run, sharing, comparison, metadata and filter options.",
+            "Only bytes go to a pipe or a web address. Remove dry-run, sharing, comparison, metadata and filter options.",
         );
     }
-    if from[0] == Location::Pipe && (args.hash.is_some() || !args.mirror.is_empty()) {
+    if from.contains(&Location::Pipe) && (args.hash.is_some() || !args.mirror.is_empty()) {
         return misuse("Remove --hash and --mirror when reading standard input.");
     }
     Ok(())
@@ -98,9 +102,6 @@ fn passthrough(json: bool) -> anyhow::Result<()> {
 // Stage only the bytes, never the original name, ACLs or permissions. The
 // single-file layout has exactly the same chunk numbers as the original.
 fn sink(tree: &Tree, dir: &Path) -> anyhow::Result<Arc<Folder>> {
-    if !tree.is_file() {
-        return misuse("Standard output takes one file. Choose a file or copy the folder to disk.");
-    }
     let mode = EntryMetadata {
         mode: 0o600,
         modified: None,
@@ -113,11 +114,44 @@ fn sink(tree: &Tree, dir: &Path) -> anyhow::Result<Arc<Folder>> {
     Ok(Arc::new(Folder::inside(Arc::new(tree), dir)))
 }
 
+fn check_one(tree: &Tree, taker: &str) -> anyhow::Result<()> {
+    if tree.is_file() {
+        return Ok(());
+    }
+    misuse(format!(
+        "{taker} takes one file. Choose a file or copy the folder to disk."
+    ))
+}
+
 pub(super) async fn output(
     args: &Args,
     source: &Location,
     json: bool,
     key: Option<&Path>,
+) -> anyhow::Result<()> {
+    if source == &Location::Pipe && args.bwlimit.is_none() {
+        return passthrough(json);
+    }
+    one_file(
+        args,
+        source,
+        key,
+        "Standard output",
+        async |file, tree, _| files::stream(file.as_ref(), tree, json).await,
+    )
+    .await
+}
+
+/// Gives the one file at `source` to `send`, with its tree and how far it
+/// is checked. A file with a digest is made whole on this machine first,
+/// so that no byte of it goes on before all of them are right. `taker` is
+/// what it goes to, for a message.
+pub(super) async fn one_file(
+    args: &Args,
+    source: &Location,
+    key: Option<&Path>,
+    taker: &str,
+    send: impl AsyncFnOnce(Arc<dyn Source>, &Arc<Tree>, &'static str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     if let Location::Ticket(ticket) = source {
         if args.hash.is_some() || !args.mirror.is_empty() {
@@ -127,15 +161,12 @@ pub(super) async fn output(
             Some(n) => n.clone(),
             None => node(key, &args.reach).await?,
         };
-        let result = ticket_output(args, &peer, ticket, json).await;
+        let result = of_a_ticket(args, &peer, ticket, taker, send).await;
         leave(&peer).await;
         return result;
     }
     let _stage;
     let sources = if source == &Location::Pipe {
-        if args.bwlimit.is_none() {
-            return passthrough(json);
-        }
         let (stage, stdin) = input().await?;
         _stage = stage;
         vec![stdin]
@@ -152,16 +183,15 @@ pub(super) async fn output(
     };
     let plan = engine::plan(&sources, None, DEFAULT_CHUNK_SIZE).await?;
     let tree = &plan.tree;
-    if !tree.is_file() {
-        return misuse("Standard output takes one file. Choose a file or copy the folder to disk.");
-    }
+    check_one(tree, taker)?;
+    let checked = checked(Some(plan.verification()));
     if args.bwlimit.is_none()
         && args.stall_timeout == engine::Options::default().stall_timeout.as_secs()
         && args.streams == engine::Options::default().requests_per_supplier
         && sources.len() == 1
         && plan.digests().next().is_none()
     {
-        return files::stream(sources[0].as_ref(), tree, json).await;
+        return send(sources[0].clone(), tree, checked).await;
     }
     let stage = temporary()?;
     let folder = sink(tree, stage.path())?;
@@ -175,16 +205,18 @@ pub(super) async fn output(
         engine::CopyMode::Replacing,
     )
     .await?;
-    files::stream(folder.as_ref(), tree, json).await
+    send(folder, tree, checked).await
 }
 
-async fn ticket_output(
+async fn of_a_ticket(
     args: &Args,
     peer: &Arc<Node>,
     ticket: &Ticket,
-    json: bool,
+    taker: &str,
+    send: impl AsyncFnOnce(Arc<dyn Source>, &Arc<Tree>, &'static str) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let mut found = mux::swarm::find(peer, ticket).await?;
+    check_one(&found.artifact, taker)?;
     let stage = temporary()?;
     let folder = sink(&found.artifact, stage.path())?;
     mux::origins::add(&mut found, ticket).await;
@@ -198,7 +230,8 @@ async fn ticket_output(
             Arc::new(|_| {}),
         )
         .await?;
-    files::stream(folder.as_ref(), &found.artifact, json).await?;
+    let checked = checked(Some(Verification::Verified));
+    send(folder, found.artifact.tree(), checked).await?;
     found.confirm(peer).await;
     Ok(())
 }

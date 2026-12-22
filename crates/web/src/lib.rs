@@ -1,5 +1,5 @@
 //! Web addresses, Hugging Face Hub snapshots and container registries as
-//! places to read from.
+//! places to read from, and web addresses as places a file is sent to.
 //!
 //! This crate knows how to ask a web server for a file. It does no
 //! scheduling, retrying or checking of its own: [`Origin`], [`Snapshot`]
@@ -18,10 +18,12 @@ pub mod headers;
 mod hub;
 mod oci;
 mod origin;
+mod upload;
 
 pub use hub::Snapshot;
 pub use oci::Pulled;
 pub use origin::{Options, Origin, client, client_with_redirects};
+pub use upload::Upload;
 
 use model::location::Protocol;
 
@@ -30,13 +32,13 @@ pub const PROTOCOLS: [Protocol; 4] = [
     Protocol {
         scheme: "http",
         reads: true,
-        writes: false,
+        writes: true,
         about: "a file at a web address, sent in the clear",
     },
     Protocol {
         scheme: "https",
         reads: true,
-        writes: false,
+        writes: true,
         about: "a file at a web address",
     },
     Protocol {

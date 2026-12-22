@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Send a file to a web address with `mux cp FILE https://…`, from any place
+  mux reads and from standard input: a signed upload address, or a server
+  that takes `PUT`. A file with a digest is checked before any of it is
+  sent, and the signature in the address is never shown (#213).
 - Read container registries with `oci://`. An image is copied as an OCI
   layout, which `docker load`, `podman` and `skopeo` read, for every
   platform or for the one `?platform=` names. An artifact of named files

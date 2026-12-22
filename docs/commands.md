@@ -430,6 +430,28 @@ a copy into a folder. Nothing is installed there either.
 [Performance](performance.md#next-to-scp-rsync-and-sftp) has both ways
 timed next to `scp`, `rsync` and `sftp`.
 
+### To a web address
+
+```sh
+mux cp ./report.pdf 'https://bucket.s3.amazonaws.com/report.pdf?X-Amz-Signature=…'
+mux cp ./a.bin ./b.bin https://files.example.org/incoming/
+tar -cf - ./photos | mux cp - https://files.example.org/incoming/photos.tar
+```
+
+A destination that is a web address is sent one file with `PUT`, as `curl
+-T` sends one: to a signed upload address, or to a server that takes files.
+
+- The source is one file from any place `cp` reads: this machine, a server,
+  a bucket, a registry, another web address, a ticket or standard input.
+  If the path ends with `/`, each file goes there under its own name.
+- The file is sent as it is read. One whose digest is known, from `--hash`
+  or from its source, is fetched and checked first, and not sent if it is
+  wrong.
+- What follows `?` in the address is shown in no result and no message: a
+  signed address lets whoever has it write there.
+- mux sends no login, and does not follow a server that sends the file on
+  to another address. An upload that was cut off starts again.
+
 ### From the Hugging Face Hub
 
 ```sh
@@ -1172,8 +1194,8 @@ booleans. Listing protocols never creates a node key.
 $ mux protocols
 SCHEME  READ  WRITE  PLACE
 file    yes   yes    a file or folder on this machine; a path with no scheme means the same
-http    yes   no     a file at a web address, sent in the clear
-https   yes   no     a file at a web address
+http    yes   yes    a file at a web address, sent in the clear
+https   yes   yes    a file at a web address
 hf      yes   no     a model, dataset or Space on the Hugging Face Hub
 oci     yes   no     an image or an artifact in a container registry
 mux     yes   no     content held by other machines, named by a ticket
