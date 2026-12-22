@@ -213,13 +213,13 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
 
 async fn once(args: &Args, json: bool, key: Option<&Path>) -> anyhow::Result<()> {
     let source = mux::locate(&args.source)?;
-    if matches!(source, Location::Hub(_)) {
+    if matches!(source, Location::Hub(_) | Location::Image(_)) {
         if args.pair.two_way {
-            return misuse(
-                "Hugging Face repositories are read-only. Remove --two-way to sync from the Hub.",
-            );
+            return misuse(format!(
+                "{source} is read-only. Remove --two-way to sync from it."
+            ));
         }
-        // Git records no per-file modification times.
+        // Neither Git nor a registry records when a file was changed.
         let mut snapshot = args.clone();
         snapshot.compare.checksum = !args.compare.size_only;
         return from_source(&snapshot, source, json, key).await;

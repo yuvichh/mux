@@ -316,6 +316,28 @@ pub(crate) fn pinned(
     }))
 }
 
+// The same, for a server that may send the whole file where a part of it
+// was asked for. The bytes before the part are read past, which is right
+// only where a digest of the file is checked at the end.
+pub(crate) async fn pinned_from(
+    response: Response,
+    public_url: Url,
+    size: u64,
+    first: u64,
+    last: u64,
+) -> Result<Box<dyn Reader>, Failure> {
+    if response.status() != StatusCode::OK || length(response.headers()) != Some(size) {
+        return pinned(response, public_url, size, first, last);
+    }
+    let mut body = Body {
+        response,
+        arrived: Bytes::new(),
+        public_url,
+    };
+    body.skip(first).await?;
+    Ok(Box::new(body))
+}
+
 /// The body of one answer, read in order.
 struct Body {
     response: Response,

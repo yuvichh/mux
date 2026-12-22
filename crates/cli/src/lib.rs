@@ -61,7 +61,7 @@ mod tests {
         assert_eq!(locate("./data").unwrap(), Location::Local("./data".into()));
         assert_eq!(locate("peer:").unwrap(), Location::Serve);
 
-        let error = locate("oci://registry/image").unwrap_err();
+        let error = locate("magnet:?xt=urn:btih:abc").unwrap_err();
         assert!(matches!(error, Error::InvalidLocation(_)), "{error}");
         let listed: Vec<&str> = protocols().iter().map(|p| p.scheme).collect();
         assert!(error.to_string().contains(&listed.join(", ")), "{error}");

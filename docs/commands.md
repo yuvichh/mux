@@ -466,6 +466,47 @@ known digest for an individual file. Git supplies no file times, so
 Mux reads repository metadata up to 64 MiB and refuses incomplete listings.
 The `web` feature provides `hf://` as a read-only source.
 
+### From a container registry
+
+```sh
+mux ls oci://alpine:3.20
+mux cp 'oci://alpine:3.20?platform=linux/arm64' ./images/
+mux get oci://ghcr.io/org/model:v1
+mux get oci://ghcr.io/org/model:v1/weights.bin
+```
+
+`oci://registry/repository:tag` names an image or an artifact, as `docker
+pull` names it: a name with no registry is in Docker's own, and no tag
+means `latest`. `@sha256:` and 64 hex characters in place of the tag name
+one version for good. The tag is resolved once, and everything after that
+is asked for by its digest.
+
+- **An image is copied as an OCI layout**: a folder with `index.json`,
+  `oci-layout` and `blobs/`, which `docker load`, `podman` and `skopeo`
+  read. Every manifest and layer is as the registry has it, so its digest
+  is the same. To load one into Docker:
+  `tar -C ./images/alpine -cf - . | docker load`.
+- **An artifact of named files is copied as those files**, as `oras pull`
+  leaves them, and a Helm chart as the `.tgz` that `helm pull` leaves.
+- An image for several platforms is copied for all of them. Add
+  `?platform=linux/arm64`, and quote the place, for one. A variant such as
+  `linux/arm/v7` may be named too.
+- After a tag or a digest, `/path` names one file or folder of the copy, as
+  `mux ls` lists it.
+- The copy is `verified`: each blob is checked against the SHA-256 the
+  registry names it by, and each manifest against the one that names it.
+- `mux sync` brings a folder to what a tag names now, and fetches only the
+  layers that are not there.
+
+A private repository needs a login. Mux uses the one `docker login` or
+`podman login` left: in the file `REGISTRY_AUTH_FILE` names, in
+`config.json` in the folder `DOCKER_CONFIG` names or in `~/.docker`, or
+with the credential helper that file names. A registry on this machine is
+spoken to over HTTP, and every other over HTTPS.
+
+The `web` feature provides `oci://` as a read-only source. Layers are not
+unpacked.
+
 ### From a bucket or a drive
 
 ```console
@@ -1134,6 +1175,7 @@ file    yes   yes    a file or folder on this machine; a path with no scheme mea
 http    yes   no     a file at a web address, sent in the clear
 https   yes   no     a file at a web address
 hf      yes   no     a model, dataset or Space on the Hugging Face Hub
+oci     yes   no     an image or an artifact in a container registry
 mux     yes   no     content held by other machines, named by a ticket
 peer    no    yes    this machine, serving what it is given to other machines
 ssh     yes   yes    a file or a folder on a machine reached by SSH, written `host:path`

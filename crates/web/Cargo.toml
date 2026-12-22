@@ -13,17 +13,17 @@ base64.workspace = true
 bytes.workspace = true
 httpdate.workspace = true
 reqwest.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 engine = { workspace = true, features = ["conformance"] }
 fs.workspace = true
-ring.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
 
 [lints]
 workspace = true

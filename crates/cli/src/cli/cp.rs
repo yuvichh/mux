@@ -606,6 +606,16 @@ pub(super) async fn read_sources(
             let snapshot = mux::web::Snapshot::find(hub, hash, selection).await?;
             Ok(vec![Arc::new(snapshot)])
         }
+        #[cfg(feature = "web")]
+        Location::Image(image) => {
+            if !mirrors.is_empty() {
+                return misuse(
+                    "Remove --mirror when reading a container registry. Use a web address for HTTP mirrors.",
+                );
+            }
+            let pulled = mux::web::Pulled::find(image, hash, selection).await?;
+            Ok(vec![Arc::new(pulled)])
+        }
         Location::Local(_) | Location::Remote(_) if hash.is_some() || !mirrors.is_empty() => {
             misuse(format!(
                 "--hash and --mirror are for a source on the web, and {location} is not"

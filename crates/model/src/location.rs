@@ -15,7 +15,9 @@ use alloc::vec::Vec;
 use core::fmt;
 
 mod hub;
+mod image;
 pub use hub::Hub;
+pub use image::Image;
 
 /// A kind of place a build of mux can use, selected by a location's scheme.
 ///
@@ -50,7 +52,7 @@ const KNOWN: &[(&str, &str, Option<&str>)] = &[
     ("gdrive", "cloud storage", Some("cloud")),
     ("webdav", "cloud storage", Some("cloud")),
     ("hf", "Hugging Face repositories", Some("web")),
-    ("oci", "container registries", None),
+    ("oci", "container registries", Some("web")),
     ("magnet", "torrents", None),
 ];
 
@@ -65,6 +67,8 @@ pub enum Location {
     Web(String),
     /// A file, directory or repository snapshot on the Hugging Face Hub.
     Hub(Hub),
+    /// An image or an artifact in a container registry.
+    Image(Image),
     /// Content held by other machines.
     Ticket(Ticket),
     /// A file or folder on a machine reached by SSH.
@@ -150,6 +154,7 @@ impl Location {
             "file" => local(&file_url_path(rest)?),
             "http" | "https" => web(&scheme, rest),
             "hf" => Hub::parse(rest).map(Self::Hub),
+            "oci" => Image::parse(rest).map(Self::Image),
             "ssh" | "sftp" => Ok(Self::Remote(remote_url(&scheme, rest)?)),
             "s3" | "gs" | "az" | "gdrive" | "webdav" => Ok(Self::Cloud(cloud(&scheme, rest)?)),
             "mux" => Ok(Self::Ticket(format!("mux:{rest}").parse()?)),
@@ -189,6 +194,7 @@ impl fmt::Display for Location {
             }
             Self::Local(text) | Self::Web(text) => f.write_str(text),
             Self::Hub(hub) => hub.fmt(f),
+            Self::Image(image) => image.fmt(f),
             Self::Ticket(ticket) => ticket.fmt(f),
             Self::Remote(remote) => remote.fmt(f),
             Self::Cloud(place) => place.fmt(f),
@@ -967,14 +973,9 @@ mod tests {
 
     #[test]
     fn a_reserved_scheme_is_named_for_what_it_will_be() {
-        for (text, place) in [
-            ("oci://registry/image", "container registries"),
-            ("magnet:?xt=urn:btih:abc", "torrents"),
-        ] {
-            let reason = refusal(text);
-            assert!(reason.contains("cannot use"), "{text}: {reason}");
-            assert!(reason.contains(place), "{text}: {reason}");
-        }
+        let reason = refusal("magnet:?xt=urn:btih:abc");
+        assert!(reason.contains("cannot use"), "{reason}");
+        assert!(reason.contains("torrents"), "{reason}");
     }
 
     #[test]
@@ -984,6 +985,7 @@ mod tests {
         for text in [
             "https://example.org/a",
             "hf://org/repo",
+            "oci://org/repo",
             "peer:",
             "mux://abc",
         ] {
@@ -993,7 +995,7 @@ mod tests {
             assert!(reason.contains("this build of mux cannot use"), "{reason}");
             assert!(reason.contains("It can use: file."), "{reason}");
             // A place that a feature would add is named with its feature.
-            let optional = text.starts_with("https") || text.starts_with("hf:");
+            let optional = ["https", "hf:", "oci:"].iter().any(|s| text.starts_with(s));
             assert_eq!(
                 reason.contains("without the `web` feature"),
                 optional,

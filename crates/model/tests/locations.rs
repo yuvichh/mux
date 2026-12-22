@@ -11,8 +11,9 @@ use std::fmt::Write;
 use std::net::IpAddr;
 
 /// A build with every protocol the model has a rule for.
-const EVERY: [Protocol; 12] = [
+const EVERY: [Protocol; 13] = [
     protocol("hf", true, false),
+    protocol("oci", true, false),
     protocol("file", true, true),
     protocol("http", true, false),
     protocol("https", true, false),
@@ -251,6 +252,10 @@ fn written() -> impl Strategy<Value = (String, Location)> {
             let hub = parse(&s).unwrap();
             (s, hub)
         }),
+        "oci://([a-z]{1,5}\\.io/|localhost:[1-9][0-9]{0,3}/)?[a-z]{1,5}(/[a-z]{1,5}){0,2}:[A-Za-z0-9_]{1,5}(/[a-z]{1,7}/?)?(\\?platform=linux/(amd64|arm64/v8))?".prop_map(|s| {
+            let image = parse(&s).unwrap();
+            (s, image)
+        }),
         Just(("peer:".to_owned(), Location::Serve)),
         Just(("-".to_owned(), Location::Pipe)),
     ]
@@ -263,6 +268,8 @@ fn near_location() -> impl Strategy<Value = String> {
         Just("file://"),
         Just("https://"),
         Just("hf://"),
+        Just("oci://"),
+        Just("oci://ghcr.io/org/app"),
         Just("http:"),
         Just("mux://"),
         Just("peer:"),
@@ -332,6 +339,7 @@ proptest! {
             Location::Web(url) if url.starts_with("https:") => "https",
             Location::Web(_) => "http",
             Location::Hub(_) => "hf",
+            Location::Image(_) => "oci",
             Location::Ticket(_) => "mux",
             Location::Remote(_) => "ssh",
             Location::Cloud(place) => match place.scheme.as_str() {
