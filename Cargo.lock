@@ -523,6 +523,7 @@ dependencies = [
  "indicatif",
  "model",
  "peer",
+ "ring",
  "serde",
  "serde_json",
  "ssh",

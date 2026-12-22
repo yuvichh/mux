@@ -23,7 +23,8 @@ path = "src/main.rs"
 default = ["cloud", "fast-apple-datapath", "ssh", "web"]
 # See `peer` for what this does.
 fast-apple-datapath = ["peer/fast-apple-datapath"]
-# Web addresses and Hugging Face Hub (`hf://`) as places to read from. Without
+# Web addresses, the Hugging Face Hub (`hf://`) and container registries
+# (`oci://`) as places to read from. Without
 # it the build has no HTTP client and no TLS roots of the system's.
 web = ["dep:web"]
 # Machines reached by SSH, `host:path`, as places to read from. It runs the
@@ -56,6 +57,7 @@ tracing-subscriber.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+ring.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]

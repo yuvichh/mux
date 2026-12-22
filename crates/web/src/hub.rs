@@ -2,16 +2,16 @@
 //! complete list of Git blobs (including LFS metadata) in the same response.
 //! Download URLs always name that commit, never a moving branch or tag.
 
+use crate::follow::{self, Ask, allowed};
 use crate::origin;
-use model::artifact::{Entry, EntryKind, EntryMetadata, FileDigest, is_safe_component};
+use model::artifact::FileDigest;
 use model::filter::Selection;
-use model::listing::{self, Listed};
+use model::listing::pinned::{self, Named, Pinned, Unpicked};
 use model::location::Hub;
 use model::place::{Capabilities, Description, Failure, Foreknown, Pending, Reader, Source};
-use reqwest::header::{self, HeaderValue};
+use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Client, Response, StatusCode, Url};
 use serde::Deserialize;
-use std::collections::HashSet;
 
 #[cfg(test)]
 mod tests;
@@ -111,104 +111,38 @@ impl Revision {
         selection: &mut Selection,
     ) -> Result<Description, Failure> {
         self.check(place)?;
-        let mut names = HashSet::new();
-        let mut exact = None;
-        let mut folder = false;
-        let mut listed = Vec::new();
-        let mut versions = Vec::new();
-        for file in &self.siblings {
-            let path = file.rfilename.as_str();
-            if !names.insert(path)
-                || !path.split('/').all(is_safe_component)
-                || path.chars().any(char::is_control)
-            {
-                return Err(invalid());
-            }
-            let version = file.known()?;
-            if path == place.path() {
-                exact = Some((file, version));
-                continue;
-            }
-            let relative = if place.path().is_empty() {
-                path
-            } else if let Some(rest) = path
-                .strip_prefix(place.path())
-                .and_then(|p| p.strip_prefix('/'))
-            {
-                rest
-            } else {
-                continue;
-            };
-            folder = true;
-            if selection.skip_key(relative, false) || selection.skip_file(relative, file.size, None)
-            {
-                continue;
-            }
-            listed.push(Listed {
-                path: relative.to_owned(),
-                size: file.size,
-                modified: None,
-            });
-            versions.push(version);
-        }
-        let name = place.name().to_owned();
-        if let Some((file, mut known)) = exact {
-            if folder {
-                return Err(invalid());
-            }
-            if place.folder() {
-                return Err(Failure::Fatal(format!(
-                    "{place} is a file. Remove the trailing slash."
-                )));
-            }
-            known.digest = digest.or(known.digest);
-            let entry = Entry {
-                path: String::new(),
-                kind: EntryKind::File { size: file.size },
-            };
-            let recorded = EntryMetadata {
-                mode: listing::FILE_MODE,
-                modified: None,
-            };
-            return Ok(Description {
-                name,
-                entries: vec![(entry, recorded)],
-                known: vec![known],
-            });
-        }
-        if !folder {
-            return Err(Failure::Absent(format!(
-                "Nothing is at {place}. Check the revision and path."
-            )));
-        }
-        if digest.is_some() {
-            return Err(Failure::Fatal(
-                "Give --hash for one Hugging Face file, or omit it for a folder.".into(),
-            ));
-        }
-        let made = listing::folder(&listed);
-        if made.left_out != 0 {
-            return Err(invalid());
-        }
-        let known = made
-            .from
-            .into_iter()
-            .map(|index| {
-                index
-                    .and_then(|i| versions.get(i))
-                    .cloned()
-                    .unwrap_or_default()
+        let files: Result<Vec<Pinned>, Failure> = self
+            .siblings
+            .iter()
+            .map(|file| {
+                Ok(Pinned {
+                    path: file.rfilename.clone(),
+                    size: file.size,
+                    known: file.known()?,
+                })
             })
             .collect();
-        Ok(Description {
-            name,
-            entries: made.entries,
-            known,
+        let named = Named {
+            path: place.path(),
+            folder: place.folder(),
+            name: place.name(),
+        };
+        pinned::pick(&files?, named, digest, selection).map_err(|why| match why {
+            Unpicked::NotATree => invalid(),
+            Unpicked::AFile => {
+                Failure::Fatal(format!("{place} is a file. Remove the trailing slash."))
+            }
+            Unpicked::Absent => Failure::Absent(format!(
+                "Nothing is at {place}. Check the revision and path."
+            )),
+            Unpicked::DigestOfAFolder => Failure::Fatal(
+                "Give --hash for one Hugging Face file, or omit it for a folder.".into(),
+            ),
         })
     }
 }
 
-fn below(mut url: Url, path: &str) -> Result<Url, Failure> {
+pub(crate) fn below(mut url: Url, path: &str) -> Result<Url, Failure> {
     if !path.is_empty() {
         url.path_segments_mut()
             .map_err(|()| invalid())?
@@ -216,15 +150,6 @@ fn below(mut url: Url, path: &str) -> Result<Url, Failure> {
             .extend(path.split('/'));
     }
     Ok(url)
-}
-
-fn allowed(url: &Url) -> bool {
-    url.username().is_empty()
-        && url.password().is_none()
-        && url.has_host()
-        && (url.scheme() == "https"
-            || (url.scheme() == "http"
-                && matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))))
 }
 
 impl Connection {
@@ -253,75 +178,37 @@ impl Connection {
         })
     }
 
-    // Follow relative resolver redirects and signed CDN URLs. A token is
-    // only for the Hub; a CDN URL is itself a secret and never printed.
     async fn get(
         &self,
-        public: &Url,
+        url: &Url,
         range: Option<(u64, u64)>,
         commit: Option<&str>,
     ) -> Result<Response, Failure> {
-        let mut url = public.clone();
-        for _ in 0..10 {
-            let mut request = self
-                .client
-                .get(url.clone())
-                .header(header::ACCEPT_ENCODING, "identity");
-            if url.origin() == self.endpoint.origin()
-                && let Some(auth) = &self.auth
-            {
-                request = request.header(header::AUTHORIZATION, auth);
-            }
-            if let Some((first, last)) = range {
-                request = request.header(header::RANGE, format!("bytes={first}-{last}"));
-            }
-            let response = request.send().await.map_err(|e| {
-                Failure::Unreachable(format!(
-                    "Cannot reach {public}. Check the connection: {}",
-                    e.without_url()
-                ))
-            })?;
-            if let (Some(expected), Some(actual)) =
-                (commit, response.headers().get("x-repo-commit"))
-                && actual != expected
-            {
-                return Err(Failure::Changed(
-                    "Hugging Face returned a different repository revision. Retry the copy.".into(),
-                ));
-            }
-            match response.status() {
-                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                    return Err(Failure::Fatal(ACCESS.into()));
-                }
-                StatusCode::MOVED_PERMANENTLY
-                | StatusCode::FOUND
-                | StatusCode::SEE_OTHER
-                | StatusCode::TEMPORARY_REDIRECT
-                | StatusCode::PERMANENT_REDIRECT => {
-                    url = response
-                        .headers()
-                        .get(header::LOCATION)
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| url.join(s).ok())
-                        .filter(|next| {
-                            allowed(next)
-                                && (next.origin() == url.origin()
-                                    || range.is_some() && next.scheme() == url.scheme())
-                        })
-                        .ok_or_else(|| {
-                            Failure::Fatal(
-                                "Invalid Hub redirect. Check HF_ENDPOINT and the repository name."
-                                    .into(),
-                            )
-                        })?;
-                }
-                StatusCode::OK | StatusCode::PARTIAL_CONTENT => return Ok(response),
-                status => return Err(origin::refused(status, public)),
-            }
+        let ask = Ask {
+            client: &self.client,
+            url,
+            auth: self.auth.as_ref(),
+            headers: HeaderMap::new(),
+            range,
+            elsewhere: range.is_some(),
+            astray: "Invalid Hub redirect. Check HF_ENDPOINT and the repository name.",
+        };
+        let response = ask
+            .send(
+                |answer| match (commit, answer.headers().get("x-repo-commit")) {
+                    (Some(expected), Some(actual)) if actual != expected => Err(Failure::Changed(
+                        "Hugging Face returned a different repository revision. Retry the copy."
+                            .into(),
+                    )),
+                    _ => Ok(()),
+                },
+            )
+            .await?;
+        match response.status() {
+            StatusCode::OK | StatusCode::PARTIAL_CONTENT => Ok(response),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Fatal(ACCESS.into())),
+            status => Err(origin::refused(status, url)),
         }
-        Err(Failure::Fatal(
-            "Too many Hub redirects. Check HF_ENDPOINT and the repository name.".into(),
-        ))
     }
 
     async fn revision(&self, place: &Hub) -> Result<Revision, Failure> {
@@ -332,23 +219,15 @@ impl Connection {
             .map_err(|()| invalid())?
             .push(place.revision());
         url.set_query(Some("blobs=true"));
-        let mut response = self.get(&url, None, None).await?;
+        let response = self.get(&url, None, None).await?;
         if response.status() != StatusCode::OK || response.headers().contains_key(header::LINK) {
             return Err(invalid());
         }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|_| {
-            Failure::Unreachable(
-                "Hub metadata was cut short. Check the connection and retry.".into(),
-            )
-        })? {
-            if bytes.len().saturating_add(chunk.len()) > 64 * 1024 * 1024 {
-                return Err(Failure::Fatal(
-                    "Hub metadata exceeds 64 MiB. Choose a smaller repository.".into(),
-                ));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let bytes = follow::whole(response, 64 * 1024 * 1024)
+            .await?
+            .ok_or_else(|| {
+                Failure::Fatal("Hub metadata exceeds 64 MiB. Choose a smaller repository.".into())
+            })?;
         serde_json::from_slice(&bytes).map_err(|_| invalid())
     }
 }

@@ -3448,10 +3448,12 @@ dependencies = [
  "httpdate",
  "model",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -1,8 +1,9 @@
-//! Web addresses and Hugging Face Hub snapshots as places to read from.
+//! Web addresses, Hugging Face Hub snapshots and container registries as
+//! places to read from.
 //!
 //! This crate knows how to ask a web server for a file. It does no
-//! scheduling, retrying or checking of its own: [`Origin`] and [`Snapshot`]
-//! implement [`model::place::Source`], and the engine does the rest.
+//! scheduling, retrying or checking of its own: [`Origin`], [`Snapshot`]
+//! and [`Pulled`] implement [`model::place::Source`], and the engine does the rest.
 
 // Every public item is documented.
 #![warn(missing_docs)]
@@ -12,17 +13,20 @@
     deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
 )]
 
+mod follow;
 pub mod headers;
 mod hub;
+mod oci;
 mod origin;
 
 pub use hub::Snapshot;
+pub use oci::Pulled;
 pub use origin::{Options, Origin, client, client_with_redirects};
 
 use model::location::Protocol;
 
 /// The kinds of place this crate provides.
-pub const PROTOCOLS: [Protocol; 3] = [
+pub const PROTOCOLS: [Protocol; 4] = [
     Protocol {
         scheme: "http",
         reads: true,
@@ -40,5 +44,11 @@ pub const PROTOCOLS: [Protocol; 3] = [
         reads: true,
         writes: false,
         about: "a model, dataset or Space on the Hugging Face Hub",
+    },
+    Protocol {
+        scheme: "oci",
+        reads: true,
+        writes: false,
+        about: "an image or an artifact in a container registry",
     },
 ];

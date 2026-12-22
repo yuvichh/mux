@@ -5,6 +5,12 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Read container registries with `oci://`. An image is copied as an OCI
+  layout, which `docker load`, `podman` and `skopeo` read, for every
+  platform or for the one `?platform=` names. An artifact of named files
+  (ORAS, Helm charts) is copied as those files. Every byte is checked
+  against the registry's SHA-256, and logins are those `docker login`
+  leaves (#211).
 - Read Hugging Face models, datasets and Spaces with `hf://`. Pin each
   download to one commit and verify LFS files using the Hub's SHA-256.
   Repeated syncs skip directories whose source has no timestamp to apply.

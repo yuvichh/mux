@@ -86,6 +86,14 @@ mux get hf://hf-internal-testing/tiny-random-bert/config.json
 mux sync hf://datasets/lhoestq/demo1/data ./data
 ```
 
+Copy an image or an artifact from a
+[container registry](docs/commands.md#from-a-container-registry), checked
+against its digests, with the logins `docker login` left.
+
+```sh
+mux get 'oci://alpine:3.20?platform=linux/arm64'
+```
+
 Copy to Google Drive or [WebDAV](docs/commands.md#webdav), sync to SSH or cloud folders, and inspect files before
 copying. The [command reference](docs/commands.md#to-google-drive) covers
 credentials, staging space and resuming an interrupted upload.
