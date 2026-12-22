@@ -6,6 +6,8 @@ mod exit;
 mod files;
 mod filters;
 mod get;
+#[cfg(feature = "cloud")]
+mod login;
 mod manage;
 #[cfg(test)]
 mod page;
@@ -358,6 +360,16 @@ enum Command {
     Id,
     /// List the kinds of place this build can read and write
     Protocols,
+    /// Let mux into a drive: opens the page of the drive that asks you
+    #[cfg(feature = "cloud")]
+    Login(login::Args),
+    /// Take back what `mux login` was given, and forget it
+    #[cfg(feature = "cloud")]
+    Logout {
+        /// The drive to sign out of
+        #[arg(value_parser = ["gdrive"], value_name = "DRIVE")]
+        drive: String,
+    },
 }
 
 pub(crate) fn main() -> ExitCode {
@@ -445,6 +457,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Seed(args) => seed::run(args, cli.key.as_deref(), cli.json).await,
         Command::Send(args) => send::run(args, cli.key.as_deref(), cli.json).await,
         Command::Get(args) => get::run(args, cli.json, cli.key.as_deref()).await,
+        #[cfg(feature = "cloud")]
+        Command::Login(args) => login::run(args, cli.json).await,
+        #[cfg(feature = "cloud")]
+        Command::Logout { drive } => login::out(&drive, cli.json).await,
         Command::Id => {
             let node = identity(cli.key.as_deref())?.node_id().to_string();
             tell::report(

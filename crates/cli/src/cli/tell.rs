@@ -202,6 +202,31 @@ pub(super) enum Line<'a> {
     Id {
         node: &'a str,
     },
+    /// A drive waits for its owner to open this page.
+    #[cfg_attr(
+        not(feature = "cloud"),
+        allow(dead_code, reason = "this build has no drive to sign in to")
+    )]
+    SignIn {
+        drive: &'a str,
+        page: &'a str,
+    },
+    #[cfg_attr(
+        not(feature = "cloud"),
+        allow(dead_code, reason = "this build has no drive to sign in to")
+    )]
+    SignedIn {
+        drive: &'a str,
+    },
+    /// Forgotten here, and `everywhere` if the drive took it back too.
+    #[cfg_attr(
+        not(feature = "cloud"),
+        allow(dead_code, reason = "this build has no drive to sign in to")
+    )]
+    SignedOut {
+        drive: &'a str,
+        everywhere: bool,
+    },
     /// The command failed. This is its last line.
     Error {
         code: u8,
@@ -454,7 +479,7 @@ mod tests {
         lines
     }
 
-    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 14] {
+    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 17] {
         [
             Line::Entry {
                 path,
@@ -498,6 +523,15 @@ mod tests {
                 about: "local file",
             },
             Line::Id { node: "node" },
+            Line::SignIn {
+                drive: "gdrive",
+                page: "https://example.org",
+            },
+            Line::SignedIn { drive: "gdrive" },
+            Line::SignedOut {
+                drive: "gdrive",
+                everywhere: true,
+            },
             Line::Error {
                 code: 4,
                 kind: "unreachable",
@@ -539,8 +573,11 @@ mod tests {
             Line::Mounted { .. } => 20,
             Line::Protocol { .. } => 21,
             Line::Id { .. } => 22,
-            Line::Error { .. } => 23,
-            Line::Excluded { .. } => 24,
+            Line::Error { .. } => 26,
+            Line::Excluded { .. } => 27,
+            Line::SignIn { .. } => 23,
+            Line::SignedIn { .. } => 24,
+            Line::SignedOut { .. } => 25,
         }
     }
 
@@ -594,7 +631,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=24).collect::<Vec<_>>(),
+            (0..=27).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

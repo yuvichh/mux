@@ -23,6 +23,7 @@
 
 mod drive;
 mod inventory;
+mod login;
 mod objects;
 mod reach;
 mod stored;
@@ -31,6 +32,7 @@ mod tests;
 mod webdav;
 
 pub use inventory::Inventory;
+pub use login::{SignIn, SignedOut, logout};
 pub use objects::{Asked, Objects};
 pub use opendal::Operator;
 pub use reach::Store;

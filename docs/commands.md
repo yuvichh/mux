@@ -546,7 +546,7 @@ is told who you are the way its own tool is, so a machine where `aws`,
 | `s3://bucket/path` | Amazon S3, or a store that speaks as it does | `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, or the profile `AWS_PROFILE` names |
 | `gs://bucket/path` | Google Cloud Storage | The file `GOOGLE_APPLICATION_CREDENTIALS` names, or what `gcloud auth application-default login` leaves |
 | `az://container/path` | Azure Blob Storage | `AZURE_STORAGE_ACCOUNT`, with `AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`. Or `AZURE_STORAGE_CONNECTION_STRING` alone |
-| `gdrive://path` | Google Drive | `MUX_GDRIVE_ACCESS_TOKEN`. Or `MUX_GDRIVE_REFRESH_TOKEN` with `MUX_GDRIVE_CLIENT_ID` and `MUX_GDRIVE_CLIENT_SECRET` |
+| `gdrive://path` | Google Drive | [`mux login gdrive`](#mux-login-and-mux-logout). Or `MUX_GDRIVE_ACCESS_TOKEN`, or `MUX_GDRIVE_REFRESH_TOKEN` with `MUX_GDRIVE_CLIENT_ID` and `MUX_GDRIVE_CLIENT_SECRET` |
 | `webdav://path` | [WebDAV](#webdav) collection at `MUX_WEBDAV_ENDPOINT` | Anonymous, `MUX_WEBDAV_USERNAME` and `MUX_WEBDAV_PASSWORD`, or `MUX_WEBDAV_TOKEN` |
 
 - A bucket that is open to everyone needs no key. On a machine with no key
@@ -1178,6 +1178,45 @@ root-level name `.mux-trash` in every letter case and requires a real
 directory when it stores trash. The per-path rules are covered by the
 [mirror proofs](../proofs/README.md).
 
+## `mux login` and `mux logout`
+
+```console
+$ mux login gdrive
+Allow mux to use Google Drive in your browser:
+
+  https://accounts.google.com/o/oauth2/v2/auth?client_id=…
+
+Signed in to Google Drive. Try `mux ls gdrive://`, and `mux logout gdrive` to undo it.
+```
+
+`mux login gdrive` opens Google's page in your browser, waits for you to
+allow mux, and from then on `gdrive://` works, also from a scheduled job.
+With `--read-only` mux asks for no more than to read.
+
+On a machine with no browser, open the page on any other, and paste the
+address the browser ends at back into the terminal. The page there does not
+load: the address is all that is needed.
+
+Google wants to know which program is asking, and mux has no entry of its
+own there yet. You make one once, for free:
+
+1. Make a project at `https://console.cloud.google.com`, and turn on the
+   Google Drive API in it.
+2. Under "Google Auth Platform", fill in a name and your address, choose
+   "External", and press "Publish app". Left in testing, a sign-in ends
+   after seven days.
+3. Under "Clients", create one of type "Desktop app", and set its two
+   values: `MUX_GDRIVE_CLIENT_ID` and `MUX_GDRIVE_CLIENT_SECRET`. They are
+   needed for `mux login` only.
+
+Google warns that it has not reviewed the program, which is yours: go on
+under "Advanced".
+
+What is kept is in `logins.json`, beside the key of this machine, which no
+other user can read. `MUX_LOGINS` names another file. A token in the
+environment goes before it. `mux logout gdrive` takes the permission back at
+Google and forgets it here.
+
 ## `mux id` and `mux protocols`
 
 `mux id` prints this machine's node id, which is what `--to` takes on
@@ -1250,6 +1289,9 @@ field away or changes what one means.
 | `mounted` | The filesystem is ready. | `place`, `path`, `read_only`, `allow_other` |
 | `protocol` | One row from `mux protocols`. | `scheme`, `reads`, `writes`, `about` |
 | `id` | The public node ID of this machine. | `node` |
+| `sign_in` | `mux login` waits for someone to open a page. | `drive`, `page` |
+| `signed_in` | mux was let into the drive. | `drive` |
+| `signed_out` | `mux logout` forgot the drive. | `drive`, `everywhere`: whether the drive took the permission back too |
 | `error` | The command failed. It is the last line. | `code`, the exit code; `kind`, the same in a word; `message`; `hint`, or `null` |
 
 `checked` is `verified`, `consistent` or `already there`, as on standard
