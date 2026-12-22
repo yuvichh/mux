@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 #[derive(clap::Args)]
 pub(super) struct Args {
     /// The drive to sign in to
-    #[arg(value_parser = ["gdrive"], value_name = "DRIVE")]
+    #[arg(value_parser = mux::cloud::DRIVES, value_name = "DRIVE")]
     drive: String,
 
     /// Ask for no more than to read what is in the drive

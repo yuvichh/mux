@@ -11,7 +11,7 @@ use std::fmt::Write;
 use std::net::IpAddr;
 
 /// A build with every protocol the model has a rule for.
-const EVERY: [Protocol; 13] = [
+const EVERY: [Protocol; 15] = [
     protocol("hf", true, false),
     protocol("oci", true, false),
     protocol("file", true, true),
@@ -24,6 +24,8 @@ const EVERY: [Protocol; 13] = [
     protocol("gs", true, false),
     protocol("az", true, false),
     protocol("gdrive", true, true),
+    protocol("dropbox", true, true),
+    protocol("onedrive", true, true),
     protocol("webdav", true, true),
 ];
 
@@ -116,6 +118,8 @@ fn in_a_store() -> impl Strategy<Value = (String, Location)> {
         Just("gs"),
         Just("az"),
         Just("gdrive"),
+        Just("dropbox"),
+        Just("onedrive"),
         Just("webdav")
     ];
     // Names that are not `.` or `..`, and hold no slash.
@@ -128,10 +132,10 @@ fn in_a_store() -> impl Strategy<Value = (String, Location)> {
     );
     written.prop_map(|(scheme, bucket, names, as_folder)| {
         let path = names.join("/");
-        let bucket = if matches!(scheme, "gdrive" | "webdav") {
-            String::new()
-        } else {
+        let bucket = if matches!(scheme, "s3" | "gs" | "az") {
             bucket
+        } else {
+            String::new()
         };
         let place = Cloud {
             scheme: scheme.to_owned(),
@@ -347,6 +351,8 @@ proptest! {
                 "gs" => "gs",
                 "az" => "az",
                 "webdav" => "webdav",
+                "dropbox" => "dropbox",
+                "onedrive" => "onedrive",
                 _ => "gdrive",
             },
             Location::Serve => "peer",

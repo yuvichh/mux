@@ -6,6 +6,7 @@ use fs::Folder;
 use model::artifact::DEFAULT_CHUNK_SIZE;
 use ring::digest::{SHA256, digest};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -25,7 +26,7 @@ fn drive_store(drive: Drive) -> crate::Store {
         folder: true,
     };
     let mut store = crate::Store::over(crate::Operator::new(crate::memory()).unwrap(), &place);
-    store.drive = Some(Arc::new(drive));
+    store.native = Some(Arc::new(drive));
     store
 }
 
@@ -80,17 +81,19 @@ async fn send(drive: &Drive, temp: &Path) -> Result<(), Failure> {
     let scanned = fs::scan(&temp.join("data"), DEFAULT_CHUNK_SIZE).unwrap();
     let size = scanned.tree.total_size();
     let folder = Folder::whole(Arc::new(scanned.tree), scanned.root);
-    drive
-        .upload(Upload {
-            key: "data",
-            folder: &folder,
-            file: 0,
-            size,
-            modified: None,
-            staging: &temp.join("stage"),
-            progress: &model::place::Arrived::default(),
-        })
-        .await
+    let upload = Upload {
+        key: "data",
+        place: "gdrive://data",
+        folder: Some(&folder),
+        file: 0,
+        size,
+        modified: None,
+        staging: &temp.join("stage"),
+        progress: &model::place::Arrived::default(),
+    };
+    let drive: &dyn Native = drive;
+    let old = drive.file("data").await?;
+    drive.put(upload, old.as_ref()).await
 }
 
 use std::path::Path;
@@ -334,7 +337,8 @@ fn drive_times_round_trip_to_milliseconds_on_either_side_of_the_epoch() {
         let folder = Folder::whole(Arc::new(scanned.tree), scanned.root);
         let upload = Upload {
             key: "data",
-            folder: &folder,
+            place: "gdrive://data",
+            folder: Some(&folder),
             file: 0,
             size: 0,
             modified: Some(Timestamp {
@@ -590,25 +594,23 @@ async fn drive_touch_and_server_side_move_use_native_api() {
     let replies = tokio::spawn(async move {
         root(&listener).await;
         let lookup = "GET /drive/v3/files?";
-        // touch: find("draft.txt") -> None, then POST create with modifiedTime.
+        // touch: find("draft.txt") -> None, then an empty file with its time.
         answer(&listener, lookup, 200, "", r#"{"files":[]}"#).await;
-        let (_, created_body) = answer(
-            &listener,
-            "POST /drive/v3/files ",
-            200,
-            "",
-            &file(
-                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-                0,
-            )
-            .to_string(),
-        )
-        .await;
-        let created_json: serde_json::Value = serde_json::from_slice(&created_body).unwrap();
-        assert_eq!(created_json["name"], "draft.txt");
-        assert!(created_json["modifiedTime"].is_string());
+        let mut made = file(
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            0,
+        );
+        made["name"] = json!("draft.txt");
+        let upload = "POST /upload/drive/v3/files?";
+        let (_, created) = answer(&listener, upload, 200, "", &made.to_string()).await;
+        let created = String::from_utf8(created).unwrap();
+        assert!(created.contains(r#""name":"draft.txt""#), "{created}");
+        assert!(
+            created.contains(r#""modifiedTime":"2023-11-14T22:15:23Z""#),
+            "{created}"
+        );
 
-        // move_item("draft.txt", "Archive/final.txt"):
+        // move_to("draft.txt", "Archive/final.txt", false):
         // 1) find("draft.txt") -> item id="old", name="draft.txt"
         let mut draft = file("sha", 4);
         draft["name"] = json!("draft.txt");
@@ -651,10 +653,9 @@ async fn drive_touch_and_server_side_move_use_native_api() {
         seconds: 1_700_000_123,
         nanos: 0,
     };
+    let drive: &dyn Native = &drive;
     drive.touch("draft.txt", at).await.unwrap();
-    drive
-        .move_item("draft.txt", "Archive/final.txt")
-        .await
-        .unwrap();
+    let moved = drive.move_to("draft.txt", "Archive/final.txt", false).await;
+    moved.unwrap();
     replies.await.unwrap();
 }

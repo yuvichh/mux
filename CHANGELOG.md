@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Read, write, sync and mount Dropbox with `dropbox://` and OneDrive with
+  `onedrive://`, after `mux login dropbox` or `mux login onedrive`. A file is
+  checked against the digest the drive gives, a large upload that was cut
+  off is carried on, and only the version mux saw is replaced (#217).
 - Sign in to Google Drive with `mux login gdrive`: allow mux in the browser
   once, and `gdrive://` works from then on, also from a scheduled job. Paste
   the address back for a machine with no browser. `mux logout gdrive` takes

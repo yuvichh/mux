@@ -4,11 +4,13 @@
 //! Each store is told what its own tools are told, under the names they
 //! use, so that a machine where `aws` or `az` works needs nothing more.
 
+use crate::native::Native;
 use model::location::Cloud;
 use model::place::Failure;
-use opendal::services::{Azblob, Gcs, Gdrive, S3};
+use opendal::services::{Azblob, Gcs, S3};
 use opendal::{HttpTransporter, OperationContext, Operator};
 use opendal_http_transport_reqwest::ReqwestTransport;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// A bucket, a container or a drive that has been reached and can be
@@ -16,7 +18,9 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub struct Store {
     pub(crate) operator: Operator,
-    pub(crate) drive: Option<std::sync::Arc<crate::drive::Drive>>,
+    /// A drive that is spoken to itself, and not by way of `operator`,
+    /// which then holds nothing.
+    pub(crate) native: Option<Arc<dyn Native>>,
     pub(crate) dav: Option<std::sync::Arc<crate::webdav::Dav>>,
     /// How the store is written, before a path in it: `s3://bucket`.
     pub(crate) before: String,
@@ -28,24 +32,21 @@ pub struct Store {
 
 impl Store {
     /// A local identifier for the namespace in which a URL is resolved.
-    /// Bind the last successful sync to the Drive root, custom endpoint
-    /// or storage account, even if two URLs are written identically.
+    /// Bind the last successful sync to the account of a drive, custom
+    /// endpoint or storage account, even if two URLs are written identically.
     ///
     /// # Errors
     ///
-    /// Returns an error if Drive cannot identify the account root.
+    /// Returns an error if a drive cannot say whose it is.
     pub async fn namespace(place: &Cloud) -> Result<model::artifact::Hash, Failure> {
         let said = from_the_environment;
+        if let Some(native) = crate::native::reach(&place.scheme, &said)? {
+            return Ok(model::artifact::Hash::of(
+                native.account().await?.as_bytes(),
+            ));
+        }
         let id = match place.scheme.as_str() {
             "webdav" => return Ok(crate::webdav::Dav::new(&said)?.namespace),
-            "gdrive" => Some(
-                crate::drive::Drive::new(&said)?
-                    .directory("", false)
-                    .await?
-                    .ok_or_else(|| {
-                        Failure::Fatal("Check access to the root of Google Drive.".into())
-                    })?,
-            ),
             "s3" => said("AWS_ENDPOINT_URL_S3").or_else(|| said("AWS_ENDPOINT_URL")),
             "gs" => said("STORAGE_EMULATOR_HOST"),
             "az" => {
@@ -70,7 +71,7 @@ impl Store {
     pub fn over(operator: Operator, place: &Cloud) -> Self {
         Self {
             operator,
-            drive: None,
+            native: None,
             dav: None,
             before: before(place),
             refused: "",
@@ -120,8 +121,8 @@ impl Store {
                 .await?
                 .is_some_and(|meta| meta.is_dir()));
         }
-        if let Some(drive) = &self.drive {
-            return Ok(drive.find(path).await?.is_some_and(|item| item.folder()));
+        if let Some(native) = &self.native {
+            return Ok(native.stat(path).await?.is_some_and(|item| item.folder));
         }
         let prefix = format!("{path}/");
         let below = self.operator.list_with(&prefix).limit(1);
@@ -135,7 +136,7 @@ impl Store {
         }
     }
 
-    /// Create a directory at `path` (real folder on Drive, directory marker on buckets).
+    /// Create a directory at `path` (a real folder in a drive, a directory marker in a bucket).
     ///
     /// # Errors
     ///
@@ -145,9 +146,8 @@ impl Store {
         if self.dav.is_some() {
             crate::webdav::check_path(trimmed)?;
         }
-        if let Some(drive) = &self.drive {
-            drive.directory(trimmed, true).await?;
-            return Ok(());
+        if let Some(native) = &self.native {
+            return native.mkdir(trimmed).await;
         }
         let marker = crate::prefix(trimmed);
         self.operator
@@ -166,23 +166,8 @@ impl Store {
         if let Some(dav) = &self.dav {
             return dav.rmdir(&self.operator, trimmed).await;
         }
-        if let Some(drive) = &self.drive {
-            let item = drive.find(trimmed).await?.ok_or_else(|| {
-                Failure::Absent(format!("Nothing is at {}.", self.named(trimmed)))
-            })?;
-            if !item.folder() {
-                return Err(Failure::Fatal(format!(
-                    "{} is not a folder. Use `mux rm` to remove a file.",
-                    self.named(trimmed)
-                )));
-            }
-            if !drive.children(&item.id, None).await?.is_empty() {
-                return Err(Failure::Fatal(format!(
-                    "{} is not empty. Use `mux rm -r` to remove a folder and its contents.",
-                    self.named(trimmed)
-                )));
-            }
-            return drive.remove(&item.id, false).await;
+        if let Some(native) = &self.native {
+            return native.rmdir(trimmed).await;
         }
         let marker = crate::prefix(trimmed);
         let listed = match self.operator.list_with(&marker).recursive(true).await {
@@ -233,8 +218,8 @@ impl Store {
             ));
         }
         let trimmed = check_cloud_path(path)?;
-        if let Some(drive) = &self.drive {
-            return drive.touch(trimmed, at).await;
+        if let Some(native) = &self.native {
+            return native.touch(trimmed, at).await;
         }
         if let Some(dav) = &self.dav {
             return dav.touch(self, trimmed).await;
@@ -310,20 +295,8 @@ impl Store {
             dav.move_path(self, from, to, dry_run).await?;
             return Ok(vec![(self.named(from), self.named(to))]);
         }
-        if let Some(drive) = &self.drive {
-            let src = drive
-                .find(from)
-                .await?
-                .ok_or_else(|| Failure::Absent(format!("Nothing is at {}.", self.named(from))))?;
-            if src.folder() && model::mirror::overlap(from, to) {
-                return Err(Failure::Fatal(format!(
-                    "Cannot move {} into itself.",
-                    self.named(from)
-                )));
-            }
-            if !dry_run {
-                drive.move_item(from, to).await?;
-            }
+        if let Some(native) = &self.native {
+            native.move_to(from, to, dry_run).await?;
             return Ok(vec![(self.named(from), self.named(to))]);
         }
         let is_file = match self.operator.stat(from).await {
@@ -459,9 +432,6 @@ const GCS_REFUSED: &str = "A key is read from the file GOOGLE_APPLICATION_CREDEN
      from what `gcloud auth application-default login` leaves on this machine.";
 const AZURE_REFUSED: &str = "The account is read from AZURE_STORAGE_ACCOUNT, and its key from \
      AZURE_STORAGE_KEY or a token from AZURE_STORAGE_SAS_TOKEN, as `az` reads them.";
-pub(crate) const DRIVE_REFUSED: &str = "Sign in with `mux login gdrive`. Or give a token that is still good in MUX_GDRIVE_ACCESS_TOKEN, \
-     or a refresh token in MUX_GDRIVE_REFRESH_TOKEN with MUX_GDRIVE_CLIENT_ID and \
-     MUX_GDRIVE_CLIENT_SECRET.";
 
 /// Reaches the store `place` is in. Nothing is asked of it yet, except
 /// which region a bucket of Amazon's is in when the environment does not
@@ -473,6 +443,13 @@ pub(crate) async fn store(
 ) -> Result<Store, Failure> {
     if place.scheme == "webdav" {
         return crate::webdav::Dav::new(said)?.store(place);
+    }
+    if let Some(native) = crate::native::reach(&place.scheme, said)? {
+        let nothing = Operator::new(crate::memory());
+        let nothing = nothing.map_err(|e| not_set_up(&place.scheme, &e))?;
+        let mut store = Store::over(nothing, place);
+        store.native = Some(native);
+        return Ok(store);
     }
     let client = web::client(&web::Options::default())?;
     let always = signing == Signing::Always;
@@ -486,7 +463,6 @@ pub(crate) async fn store(
             GCS_REFUSED,
         ),
         "az" => (azure(place, said)?, AZURE_REFUSED),
-        "gdrive" => ((drive(said)?, false), DRIVE_REFUSED),
         other => {
             return Err(Failure::Fatal(format!(
                 "{other}:// is not a store this build of mux reaches"
@@ -501,10 +477,7 @@ pub(crate) async fn store(
     Ok(Store {
         operator: store.with_context(context),
         dav: None,
-        drive: (place.scheme == "gdrive")
-            .then(|| crate::drive::Drive::new(said))
-            .transpose()?
-            .map(std::sync::Arc::new),
+        native: None,
         before: before(place),
         refused,
         unsigned,
@@ -667,28 +640,6 @@ fn azure(place: &Cloud, said: &Said<'_>) -> Result<(Operator, bool), Failure> {
     let store = store.root("/").container(&place.bucket);
     let store = Operator::new(store).map_err(|e| not_set_up("az", &e))?;
     Ok((store, unsigned))
-}
-
-fn drive(said: &Said<'_>) -> Result<Operator, Failure> {
-    let store = Gdrive::default().root("/");
-    let refresh = (
-        said("MUX_GDRIVE_REFRESH_TOKEN"),
-        said("MUX_GDRIVE_CLIENT_ID"),
-        said("MUX_GDRIVE_CLIENT_SECRET"),
-    );
-    let store = match (said("MUX_GDRIVE_ACCESS_TOKEN"), refresh) {
-        (_, (Some(token), Some(id), Some(secret))) => store
-            .refresh_token(&token)
-            .client_id(&id)
-            .client_secret(&secret),
-        (Some(token), _) => store.access_token(&token),
-        (None, _) => {
-            return Err(Failure::Fatal(format!(
-                "gdrive:// needs to be let into the drive. {DRIVE_REFUSED}"
-            )));
-        }
-    };
-    Operator::new(store).map_err(|e| not_set_up("gdrive", &e))
 }
 
 #[cfg(test)]

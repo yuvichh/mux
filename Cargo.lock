@@ -192,9 +192,6 @@ name = "asyncband"
 version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d2050892d4691cf110586070786712b504985a4d37ed64a9cd8a402718e1706"
-dependencies = [
- "hashbrown 0.17.1",
-]
 
 [[package]]
 name = "asyncband"
@@ -2980,7 +2977,6 @@ dependencies = [
  "opendal-core",
  "opendal-service-azblob",
  "opendal-service-gcs",
- "opendal-service-gdrive",
  "opendal-service-s3",
  "opendal-service-webdav",
 ]
@@ -3076,21 +3072,6 @@ dependencies = [
  "serde_json",
  "tokio",
  "uuid",
-]
-
-[[package]]
-name = "opendal-service-gdrive"
-version = "0.59.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "451769a355989f8e5695f5158a47833162fdb34a3d2c1db06ffad1fb21e85ec4"
-dependencies = [
- "asyncband 0.7.4",
- "bytes",
- "http",
- "log",
- "opendal-core",
- "serde",
- "serde_json",
 ]
 
 [[package]]

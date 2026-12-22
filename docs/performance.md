@@ -1195,8 +1195,8 @@ limit the transfer.
 - A bucket over a fast link, and from a machine in the same region.
 - A bucket of many small objects, next to `aws s3 sync` and `rclone`.
 - A copy to a real bucket, and to one of many small files.
-- Google Cloud Storage, Azure and Google Drive: none was read from a real
-  account.
+- Google Cloud Storage, Azure, Google Drive, Dropbox and OneDrive: none was
+  read from a real account.
 - The search for moved chunks on files that are not random: text, images of
   disks with long runs of zeros, archives.
 - Where the system time of several web streams goes.

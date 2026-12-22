@@ -60,14 +60,14 @@ pub(super) fn protocols(protocols: &[Protocol]) -> String {
     let yes_no = |able| if able { "yes" } else { "no" };
     let rows = protocols.iter().map(|protocol| {
         format!(
-            "{:<6}  {:<4}  {:<5}  {}\n",
+            "{:<8}  {:<4}  {:<5}  {}\n",
             protocol.scheme,
             yes_no(protocol.reads),
             yes_no(protocol.writes),
             protocol.about,
         )
     });
-    std::iter::once("SCHEME  READ  WRITE  PLACE\n".to_owned())
+    std::iter::once("SCHEME    READ  WRITE  PLACE\n".to_owned())
         .chain(rows)
         .collect()
 }

@@ -322,6 +322,7 @@ fn a_plan_that_removes_more_than_half_says_so() {
 #[test]
 fn compare_modes_handle_size_only_update_ignore_existing_and_checksum() {
     use model::mirror::{Compare, Match, for_store_with, is_newer, plan_with};
+    use model::place::Precision;
 
     let file = |size, seconds, nanos, mode| {
         let entry = Entry {
@@ -374,9 +375,9 @@ fn compare_modes_handle_size_only_update_ignore_existing_and_checksum() {
         seconds: 100,
         nanos: 2_000_000,
     });
-    assert!(!is_newer(t2, t1, None));
-    assert!(is_newer(t2, t1, Some(true)));
-    assert!(is_newer(t2, t1, Some(false)));
+    assert!(!is_newer(t2, t1, Precision::Seconds));
+    assert!(is_newer(t2, t1, Precision::Milliseconds));
+    assert!(is_newer(t2, t1, Precision::Nanoseconds));
     assert_eq!(
         for_store_with(
             &file(10, 100, 1_000_000, 0o644),

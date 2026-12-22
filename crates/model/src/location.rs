@@ -50,6 +50,8 @@ const KNOWN: &[(&str, &str, Option<&str>)] = &[
     ("gs", "cloud storage", Some("cloud")),
     ("az", "cloud storage", Some("cloud")),
     ("gdrive", "cloud storage", Some("cloud")),
+    ("dropbox", "cloud storage", Some("cloud")),
+    ("onedrive", "cloud storage", Some("cloud")),
     ("webdav", "cloud storage", Some("cloud")),
     ("hf", "Hugging Face repositories", Some("web")),
     ("oci", "container registries", Some("web")),
@@ -80,10 +82,12 @@ pub enum Location {
 }
 
 /// A place in cloud storage: `s3://bucket/path`, `gs://bucket/path`,
-/// `az://container/path`, `gdrive://path` or `webdav://path`.
+/// `az://container/path`, or in a drive: `gdrive://path`, `dropbox://path`,
+/// `onedrive://path` or `webdav://path`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cloud {
-    /// Which kind of store, in small letters: `s3`, `gs`, `az`, `gdrive`, `webdav`.
+    /// Which kind of store, in small letters: `s3`, `gs`, `az`, `gdrive`,
+    /// `dropbox`, `onedrive`, `webdav`.
     pub scheme: String,
     /// The bucket, or what the store calls one. Empty for a store that has
     /// none: a drive is one tree.
@@ -156,7 +160,9 @@ impl Location {
             "hf" => Hub::parse(rest).map(Self::Hub),
             "oci" => Image::parse(rest).map(Self::Image),
             "ssh" | "sftp" => Ok(Self::Remote(remote_url(&scheme, rest)?)),
-            "s3" | "gs" | "az" | "gdrive" | "webdav" => Ok(Self::Cloud(cloud(&scheme, rest)?)),
+            "s3" | "gs" | "az" | "gdrive" | "dropbox" | "onedrive" | "webdav" => {
+                Ok(Self::Cloud(cloud(&scheme, rest)?))
+            }
             "mux" => Ok(Self::Ticket(format!("mux:{rest}").parse()?)),
             "peer" if rest.is_empty() => Ok(Self::Serve),
             "peer" => Err(invalid(format!(
@@ -470,7 +476,7 @@ pub(crate) fn web_address(text: &str) -> Result<String> {
 /// A place in cloud storage, from what follows its scheme.
 fn cloud(scheme: &str, rest: &str) -> Result<Cloud> {
     // A drive is one tree, and has no bucket to name.
-    let has_buckets = !matches!(scheme, "gdrive" | "webdav");
+    let has_buckets = matches!(scheme, "s3" | "gs" | "az");
     let shape = if has_buckets {
         format!("A place in cloud storage is written `{scheme}://bucket/path`.")
     } else {
@@ -619,11 +625,13 @@ mod tests {
         },
     ];
 
-    const CLOUD: [Protocol; 5] = [
+    const CLOUD: [Protocol; 7] = [
         cloud_protocol("s3"),
         cloud_protocol("gs"),
         cloud_protocol("az"),
         cloud_protocol("gdrive"),
+        cloud_protocol("dropbox"),
+        cloud_protocol("onedrive"),
         cloud_protocol("webdav"),
     ];
 
@@ -1041,6 +1049,8 @@ mod tests {
             "az://container/a/b",
             "gdrive://Photos/2024",
             "gdrive://",
+            "dropbox://Photos/2024",
+            "onedrive://a b",
         ] {
             let location = parse(text).unwrap();
             assert_eq!(location.to_string(), text);
@@ -1082,13 +1092,17 @@ mod tests {
             ),
             ("gdrive://", in_a_store("gdrive", "", "")),
             ("gdrive://a b/c", in_a_store("gdrive", "", "a b/c")),
+            ("Dropbox://Photos/", in_a_store("dropbox", "", "Photos/")),
+            ("onedrive://a/b", in_a_store("onedrive", "", "a/b")),
             ("webdav://", in_a_store("webdav", "", "")),
             ("webdav://a b/c/", in_a_store("webdav", "", "a b/c/")),
         ] {
             assert_eq!(parse(text).unwrap(), place, "{text}");
         }
         // Without the slashes it is not `gdrive` on a machine called so.
-        assert!(refusal("gdrive:Photos").contains("followed by `//`"));
+        for text in ["gdrive:Photos", "dropbox:Photos", "onedrive:Photos"] {
+            assert!(refusal(text).contains("followed by `//`"), "{text}");
+        }
         assert!(refusal("s3:bucket/key").contains("followed by `//`"));
     }
 
@@ -1103,6 +1117,7 @@ mod tests {
             ("az://container/./a", "where a name belongs"),
             ("gdrive://a/../../b", "where a name belongs"),
             ("webdav://a/../b", "where a name belongs"),
+            ("onedrive://a//b", "where a name belongs"),
             ("s3://bucket/a\nb", "cannot contain"),
         ] {
             let reason = refusal(text);
@@ -1119,6 +1134,8 @@ mod tests {
             "gs://bucket",
             "az://c/a",
             "gdrive://Photos",
+            "dropbox://Photos",
+            "onedrive://Photos",
             "webdav://Photos",
         ] {
             let Err(Error::InvalidLocation(reason)) = Location::parse(text, &without) else {

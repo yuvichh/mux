@@ -12,8 +12,7 @@ use crate::{Error, Options, Store, inspect, supplier, transfer};
 use model::artifact::{Artifact, FileDigest, Tree};
 use model::mirror::{Compare, Match};
 use model::place::{
-    Description, Event, Failure, Foreknown, Observer, Precision, Sink, Source, SupplierId,
-    Verification,
+    Description, Event, Failure, Foreknown, Observer, Sink, Source, SupplierId, Verification,
 };
 use std::sync::Arc;
 
@@ -432,13 +431,8 @@ async fn current_with<P: Sink + 'static>(
                 continue;
             }
             if compare.update {
-                let precision = match dest.precision {
-                    Precision::Seconds => None,
-                    Precision::Milliseconds => Some(true),
-                    Precision::Nanoseconds => Some(false),
-                };
                 let src_mod = tree_c.metadata(file).and_then(|m| m.modified);
-                if model::mirror::is_newer(dest.modified, src_mod, precision) {
+                if model::mirror::is_newer(dest.modified, src_mod, dest.precision) {
                     there[file] = true;
                     continue;
                 }

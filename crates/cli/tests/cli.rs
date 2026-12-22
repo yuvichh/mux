@@ -178,8 +178,8 @@ fn protocols_lists_what_this_build_can_use_and_needs_no_key() {
     if cfg!(feature = "cloud") {
         // Both buckets and drives accept copies.
         expected.extend(["s3", "gs", "az"].map(|scheme| [scheme, "yes", "yes"]));
-        expected.push(["gdrive", "yes", "yes"]);
-        expected.push(["webdav", "yes", "yes"]);
+        let drives = ["gdrive", "dropbox", "onedrive", "webdav"];
+        expected.extend(drives.map(|scheme| [scheme, "yes", "yes"]));
     }
     assert_eq!(rows, expected);
     // Listing protocols is no reason to give this machine a key.

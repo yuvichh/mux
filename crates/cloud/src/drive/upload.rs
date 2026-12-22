@@ -2,41 +2,17 @@
 //! offset is authoritative, including when only part of a PUT arrived.
 
 use super::{Drive, FIELDS, Item, checked, decode, invalid};
-use fs::Folder;
-use model::artifact::{Hash, Timestamp};
-use model::place::{Arrived, Failure};
+use crate::native::{self, split};
+use crate::upload::{Upload, remember};
+use model::place::Failure;
 use reqwest::{Response, StatusCode, Url, header};
 use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-
-pub(crate) struct Upload<'a> {
-    pub(crate) key: &'a str,
-    pub(crate) folder: &'a Folder,
-    pub(crate) file: usize,
-    pub(crate) size: u64,
-    pub(crate) modified: Option<Timestamp>,
-    pub(crate) staging: &'a Path,
-    pub(crate) progress: &'a Arrived,
-}
 
 impl Upload<'_> {
     async fn part(&self, from: u64) -> Result<Vec<u8>, Failure> {
-        let (source, file) = (self.folder.clone(), self.file);
-        let len = u32::try_from((self.size - from).min(crate::stored::PART as u64))
-            .map_err(|_| invalid())?;
-        tokio::task::spawn_blocking(move || source.read_at(file, from, len))
-            .await
-            .map_err(|_| {
-                Failure::Fatal("Reading the staged file stopped. Run the command again.".into())
-            })?
-            .map_err(|e| {
-                Failure::Fatal(format!(
-                    "Cannot read the file for gdrive://{}: {e}",
-                    self.key
-                ))
-            })
+        self.piece(from, crate::stored::PART).await
     }
 
     async fn digest(&self) -> Result<String, Failure> {
@@ -51,7 +27,7 @@ impl Upload<'_> {
         Ok(model::hex::encode(hash.finish().as_ref()))
     }
 
-    fn note(&self, parent: &str, old: Option<&Item>, digest: &str) -> PathBuf {
+    fn noted(&self, parent: &str, old: Option<&native::Item>, digest: &str) -> PathBuf {
         let binding = json!([
             parent,
             self.key,
@@ -59,9 +35,7 @@ impl Upload<'_> {
             digest,
             self.modified.map(|t| (t.seconds, t.nanos))
         ]);
-        let id = Hash::of(binding.to_string().as_bytes());
-        // Outside the staged tree. A source filename must never alias a note.
-        self.staging.with_file_name(format!(".mux-drive-{id}"))
+        self.note("drive", &binding)
     }
 
     pub(super) fn metadata(&self, name: &str, parent: &str, new: bool) -> Value {
@@ -71,27 +45,11 @@ impl Upload<'_> {
             json!({})
         };
         fields["mimeType"] = json!("application/octet-stream");
-        if let Some(at) = self.modified.and_then(|t| {
-            let nanos = i32::try_from(t.nanos / 1_000_000 * 1_000_000).ok()?;
-            opendal::raw::Timestamp::new(t.seconds, nanos).ok()
-        }) {
-            fields["modifiedTime"] = json!(at.to_string());
+        if let Some(at) = self.modified.and_then(super::kept_time) {
+            fields["modifiedTime"] = json!(at);
         }
         fields
     }
-}
-
-fn remember(path: &Path, url: &Url) -> Result<(), Failure> {
-    let failed = |e: std::io::Error| {
-        Failure::Fatal(format!(
-            "Cannot save Drive upload progress. Check MUX_STAGING and free space: {e}"
-        ))
-    };
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))
-        .map_err(failed)?;
-    file.write_all(url.as_str().as_bytes()).map_err(failed)?;
-    file.persist(path).map_err(|e| failed(e.error))?;
-    Ok(())
 }
 
 fn offset(response: &Response, size: u64) -> Result<u64, Failure> {
@@ -128,18 +86,18 @@ impl Drive {
         Ok(url)
     }
 
-    pub(crate) async fn upload(&self, upload: Upload<'_>) -> Result<(), Failure> {
-        let (dir, name) = upload.key.rsplit_once('/').unwrap_or(("", upload.key));
-        let parent = self.directory(dir, true).await?.ok_or_else(invalid)?;
-        let old = self.child(&parent, name).await?;
-        if let Some(item) = &old {
-            item.size()?;
-        }
+    pub(super) async fn upload(
+        &self,
+        upload: Upload<'_>,
+        old: Option<&native::Item>,
+    ) -> Result<(), Failure> {
+        let name = split(upload.key).1;
+        let parent = self.parent(upload.key).await?;
         let digest = upload.digest().await?;
-        let note = upload.note(&parent, old.as_ref(), &digest);
+        let note = upload.noted(&parent, old, &digest);
         let metadata = upload.metadata(name, &parent, old.is_none());
         let endpoint = format!("{}/upload/drive/v3/files", self.base);
-        let start = match old.as_ref() {
+        let start = match old {
             None => self.client.post(endpoint),
             Some(item) => self.client.patch(format!("{endpoint}/{}", item.id)),
         };
@@ -165,7 +123,7 @@ impl Drive {
             answer
         };
         let written: Item = decode(answer).await?;
-        if written.size()? != upload.size
+        if written.size() != Some(upload.size)
             || !super::valid_id(&written.id)
             || written.name != name
             || old.is_some_and(|old| old.id != written.id)
@@ -174,8 +132,8 @@ impl Drive {
                 .is_some_and(|s| s.eq_ignore_ascii_case(&digest))
         {
             return Err(Failure::Corrupt(format!(
-                "Drive did not confirm the size and SHA-256 of gdrive://{}. Check the remote file before retrying.",
-                upload.key
+                "Drive did not confirm the size and SHA-256 of {}. Check the remote file before retrying.",
+                upload.place
             )));
         }
         Ok(())
@@ -216,7 +174,7 @@ impl Drive {
                 .and_then(|v| v.to_str().ok())
                 .ok_or_else(invalid)?;
             let url = self.session(location)?;
-            remember(note, &url)?;
+            remember(note, url.as_str())?;
             url
         };
         loop {

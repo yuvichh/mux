@@ -536,8 +536,8 @@ $ mux cp s3://my-bucket/datasets/2026 ./data/
 ./data/2026	12045356	consistent
 ```
 
-A source written with `s3://`, `gs://`, `az://`, `gdrive://` or `webdav://` is an object
-or a folder in cloud storage. **There is no file of settings**: each store
+A source written with `s3://`, `gs://`, `az://`, `gdrive://`, `dropbox://`,
+`onedrive://` or `webdav://` is an object or a folder in cloud storage. **There is no file of settings**: each store
 is told who you are the way its own tool is, so a machine where `aws`,
 `gcloud` or `az` works needs nothing more.
 
@@ -547,6 +547,8 @@ is told who you are the way its own tool is, so a machine where `aws`,
 | `gs://bucket/path` | Google Cloud Storage | The file `GOOGLE_APPLICATION_CREDENTIALS` names, or what `gcloud auth application-default login` leaves |
 | `az://container/path` | Azure Blob Storage | `AZURE_STORAGE_ACCOUNT`, with `AZURE_STORAGE_KEY` or `AZURE_STORAGE_SAS_TOKEN`. Or `AZURE_STORAGE_CONNECTION_STRING` alone |
 | `gdrive://path` | Google Drive | [`mux login gdrive`](#mux-login-and-mux-logout). Or `MUX_GDRIVE_ACCESS_TOKEN`, or `MUX_GDRIVE_REFRESH_TOKEN` with `MUX_GDRIVE_CLIENT_ID` and `MUX_GDRIVE_CLIENT_SECRET` |
+| `dropbox://path` | Dropbox | [`mux login dropbox`](#mux-login-and-mux-logout). Or `MUX_DROPBOX_ACCESS_TOKEN`, or `MUX_DROPBOX_REFRESH_TOKEN` with `MUX_DROPBOX_CLIENT_ID` |
+| `onedrive://path` | OneDrive | [`mux login onedrive`](#mux-login-and-mux-logout). Or `MUX_ONEDRIVE_ACCESS_TOKEN`, or `MUX_ONEDRIVE_REFRESH_TOKEN` with `MUX_ONEDRIVE_CLIENT_ID` |
 | `webdav://path` | [WebDAV](#webdav) collection at `MUX_WEBDAV_ENDPOINT` | Anonymous, `MUX_WEBDAV_USERNAME` and `MUX_WEBDAV_PASSWORD`, or `MUX_WEBDAV_TOKEN` |
 
 - A bucket that is open to everyone needs no key. On a machine with no key
@@ -566,7 +568,7 @@ is told who you are the way its own tool is, so a machine where `aws`,
   (`..`, nothing between two slashes, a `:` or a `\`), a second thing of
   one name, an object that is in the way of a folder (`a` beside `a/b`),
   and in a drive a document that has no bytes of its own, as a Google Doc
-  has none.
+  or a Dropbox Paper document has none.
 - A file is read in parts, `--streams` of them at a time, each a request
   of its own.
 - A copy that was cut off carries on when the command is run again, and a
@@ -641,31 +643,44 @@ Backups require server-side `COPY`, and moves use `MOVE`. Both require
 a new destination name. Mux checks a collection is empty before removing
 it and stops if a listing fails or omits the collection itself.
 
-### To Google Drive
+### To a drive
 
 ```sh
-mux cp ./notes.txt gdrive://Projects/
+mux login dropbox
+mux cp ./notes.txt dropbox://Projects/
 mux cp ./photos gdrive://Archive/Photos
-mux sync ./photos gdrive://Archive/Photos --dry-run
+mux sync ./photos onedrive://Archive/Photos --dry-run
 ```
 
-Use a token that permits writing the intended files. For a long transfer,
-supply the refresh token and client credentials in the table above. Mux
-renews the access token as needed. There is no interactive sign-in.
+`gdrive://` is Google Drive, `dropbox://` is Dropbox and `onedrive://` is
+OneDrive. [`mux login`](#mux-login-and-mux-logout) lets mux in, once. A token
+in the environment does too: give a refresh token for a long transfer, and
+mux gets a new access token when it needs one.
 
-Mux creates missing folders, including empty ones, and updates existing
-files by ID. Resolve duplicate names before writing. A Google document or
-shortcut cannot be replaced with a binary file.
+Mux creates missing folders, including empty ones. It replaces a file only
+if it is still the version mux saw, and stops with 5 if it is not.
+
+- **Google Drive** may hold two files of one name. Resolve that before
+  writing. A Google document or shortcut cannot be replaced with a binary
+  file.
+- **Dropbox and OneDrive** take `Notes` and `notes` for one name. Mux stops
+  before it writes one in the place of the other. Both keep the time of a
+  file to the second.
+- Dropbox takes the time of a file only with its bytes, so `mux touch` can
+  make an empty file there and cannot change the time of one.
+- Something that is removed goes where the drive keeps what was deleted,
+  from which you can bring it back for a while. In Google Drive that is so
+  for what a sync removes, unless `--no-trash` is given.
 
 Each file uses the same local staging area as a bucket upload. Keep enough
 free space there, or set `MUX_STAGING` to a private directory on another
-disk. Mux sends up to 8 MiB per request and checks the size and SHA-256 in
-Drive's final answer. For an interrupted upload, rerun the command with
-the same staging location. Mux asks Drive which bytes arrived. A changed
-file or expired session starts a new upload. Treat the staging directory
-as private because it holds both files and upload session URLs.
-[Google's resumable upload protocol](https://developers.google.com/workspace/drive/api/guides/manage-uploads)
-describes those acknowledgements.
+disk. Mux sends up to 10 MiB per request, and holds the size and the digest
+in the drive's final answer against the bytes it sent. For an interrupted
+upload, rerun the command with the same staging location. Mux asks the
+drive which bytes arrived. A changed file or expired session starts a new
+upload. Treat the staging directory as private because it holds both files
+and upload session URLs. A drive that is asked too much says how long to
+wait, and mux waits.
 
 ### To and from another machine
 
@@ -688,7 +703,7 @@ $ mux cp 'mux://450b9c6b…6d2bfc54?secret=24591239…55097e5f&peer=35964d95…f
 
 `mux cp <TICKET> <FOLDER>` fetches the offered file or folder. In builds
 after 0.5.0 the destination can also be on an SSH server, in a bucket or
-on Drive. The first command previews the SSH copy. If the ticket names
+in a drive. The first command previews the SSH copy. If the ticket names
 `photos`, either of the next two copies puts `photos` inside the named folder.
 
 ```sh
@@ -948,7 +963,7 @@ mux mount gdrive://Projects ./mnt
   filter flags; directories holding excluded entries are never removed.
 - `mux mv SOURCE... DESTINATION` moves or renames files and folders across
   local, SSH and cloud places. Moves within the same local filesystem, SSH
-  server, Google Drive or bucket happen server-side without downloading
+  server, drive or bucket happen server-side without downloading
   bytes. Moves across different places or with filters copy and verify the
   destination first before removing the source, preserving any symbolic
   links the destination cannot represent. Accepts `--dry-run`, filter
@@ -1078,19 +1093,20 @@ mux sync ./projects gdrive://Projects
 ```
 
 Each invocation updates the exact destination in one direction. Use
-`s3://`, `gs://`, `az://`, `gdrive://` or `webdav://` on either side. A trailing slash
-still names the exact folder. The source and destination must be separate.
+`s3://`, `gs://`, `az://`, `gdrive://`, `dropbox://`, `onedrive://` or
+`webdav://` on either side. A trailing slash still names the exact folder. The source and destination must be separate.
 A ticket can supply a cloud sync. A cloud sync stops on links, ambiguous
 destinations and file versus folder conflicts.
 
 Mux compares file sizes and the times saved on upload, to the millisecond
-on Drive and the nanosecond for bucket metadata. [WebDAV](#webdav) uses
+on Google Drive, the second on Dropbox and OneDrive, and the nanosecond for
+bucket metadata. [WebDAV](#webdav) uses
 content instead of upload times. Two empty files match.
 Buckets cannot keep empty directories. By default, the provider must
 allow copying old files into `.mux-trash`. Mux removes destination-only
 files only after the new transfers succeed and only with `--delete`.
-Drive also moves removed items to its bin. With `--no-trash`, removal
-is permanent. Use a dry run before requesting deletions.
+A drive also moves removed items to its bin. With `--no-trash`, removal is
+permanent on Google Drive. Use a dry run before requesting deletions.
 
 ### Two-way sync
 
@@ -1104,8 +1120,8 @@ Use two existing local, SSH or cloud folders. Use local paths for
 two folders on the same SSH server. Mux compares every file on both
 sides by SHA-256, including during a dry run. For Google Drive, mux
 reuses Drive's `sha256Checksum` without downloading file bytes. For
-S3, Google Cloud Storage and Azure, mux caches each object's provider
-ETag alongside the last common hash so subsequent syncs skip downloading
+S3, Google Cloud Storage, Azure, Dropbox and OneDrive, mux caches each object's
+version alongside the last common hash so subsequent syncs skip downloading
 unchanged objects; pass `--checksum` to force re-hashing cloud objects
 from scratch. Mux reads files selected for replacement or
 removal again before each direction to check for late edits. A new file
@@ -1140,7 +1156,7 @@ copied files. Run the command again.
 
 Mux saves only the common file hashes and relative paths locally under
 `MUX_STAGING/pairs` or in the user's mux staging cache. Keep that folder
-private and outside both roots. Each Drive account has its own comparison.
+private and outside both roots. Each account of a drive has its own comparison.
 Swapping the arguments keeps the same comparison. A dry run or failed
 sync leaves the last comparison unchanged.
 
@@ -1189,16 +1205,19 @@ Allow mux to use Google Drive in your browser:
 Signed in to Google Drive. Try `mux ls gdrive://`, and `mux logout gdrive` to undo it.
 ```
 
-`mux login gdrive` opens Google's page in your browser, waits for you to
-allow mux, and from then on `gdrive://` works, also from a scheduled job.
-With `--read-only` mux asks for no more than to read.
+`mux login gdrive`, `mux login dropbox` and `mux login onedrive` open the
+page of that drive in your browser, wait for you to allow mux, and from
+then on `gdrive://`, `dropbox://` or `onedrive://` works, also from a
+scheduled job. With `--read-only` mux asks for no more than to read.
 
 On a machine with no browser, open the page on any other, and paste the
 address the browser ends at back into the terminal. The page there does not
 load: the address is all that is needed.
 
-Google wants to know which program is asking, and mux has no entry of its
-own there yet. You make one once, for free:
+A drive wants to know which program is asking, and mux has no entry of its
+own there yet. You make one once, for free.
+
+**Google Drive**
 
 1. Make a project at `https://console.cloud.google.com`, and turn on the
    Google Drive API in it.
@@ -1212,10 +1231,33 @@ own there yet. You make one once, for free:
 Google warns that it has not reviewed the program, which is yours: go on
 under "Advanced".
 
+**Dropbox**
+
+1. At `https://www.dropbox.com/developers/apps`, create an app with "Scoped
+   access". With "Full Dropbox" `dropbox://` is all of your Dropbox, and
+   with "App folder" it is the folder of the app.
+2. Under "Settings", add the redirect URI `http://localhost:53682/`, as it
+   is written here. An app you made for rclone has it already.
+3. Under "Permissions", choose `files.metadata.read`,
+   `files.metadata.write`, `files.content.read` and `files.content.write`,
+   and press "Submit".
+4. Set `MUX_DROPBOX_CLIENT_ID` to the "App key". There is no secret to set.
+
+**OneDrive**
+
+1. At `https://portal.azure.com`, under "App registrations", register an
+   application for "Accounts in any organizational directory and personal
+   Microsoft accounts".
+2. Give it the redirect URI `http://localhost`, as a "Public client/native".
+3. Set `MUX_ONEDRIVE_CLIENT_ID` to the "Application (client) ID". There is
+   no secret to set.
+
 What is kept is in `logins.json`, beside the key of this machine, which no
 other user can read. `MUX_LOGINS` names another file. A token in the
 environment goes before it. `mux logout gdrive` takes the permission back at
-Google and forgets it here.
+Google and forgets it here. `mux logout dropbox` and `mux logout onedrive`
+forget it here: to take it back there too, remove mux from the programs you
+have allowed in the settings of your account.
 
 ## `mux id` and `mux protocols`
 
@@ -1231,20 +1273,22 @@ booleans. Listing protocols never creates a node key.
 
 ```console
 $ mux protocols
-SCHEME  READ  WRITE  PLACE
-file    yes   yes    a file or folder on this machine; a path with no scheme means the same
-http    yes   yes    a file at a web address, sent in the clear
-https   yes   yes    a file at a web address
-hf      yes   no     a model, dataset or Space on the Hugging Face Hub
-oci     yes   no     an image or an artifact in a container registry
-mux     yes   no     content held by other machines, named by a ticket
-peer    no    yes    this machine, serving what it is given to other machines
-ssh     yes   yes    a file or a folder on a machine reached by SSH, written `host:path`
-s3      yes   yes    an object or a folder in Amazon S3, or in a store that speaks as it does
-gs      yes   yes    an object or a folder in Google Cloud Storage
-az      yes   yes    a blob or a folder in Azure Blob Storage
-gdrive  yes   yes    a file or a folder in Google Drive
-webdav  yes   yes    a file or a collection on a WebDAV server
+SCHEME    READ  WRITE  PLACE
+file      yes   yes    a file or folder on this machine; a path with no scheme means the same
+http      yes   yes    a file at a web address, sent in the clear
+https     yes   yes    a file at a web address
+hf        yes   no     a model, dataset or Space on the Hugging Face Hub
+oci       yes   no     an image or an artifact in a container registry
+mux       yes   no     content held by other machines, named by a ticket
+peer      no    yes    this machine, serving what it is given to other machines
+ssh       yes   yes    a file or a folder on a machine reached by SSH, written `host:path`
+s3        yes   yes    an object or a folder in Amazon S3, or in a store that speaks as it does
+gs        yes   yes    an object or a folder in Google Cloud Storage
+az        yes   yes    a blob or a folder in Azure Blob Storage
+gdrive    yes   yes    a file or a folder in Google Drive
+dropbox   yes   yes    a file or a folder in Dropbox
+onedrive  yes   yes    a file or a folder in OneDrive
+webdav    yes   yes    a file or a collection on a WebDAV server
 ```
 
 Every command takes `--json` and `--key`, and these:

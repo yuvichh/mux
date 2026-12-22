@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 use model::location::{Location, Protocol};
 
 /// A build with every protocol the model has a rule for.
-const EVERY: [Protocol; 13] = [
+const EVERY: [Protocol; 15] = [
     protocol("file", true, true),
     protocol("http", true, false),
     protocol("https", true, false),
@@ -19,7 +19,9 @@ const EVERY: [Protocol; 13] = [
     protocol("s3", true, false),
     protocol("gs", true, false),
     protocol("az", true, false),
-    protocol("gdrive", true, false),
+    protocol("gdrive", true, true),
+    protocol("dropbox", true, true),
+    protocol("onedrive", true, true),
     protocol("webdav", true, true),
     protocol("hf", true, false),
     protocol("oci", true, false),
