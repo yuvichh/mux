@@ -1,3 +1,4 @@
+use crate::native::{Item, Native};
 use bytes::Buf;
 use futures_core::Stream;
 use model::artifact::{Entry, EntryKind, EntryMetadata, FileDigest, Timestamp};
@@ -26,7 +27,7 @@ pub struct Objects(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     store: Operator,
-    drive: Option<Arc<crate::drive::Drive>>,
+    native: Option<Arc<dyn Native>>,
     /// How the store is written, before a path in it: `s3://bucket`.
     before: String,
     described: Description,
@@ -52,10 +53,8 @@ struct Found {
     /// anything.
     etag: Option<String>,
     modified: Option<Timestamp>,
-    /// Native Drive item ID when backed by [`crate::drive::Drive`].
-    drive_id: Option<String>,
-    /// Provider-supplied digest (e.g. Google Drive `sha256Checksum`).
-    digest: Option<FileDigest>,
+    /// The same as the drive says it, if it is in one.
+    item: Option<Item>,
 }
 
 impl Found {
@@ -65,19 +64,17 @@ impl Found {
             size: said.content_length(),
             etag: said.etag().map(str::to_owned),
             modified: said.last_modified().map(time),
-            drive_id: None,
-            digest: None,
+            item: None,
         }
     }
 
-    fn of_drive(path: String, item: &crate::drive::Item, size: u64) -> Self {
+    fn of_drive(path: String, item: Item, size: u64) -> Self {
         Self {
             key: path,
             size,
             etag: item.version.clone(),
-            modified: item.modified(),
-            drive_id: Some(item.id.clone()),
-            digest: item.sha256(),
+            modified: item.modified,
+            item: Some(item),
         }
     }
 
@@ -115,7 +112,7 @@ impl Found {
             .concat(),
             (None, None) => Vec::new(),
         };
-        let digest = digest.or(self.digest);
+        let digest = digest.or_else(|| self.item.as_ref()?.digest);
         Foreknown { validator, digest }
     }
 }
@@ -197,7 +194,7 @@ impl Objects {
         let mut looked = Looked {
             inner: Inner {
                 store,
-                drive: None,
+                native: None,
                 before,
                 described: Description {
                     name,
@@ -254,12 +251,11 @@ impl Objects {
         Ok(Self(Arc::new(looked.inner)))
     }
 
-    /// List and read a Google Drive path directly through the native Drive v3
-    /// client so `sha256Checksum` and `version` are exposed without downloading
-    /// file bytes.
+    /// List and read a path in a drive that is spoken to itself, so that
+    /// what it says of a file is known without downloading its bytes.
     pub(crate) async fn from_drive(
         store: Operator,
-        drive: Arc<crate::drive::Drive>,
+        native: Arc<dyn Native>,
         place: &Cloud,
         asked: Asked,
         selection: &mut Selection,
@@ -271,11 +267,11 @@ impl Objects {
             .rsplit('/')
             .next()
             .filter(|n| !n.is_empty())
-            .unwrap_or("gdrive")
+            .unwrap_or(&place.scheme)
             .to_owned();
         let mut inner = Inner {
             store,
-            drive: Some(drive.clone()),
+            native: Some(native.clone()),
             before,
             described: Description {
                 name,
@@ -287,50 +283,40 @@ impl Objects {
             conditional: false,
             refused: asked.refused,
         };
-        let folder_id = if place.path.is_empty() {
-            if asked.digest.is_some() {
+        let found = native.stat(&place.path).await?;
+        let top = found.ok_or_else(|| Failure::Absent(format!("nothing is at {written}")))?;
+        if !top.folder {
+            if place.folder {
                 return Err(Failure::Fatal(format!(
-                    "{written} is not one object, and a digest can be given of one object only"
+                    "{written} is a file, not a folder. Remove the trailing `/`."
                 )));
             }
-            drive
-                .directory("", false)
-                .await?
-                .ok_or_else(|| Failure::Absent(format!("nothing is at {written}")))?
-        } else {
-            let item = drive
-                .find(&place.path)
-                .await?
-                .ok_or_else(|| Failure::Absent(format!("nothing is at {written}")))?;
-            if !item.folder() {
-                if place.folder {
-                    return Err(Failure::Fatal(format!(
-                        "{written} is a file, not a folder. Remove the trailing `/`."
-                    )));
-                }
-                let size = item.size()?;
-                let found = Found::of_drive(place.path.clone(), &item, size);
-                let file = Entry {
-                    path: String::new(),
-                    kind: EntryKind::File { size },
-                };
-                let recorded = EntryMetadata {
-                    mode: FILE_MODE,
-                    modified: found.modified,
-                };
-                inner.described.entries.push((file, recorded));
-                inner.described.known.push(found.known(asked.digest));
-                inner.found.push(Some(found));
-                return Ok(Self(Arc::new(inner)));
-            }
-            if asked.digest.is_some() {
-                return Err(Failure::Fatal(format!(
-                    "{written} is not one object, and a digest can be given of one object only"
-                )));
-            }
-            item.id
-        };
-        walk_drive_folder(&mut inner, &drive, &place.path, folder_id, selection).await?;
+            let size = top.size.ok_or_else(|| {
+                Failure::Fatal(format!(
+                    "{written} lives only in the drive, and has no bytes of its own to copy. \
+                     Export it there as a file."
+                ))
+            })?;
+            let found = Found::of_drive(place.path.clone(), top, size);
+            let file = Entry {
+                path: String::new(),
+                kind: EntryKind::File { size },
+            };
+            let recorded = EntryMetadata {
+                mode: FILE_MODE,
+                modified: found.modified,
+            };
+            inner.described.entries.push((file, recorded));
+            inner.described.known.push(found.known(asked.digest));
+            inner.found.push(Some(found));
+            return Ok(Self(Arc::new(inner)));
+        }
+        if asked.digest.is_some() {
+            return Err(Failure::Fatal(format!(
+                "{written} is not one object, and a digest can be given of one object only"
+            )));
+        }
+        walk_drive_folder(&mut inner, &*native, &place.path, top, selection).await?;
         Ok(Self(Arc::new(inner)))
     }
 
@@ -345,53 +331,51 @@ impl Objects {
 
 async fn walk_drive_folder(
     inner: &mut Inner,
-    drive: &crate::drive::Drive,
+    native: &dyn Native,
     root: &str,
-    folder_id: String,
+    top: Item,
     selection: &mut Selection,
 ) -> Result<(), Failure> {
     let mut objects = Vec::new();
     let mut found = Vec::new();
-    let mut todo = vec![(String::new(), folder_id)];
+    let mut todo = vec![(String::new(), top)];
     let mut visited = std::collections::HashSet::new();
-    while let Some((dir, id)) = todo.pop() {
-        if !visited.insert(id.clone()) {
+    while let Some((dir, folder)) = todo.pop() {
+        if !visited.insert(folder.id.clone()) {
             continue;
         }
-        for item in drive.children(&id, None).await? {
+        for item in native.children(&folder, &crate::join(root, &dir)).await? {
             let rel = crate::join(&dir, &item.name);
-            if selection.skip(&rel, item.folder()) {
+            if selection.skip(&rel, item.folder) {
                 continue;
             }
-            if item.is_google_doc() {
-                inner.left_out += 1;
-                continue;
-            }
-            if item.folder() {
-                let object = Found::of_drive(crate::join(root, &rel), &item, 0);
+            let key = crate::join(root, &rel);
+            if item.folder {
+                todo.push((rel.clone(), item.clone()));
+                let object = Found::of_drive(key, item, 0);
                 objects.push(Listed {
-                    path: format!("{rel}/"),
+                    path: crate::prefix(&rel),
                     size: 0,
                     modified: object.modified,
                 });
                 found.push(object);
-                todo.push((rel, item.id));
-            } else {
-                let Ok(size) = item.size() else {
-                    inner.left_out += 1;
-                    continue;
-                };
-                let object = Found::of_drive(crate::join(root, &rel), &item, size);
-                if selection.skip_file(&rel, size, object.modified) {
-                    continue;
-                }
-                objects.push(Listed {
-                    path: rel,
-                    size,
-                    modified: object.modified,
-                });
-                found.push(object);
+                continue;
             }
+            // A document that lives only in the drive.
+            let Some(size) = item.size else {
+                inner.left_out += 1;
+                continue;
+            };
+            let object = Found::of_drive(key, item, size);
+            if selection.skip_file(&rel, size, object.modified) {
+                continue;
+            }
+            objects.push(Listed {
+                path: rel,
+                size,
+                modified: object.modified,
+            });
+            found.push(object);
         }
     }
     let made = listing::folder(&objects);
@@ -456,43 +440,20 @@ impl Looked {
                 .await
                 .map_err(Stopped::by)?
         } else {
-            self.list(place, selection).await?
+            self.list(place).await?
         };
         self.describe(listed, &prefix, selection);
         Ok(())
     }
 
-    async fn list(
-        &self,
-        place: &Cloud,
-        selection: &mut Selection,
-    ) -> Result<Vec<opendal::Entry>, Stopped> {
+    async fn list(&self, place: &Cloud) -> Result<Vec<opendal::Entry>, Stopped> {
         let path = &place.path;
         let prefix = crate::prefix(path);
-        // Buckets return all keys in a flat listing. On Drive a recursive
-        // listing would open every folder before we could test its name.
-        let walk = place.scheme == "gdrive" && !selection.rules.is_empty();
-        let mut pending = vec![prefix.clone()];
-        let mut listed = Vec::new();
-        while let Some(dir) = pending.pop() {
-            let asking = self.inner.store.list_with(&dir).recursive(!walk);
-            let entries = match asking.await {
-                Ok(entries) => entries,
-                Err(e) if e.kind() == ErrorKind::NotFound && dir == prefix => Vec::new(),
-                Err(e) => return Err(self.stopped(&e)),
-            };
-            for entry in entries {
-                if walk
-                    && entry.metadata().is_dir()
-                    && entry.path() != dir
-                    && let Some(child) = entry.path().strip_prefix(&prefix)
-                    && !selection.skip_key(child.trim_end_matches('/'), true)
-                {
-                    pending.push(entry.path().to_owned());
-                }
-                listed.push(entry);
-            }
-        }
+        let listed = match self.inner.store.list_with(&prefix).recursive(true).await {
+            Ok(listed) => listed,
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(self.stopped(&e)),
+        };
         // A bucket may be empty. A path in one is there only if something
         // is at it or below it.
         if listed.is_empty() && !path.is_empty() {
@@ -637,18 +598,9 @@ impl Source for Objects {
                     found.size
                 )));
             };
-            if let (Some(drive), Some(id)) = (&inner.drive, &found.drive_id) {
-                let now = drive.metadata(id).await?;
-                if now.size().ok() != Some(found.size) || now.version != found.etag {
-                    return Err(changed(&place));
-                }
-                let response = drive.download_range(id, offset, len).await?;
-                let body: Box<dyn Reader> = Box::new(DriveBody {
-                    response,
-                    here: bytes::Bytes::new(),
-                    place,
-                    left: len,
-                });
+            if let (Some(native), Some(item)) = (&inner.native, &found.item) {
+                let body = native.open(item, offset..end, place).await?;
+                let body: Box<dyn Reader> = Box::new(body);
                 return Ok(body);
             }
             // The object that is read is the one that was found, or the
@@ -677,12 +629,24 @@ impl Source for Objects {
     }
 }
 
-/// The bytes of one Drive file read directly from the Drive v3 media endpoint.
-struct DriveBody {
-    response: reqwest::Response,
+/// Bytes of one file in a drive, read in order as its answer brings them.
+pub(crate) struct DriveBody {
+    /// None if nothing was asked for.
+    response: Option<reqwest::Response>,
     here: bytes::Bytes,
     place: String,
     left: u64,
+}
+
+impl DriveBody {
+    pub(crate) fn of(response: Option<reqwest::Response>, place: String, left: u64) -> Self {
+        Self {
+            response,
+            here: bytes::Bytes::new(),
+            place,
+            left,
+        }
+    }
 }
 
 impl fmt::Debug for DriveBody {
@@ -737,7 +701,7 @@ async fn read_buffered<S: ChunkStream>(
 }
 
 struct DriveChunks<'a> {
-    response: &'a mut reqwest::Response,
+    response: Option<&'a mut reqwest::Response>,
     place: &'a str,
 }
 
@@ -745,7 +709,10 @@ impl ChunkStream for DriveChunks<'_> {
     type Chunk = bytes::Bytes;
     fn next_chunk(&mut self) -> Pending<'_, Option<Self::Chunk>> {
         Box::pin(async move {
-            self.response.chunk().await.map_err(|e| {
+            let Some(response) = self.response.as_deref_mut() else {
+                return Ok(None);
+            };
+            response.chunk().await.map_err(|e| {
                 Failure::Unreachable(format!(
                     "{} could not be read: {}",
                     self.place,
@@ -760,7 +727,7 @@ impl Reader for DriveBody {
     fn read<'a>(&'a mut self, len: u32, arrived: &'a Arrived) -> Pending<'a, Vec<u8>> {
         Box::pin(async move {
             let mut chunks = DriveChunks {
-                response: &mut self.response,
+                response: self.response.as_mut(),
                 place: &self.place,
             };
             read_buffered(

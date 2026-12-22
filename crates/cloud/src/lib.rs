@@ -1,9 +1,9 @@
 //! Object stores and cloud drives as places to read from and to write to.
 //!
 //! This crate knows how to reach a store, ask it what it holds, and send
-//! it a file. Apache `OpenDAL` handles bucket operations and Drive reads.
-//! Drive uploads use resumable sessions and check the returned checksum.
-//! [`Objects`] is a
+//! it a file. Apache `OpenDAL` speaks to the buckets. The drives are spoken
+//! to here, by one interface: their uploads carry on where they were cut
+//! off, and are held against the digest the drive gives. [`Objects`] is a
 //! [`model::place::Source`], [`Stored`] a [`model::place::Sink`], and the
 //! engine does the rest. How a flat list of objects becomes a tree is
 //! decided in [`model::listing`].
@@ -22,17 +22,22 @@
 )]
 
 mod drive;
+mod dropbox;
 mod inventory;
 mod login;
+mod native;
+mod oauth;
 mod objects;
+mod onedrive;
 mod reach;
 mod stored;
 #[cfg(test)]
 mod tests;
+mod upload;
 mod webdav;
 
 pub use inventory::Inventory;
-pub use login::{SignIn, SignedOut, logout};
+pub use login::{DRIVES, SignIn, SignedOut, logout};
 pub use objects::{Asked, Objects};
 pub use opendal::Operator;
 pub use reach::Store;
@@ -45,7 +50,7 @@ use model::place::Failure;
 use reach::Signing;
 
 /// The kinds of place this crate provides.
-pub const PROTOCOLS: [Protocol; 5] = [
+pub const PROTOCOLS: [Protocol; 7] = [
     Protocol {
         scheme: "s3",
         reads: true,
@@ -69,6 +74,18 @@ pub const PROTOCOLS: [Protocol; 5] = [
         reads: true,
         writes: true,
         about: "a file or a folder in Google Drive",
+    },
+    Protocol {
+        scheme: "dropbox",
+        reads: true,
+        writes: true,
+        about: "a file or a folder in Dropbox",
+    },
+    Protocol {
+        scheme: "onedrive",
+        reads: true,
+        writes: true,
+        about: "a file or a folder in OneDrive",
     },
     Protocol {
         scheme: "webdav",
@@ -115,8 +132,8 @@ impl Objects {
             digest,
             refused: reached.refused,
         };
-        if let Some(drive) = reached.drive {
-            return Self::from_drive(reached.operator, drive, place, asked, selection).await;
+        if let Some(native) = reached.native {
+            return Self::from_drive(reached.operator, native, place, asked, selection).await;
         }
         let first = match Self::look_filtered(reached.operator, place, asked, selection).await {
             Ok(found) => return Ok(found),

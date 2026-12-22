@@ -8,6 +8,8 @@ use crate::cloud::{self, Store, Stored};
 use crate::engine;
 use crate::filter::{Rules, Selection};
 use crate::mirror::{self, Compare, Match, Step};
+#[cfg(feature = "cloud")]
+use crate::place::Precision;
 use crate::place::{Failure, Observer};
 #[cfg(feature = "ssh")]
 use crate::ssh::{self, Machine, RemoteFolder};
@@ -145,14 +147,14 @@ impl Destination {
         match &self.backend {
             #[cfg(feature = "cloud")]
             Backend::Cloud { inventory, .. } => {
-                let plan = mirror::for_store_with(
-                    source,
-                    inventory.tree(),
-                    remove,
-                    inventory.directories(),
-                    compare,
-                );
-                (inventory.tree().cloned(), plan, !inventory.directories())
+                let (tree, folders) = (inventory.tree(), inventory.directories());
+                // A drive that keeps whole seconds is as a folder over SFTP.
+                let plan = if folders && inventory.precision() == Precision::Seconds {
+                    mirror::for_ssh_with(source, tree, remove, compare)
+                } else {
+                    mirror::for_store_with(source, tree, remove, folders, compare)
+                };
+                (tree.cloned(), plan, !folders)
             }
             #[cfg(feature = "ssh")]
             Backend::Ssh { inventory, .. } => {

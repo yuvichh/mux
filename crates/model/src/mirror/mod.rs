@@ -16,6 +16,7 @@ pub use step::{Kind, Pair, Step};
 
 use crate::artifact::path::precedes;
 use crate::artifact::{Entry, EntryKind, EntryMetadata, Timestamp, Tree};
+use crate::place::Precision;
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -366,7 +367,7 @@ pub fn for_store_with(
     )
 }
 
-/// SFTP exposes modification times to the second. Only regular file
+/// SFTP, Dropbox and OneDrive give times to the second. Only regular file
 /// content and directory membership participate in the comparison.
 pub fn for_ssh(source: &Tree, destination: Option<&Tree>, remove: bool) -> Plan {
     for_ssh_with(source, destination, remove, Compare::default())
@@ -385,30 +386,36 @@ enum Target {
 }
 
 impl Target {
-    fn precision(self) -> Option<bool> {
+    fn precision(self) -> Precision {
         match self {
-            Self::Store { drive } => Some(drive),
-            Self::Local | Self::Ssh => None,
+            Self::Store { drive: true } => Precision::Milliseconds,
+            Self::Store { drive: false } => Precision::Nanoseconds,
+            Self::Local | Self::Ssh => Precision::Seconds,
         }
     }
 }
 
 /// Whether `destination` has a strictly newer modification time than `source`,
-/// compared at the precision kept by the target (`None` = seconds,
-/// `Some(true)` = milliseconds for Drive, `Some(false)` = nanoseconds for buckets).
+/// compared as finely as the target keeps one.
 pub fn is_newer(
     destination: Option<Timestamp>,
     source: Option<Timestamp>,
-    drive: Option<bool>,
+    precision: Precision,
 ) -> bool {
     let (Some(dst), Some(src)) = (destination, source) else {
         return false;
     };
-    match drive {
-        None => dst.seconds > src.seconds,
-        Some(true) => (dst.seconds, dst.nanos / 1_000_000) > (src.seconds, src.nanos / 1_000_000),
-        Some(false) => (dst.seconds, dst.nanos) > (src.seconds, src.nanos),
-    }
+    kept(dst, precision) > kept(src, precision)
+}
+
+/// As much of a time as is left of it when it is kept so finely.
+fn kept(at: Timestamp, precision: Precision) -> (i64, u32) {
+    let nanos = match precision {
+        Precision::Seconds => 0,
+        Precision::Milliseconds => at.nanos / 1_000_000,
+        Precision::Nanoseconds => at.nanos,
+    };
+    (at.seconds, nanos)
 }
 
 fn plan_for(
@@ -459,13 +466,13 @@ fn plan_for(
                         // Matching-size non-empty files are verified by digest in apply_checksums.
                         Match::Checksum => ours[a].size() == 0 && theirs[b].size() == 0,
                         Match::SizeAndTime => match target {
-                            Target::Store { drive } => {
+                            Target::Store { .. } => {
                                 ours[a].size() == theirs[b].size()
                                     && (ours[a].size() == 0
                                         || same_time(
                                             of_ours[a].modified,
                                             of_theirs[b].modified,
-                                            drive,
+                                            target.precision(),
                                         ))
                             }
                             _ => same_content((&ours[a], of_ours[a]), (&theirs[b], of_theirs[b])),
@@ -562,14 +569,10 @@ pub fn in_trash(path: &str) -> bool {
     path.split('/').next() == Some(TRASH)
 }
 
-/// Compares the times at the precision supported by a store.
-pub fn same_time(
-    a: Option<crate::artifact::Timestamp>,
-    b: Option<crate::artifact::Timestamp>,
-    drive: bool,
-) -> bool {
-    let precision = if drive { 1_000_000 } else { 1 };
-    matches!((a,b),(Some(x),Some(y)) if x.seconds==y.seconds && x.nanos/precision==y.nanos/precision)
+/// Whether two times are the same, as finely as a place keeps one. A time
+/// that is not known is not the same as any.
+pub fn same_time(a: Option<Timestamp>, b: Option<Timestamp>, precision: Precision) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if kept(a, precision) == kept(b, precision))
 }
 
 /// Overlapping roots could feed the destination back into its own source

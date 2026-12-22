@@ -2,16 +2,17 @@
 //! a destination must resolve to at most one live item.
 
 mod upload;
-pub(crate) use upload::Upload;
-
-use crate::reach::{DRIVE_REFUSED, Said};
+use crate::native::{self, Native, split};
+use crate::oauth::{Credentials, Service};
+use crate::reach::Said;
+use crate::upload::Upload;
 use model::artifact::{FileDigest, Timestamp};
-use model::place::Failure;
+use model::place::{Failure, Pending, Precision};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use std::ops::Range;
 use tokio::sync::Mutex;
 
 const FOLDER: &str = "application/vnd.google-apps.folder";
@@ -32,21 +33,18 @@ impl std::fmt::Debug for Drive {
     }
 }
 
-enum Credentials {
-    Access(String),
-    Refresh {
-        token: String,
-        id: String,
-        secret: String,
-        cached: Mutex<Option<(Instant, String)>>,
-    },
-}
+const REFUSED: &str = "Sign in with `mux login gdrive`. Or give a token that is still good in \
+     MUX_GDRIVE_ACCESS_TOKEN, or a refresh token in MUX_GDRIVE_REFRESH_TOKEN with \
+     MUX_GDRIVE_CLIENT_ID and MUX_GDRIVE_CLIENT_SECRET.";
 
-#[derive(Deserialize)]
-struct Token {
-    access_token: String,
-    expires_in: u64,
-}
+const SERVICE: Service = Service {
+    name: "Drive",
+    scheme: "gdrive",
+    prefix: "MUX_GDRIVE_",
+    token: "https://oauth2.googleapis.com/token",
+    refused: REFUSED,
+    renewed: crate::login::renewed,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,57 +57,54 @@ struct Page {
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Item {
-    pub(crate) id: String,
-    pub(crate) name: String,
+struct Item {
+    id: String,
+    name: String,
     mime_type: String,
     size: Option<String>,
     modified_time: Option<String>,
     sha256_checksum: Option<String>,
-    pub(crate) version: Option<String>,
+    version: Option<String>,
 }
 
 impl Item {
-    pub(crate) fn folder(&self) -> bool {
+    fn folder(&self) -> bool {
         self.mime_type == FOLDER
     }
 
-    pub(crate) fn is_google_doc(&self) -> bool {
-        !self.folder() && self.mime_type.starts_with("application/vnd.google-apps.")
-    }
-
-    pub(crate) fn sha256(&self) -> Option<FileDigest> {
+    fn sha256(&self) -> Option<FileDigest> {
         let hex = self.sha256_checksum.as_deref()?;
         let bytes = model::hex::decode_32(hex)?;
         Some(FileDigest::Sha256(bytes))
     }
 
-    pub(crate) fn size(&self) -> Result<u64, Failure> {
-        if !self.mime_type.starts_with("application/vnd.google-apps.")
-            && let Some(size) = self.size.as_ref().and_then(|s| s.parse().ok())
-        {
-            return Ok(size);
+    /// None for a folder, and for a document that lives only in Drive.
+    fn size(&self) -> Option<u64> {
+        if self.mime_type.starts_with("application/vnd.google-apps.") {
+            return None;
         }
-        Err(Failure::Fatal(format!(
-            "Drive item {:?} is not a binary file. Choose a different name or move the item before syncing.",
-            self.name
-        )))
+        self.size.as_ref()?.parse().ok()
     }
 
-    pub(crate) fn modified(&self) -> Option<Timestamp> {
+    fn modified(&self) -> Option<Timestamp> {
         self.modified_time
             .as_ref()?
             .parse()
             .ok()
             .map(crate::objects::time)
     }
-}
 
-fn disconnected(e: reqwest::Error) -> Failure {
-    Failure::Unreachable(format!(
-        "Drive request failed. Run the command again to resume. {}",
-        e.without_url()
-    ))
+    fn seen(self) -> native::Item {
+        native::Item {
+            folder: self.folder(),
+            size: self.size(),
+            modified: self.modified(),
+            digest: self.sha256(),
+            id: self.id,
+            name: self.name,
+            version: self.version,
+        }
+    }
 }
 
 fn invalid() -> Failure {
@@ -125,7 +120,7 @@ fn checked(response: Response) -> Result<Response, Failure> {
     match status {
         s if s.is_success() => Ok(response),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Fatal(format!(
-            "Drive refused access ({status}). Check that the token permits writing this folder. {DRIVE_REFUSED}"
+            "Drive refused access ({status}). Check that the token permits writing this folder. {REFUSED}"
         ))),
         s if s.is_server_error() || s == StatusCode::TOO_MANY_REQUESTS => {
             Err(Failure::Unreachable(format!(
@@ -151,22 +146,7 @@ fn valid_id(id: &str) -> bool {
 
 impl Drive {
     pub(crate) fn new(said: &Said<'_>) -> Result<Self, Failure> {
-        let credentials = match (
-            said("MUX_GDRIVE_REFRESH_TOKEN"),
-            said("MUX_GDRIVE_CLIENT_ID"),
-            said("MUX_GDRIVE_CLIENT_SECRET"),
-        ) {
-            (Some(token), Some(id), Some(secret)) => Credentials::Refresh {
-                token,
-                id,
-                secret,
-                cached: Mutex::default(),
-            },
-            _ => Credentials::Access(
-                said("MUX_GDRIVE_ACCESS_TOKEN")
-                    .ok_or_else(|| Failure::Fatal(DRIVE_REFUSED.into()))?,
-            ),
-        };
+        let credentials = Credentials::of(SERVICE, said, true)?;
         // 308 acknowledges a chunk. Never forward a session or its contents.
         let client = web::client_with_redirects(
             &web::Options::default(),
@@ -180,63 +160,16 @@ impl Drive {
         })
     }
 
-    async fn token(&self) -> Result<String, Failure> {
-        match &self.credentials {
-            Credentials::Access(token) => Ok(token.clone()),
-            Credentials::Refresh {
-                token,
-                id,
-                secret,
-                cached,
-            } => {
-                let mut cached = cached.lock().await;
-                if let Some((until, value)) = cached.as_ref()
-                    && Instant::now() < *until
-                {
-                    return Ok(value.clone());
-                }
-                let response = self
-                    .client
-                    .post("https://oauth2.googleapis.com/token")
-                    .form(&[
-                        ("refresh_token", token.as_str()),
-                        ("client_id", id),
-                        ("client_secret", secret),
-                        ("grant_type", "refresh_token"),
-                    ])
-                    .send()
-                    .await
-                    .map_err(disconnected)?;
-                if !response.status().is_success() {
-                    return Err(Failure::Fatal(format!(
-                        "Drive token renewal failed. {DRIVE_REFUSED}"
-                    )));
-                }
-                let fresh: Token = decode(response).await?;
-                let ttl = Duration::from_secs(fresh.expires_in.clamp(60, 3600) - 60);
-                *cached = Some((Instant::now() + ttl, fresh.access_token.clone()));
-                Ok(fresh.access_token)
-            }
-        }
-    }
-
     async fn request(&self, request: RequestBuilder) -> Result<Response, Failure> {
-        request
-            .bearer_auth(self.token().await?)
-            .send()
-            .await
-            .map_err(disconnected)
+        let sent = self.credentials.send(&self.client, request, SERVICE.name);
+        sent.await
     }
 
     fn files(&self) -> String {
         format!("{}/drive/v3/files", self.base)
     }
 
-    pub(crate) async fn children(
-        &self,
-        parent: &str,
-        name: Option<&str>,
-    ) -> Result<Vec<Item>, Failure> {
+    async fn listed(&self, parent: &str, name: Option<&str>) -> Result<Vec<Item>, Failure> {
         let mut q = format!("'{}' in parents and trashed = false", escaped(parent));
         if let Some(name) = name {
             q = format!("{q} and name = '{}'", escaped(name));
@@ -275,7 +208,7 @@ impl Drive {
     }
 
     async fn child(&self, parent: &str, name: &str) -> Result<Option<Item>, Failure> {
-        let mut found = self.children(parent, Some(name)).await?;
+        let mut found = self.listed(parent, Some(name)).await?;
         if found.len() > 1 {
             return Err(Failure::Fatal(format!(
                 "Drive has several items named {name:?} in this folder. Rename the duplicates and try again."
@@ -284,11 +217,7 @@ impl Drive {
         Ok(found.pop())
     }
 
-    pub(crate) async fn directory(
-        &self,
-        path: &str,
-        create: bool,
-    ) -> Result<Option<String>, Failure> {
+    async fn directory(&self, path: &str, create: bool) -> Result<Option<String>, Failure> {
         let mut cache = self.folders.lock().await;
         let mut id = if let Some(root) = cache.get("") {
             root.clone()
@@ -336,8 +265,8 @@ impl Drive {
         Ok(Some(id))
     }
 
-    pub(crate) async fn find(&self, path: &str) -> Result<Option<Item>, Failure> {
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    async fn find(&self, path: &str) -> Result<Option<Item>, Failure> {
+        let (dir, name) = split(path);
         let Some(parent) = self.directory(dir, false).await? else {
             return Ok(None);
         };
@@ -346,29 +275,7 @@ impl Drive {
 }
 
 impl Drive {
-    pub(crate) async fn backup(&self, id: &str, to: &str) -> Result<(), Failure> {
-        let (dir, name) = to.rsplit_once('/').ok_or_else(invalid)?;
-        let parent = self.directory(dir, true).await?.ok_or_else(invalid)?;
-        let request = self
-            .client
-            .post(format!("{}/{id}/copy", self.files()))
-            .json(&json!({"name":name,"parents":[parent]}));
-        checked(self.request(request).await?)?;
-        Ok(())
-    }
-
-    pub(crate) async fn remove(&self, id: &str, trash: bool) -> Result<(), Failure> {
-        let url = format!("{}/{id}", self.files());
-        let request = if trash {
-            self.client.patch(url).json(&json!({"trashed":true}))
-        } else {
-            self.client.delete(url)
-        };
-        checked(self.request(request).await?)?;
-        Ok(())
-    }
-
-    pub(crate) async fn metadata(&self, id: &str) -> Result<Item, Failure> {
+    async fn metadata(&self, id: &str) -> Result<Item, Failure> {
         let request = self
             .client
             .get(format!("{}/{id}", self.files()))
@@ -382,107 +289,139 @@ impl Drive {
         decode(checked(response)?).await
     }
 
-    pub(crate) async fn download_range(
-        &self,
-        id: &str,
-        offset: u64,
-        len: u64,
-    ) -> Result<Response, Failure> {
-        let end = offset
-            .checked_add(len)
-            .and_then(|v| v.checked_sub(1))
-            .ok_or_else(|| Failure::Fatal("Invalid Drive byte range.".into()))?;
-        let request = self
-            .client
-            .get(format!("{}/{id}", self.files()))
-            .query(&[("alt", "media")])
-            .header(reqwest::header::RANGE, format!("bytes={offset}-{end}"));
-        let response = checked(self.request(request).await?)?;
-        Ok(response)
+    async fn change(&self, id: &str, fields: &Value) -> Result<(), Failure> {
+        let request = self.client.patch(format!("{}/{id}", self.files()));
+        checked(self.request(request.json(fields)).await?)?;
+        Ok(())
     }
 
-    pub(crate) async fn read_range(
-        &self,
-        id: &str,
-        offset: u64,
-        len: u32,
-    ) -> Result<Vec<u8>, Failure> {
-        let mut response = self.download_range(id, offset, u64::from(len)).await?;
-        let mut out = Vec::with_capacity(len as usize);
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| Failure::Unreachable(format!("Drive read failed: {}", e.without_url())))?
-        {
-            out.extend_from_slice(&chunk);
-        }
-        Ok(out)
+    /// The folder that something will be in, which is there by then.
+    async fn parent(&self, key: &str) -> Result<String, Failure> {
+        let parent = self.directory(split(key).0, true).await?;
+        parent.ok_or_else(invalid)
+    }
+}
+
+/// A time as Drive keeps one, to the millisecond.
+fn kept_time(at: Timestamp) -> Option<String> {
+    let nanos = i32::try_from(at.nanos / 1_000_000 * 1_000_000).ok()?;
+    let at = opendal::raw::Timestamp::new(at.seconds, nanos).ok()?;
+    Some(at.to_string())
+}
+
+impl Native for Drive {
+    fn scheme(&self) -> &'static str {
+        "gdrive"
     }
 
-    pub(crate) async fn touch(&self, path: &str, at: Timestamp) -> Result<(), Failure> {
-        let nanos = i32::try_from(at.nanos / 1_000_000 * 1_000_000).unwrap_or(0);
-        let modified = opendal::raw::Timestamp::new(at.seconds, nanos)
-            .map_err(|_| Failure::Fatal("Timestamp out of range for Google Drive.".into()))?
-            .to_string();
-        if let Some(item) = self.find(path).await? {
-            if item.folder() {
-                return Err(Failure::Fatal(format!(
-                    "gdrive://{path} is a folder. Choose a file path."
+    fn precision(&self) -> Precision {
+        Precision::Milliseconds
+    }
+
+    fn account(&self) -> Pending<'_, String> {
+        Box::pin(async move { self.directory("", false).await?.ok_or_else(invalid) })
+    }
+
+    fn stat<'a>(&'a self, key: &'a str) -> Pending<'a, Option<native::Item>> {
+        Box::pin(async move {
+            if key.is_empty() {
+                return Ok(Some(native::Item::top(self.account().await?)));
+            }
+            Ok(self.find(key).await?.map(Item::seen))
+        })
+    }
+
+    fn children<'a>(
+        &'a self,
+        folder: &'a native::Item,
+        _key: &'a str,
+    ) -> Pending<'a, Vec<native::Item>> {
+        Box::pin(async move {
+            let items = self.listed(&folder.id, None).await?;
+            Ok(items.into_iter().map(Item::seen).collect())
+        })
+    }
+
+    fn mkdir<'a>(&'a self, key: &'a str) -> Pending<'a, ()> {
+        Box::pin(async move { self.directory(key, true).await.map(|_| ()) })
+    }
+
+    fn read<'a>(&'a self, item: &'a native::Item, range: Range<u64>) -> Pending<'a, Response> {
+        Box::pin(async move {
+            // The bytes that are read are of the version that was seen, or
+            // those of two would be put together.
+            let now = self.metadata(&item.id).await?.seen();
+            if now.size != item.size || now.version != item.version {
+                return Err(Failure::Changed(format!(
+                    "{:?} has changed in Drive since the copy began",
+                    item.name
                 )));
             }
-            let url = format!("{}/{}", self.files(), item.id);
             let request = self
                 .client
-                .patch(url)
-                .json(&json!({"modifiedTime": modified}));
-            checked(self.request(request).await?)?;
-            return Ok(());
-        }
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let parent = self.directory(dir, true).await?.ok_or_else(invalid)?;
-        let request = self.client.post(self.files()).json(&json!({
-            "name": name,
-            "parents": [parent],
-            "mimeType": "application/octet-stream",
-            "modifiedTime": modified,
-        }));
-        checked(self.request(request).await?)?;
-        Ok(())
+                .get(format!("{}/{}", self.files(), item.id))
+                .query(&[("alt", "media")])
+                .header(reqwest::header::RANGE, native::range_header(&range));
+            checked(self.request(request).await?)
+        })
     }
 
-    pub(crate) async fn move_item(&self, from: &str, to: &str) -> Result<(), Failure> {
-        let src = self
-            .find(from)
-            .await?
-            .ok_or_else(|| Failure::Absent(format!("Nothing is at gdrive://{from}.")))?;
-        if let Some(existing) = self.find(to).await? {
-            if existing.id == src.id {
-                return Ok(());
+    fn put<'a>(&'a self, upload: Upload<'a>, old: Option<&'a native::Item>) -> Pending<'a, ()> {
+        Box::pin(self.upload(upload, old))
+    }
+
+    fn set_time<'a>(&'a self, item: &'a native::Item, at: Timestamp) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let modified = kept_time(at)
+                .ok_or_else(|| Failure::Fatal("Timestamp out of range for Google Drive.".into()))?;
+            self.change(&item.id, &json!({"modifiedTime": modified}))
+                .await
+        })
+    }
+
+    fn copy<'a>(&'a self, item: &'a native::Item, _from: &'a str, to: &'a str) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let parent = self.parent(to).await?;
+            let request = self
+                .client
+                .post(format!("{}/{}/copy", self.files(), item.id))
+                .json(&json!({"name": split(to).1, "parents": [parent]}));
+            checked(self.request(request).await?)?;
+            Ok(())
+        })
+    }
+
+    fn rename<'a>(&'a self, item: &'a native::Item, from: &'a str, to: &'a str) -> Pending<'a, ()> {
+        Box::pin(async move {
+            let (old_parent, new_parent) = (self.parent(from).await?, self.parent(to).await?);
+            let url = format!("{}/{}", self.files(), item.id);
+            let mut request = self.client.patch(url).json(&json!({"name": split(to).1}));
+            if old_parent != new_parent {
+                request = request.query(&[
+                    ("addParents", new_parent.as_str()),
+                    ("removeParents", old_parent.as_str()),
+                ]);
             }
-            if existing.folder() || src.folder() {
-                return Err(Failure::Fatal(format!(
-                    "gdrive://{to} already exists and cannot be replaced by a folder move."
-                )));
+            checked(self.request(request).await?)?;
+            if item.folder {
+                self.folders.lock().await.clear();
             }
-            self.remove(&existing.id, false).await?;
-        }
-        let (old_dir, _) = from.rsplit_once('/').unwrap_or(("", from));
-        let (new_dir, new_name) = to.rsplit_once('/').unwrap_or(("", to));
-        let old_parent = self.directory(old_dir, false).await?.ok_or_else(invalid)?;
-        let new_parent = self.directory(new_dir, true).await?.ok_or_else(invalid)?;
-        let url = format!("{}/{}", self.files(), src.id);
-        let mut request = self.client.patch(url).json(&json!({"name": new_name}));
-        if old_parent != new_parent {
-            request = request.query(&[
-                ("addParents", new_parent.as_str()),
-                ("removeParents", old_parent.as_str()),
-            ]);
-        }
-        checked(self.request(request).await?)?;
-        if src.folder() {
-            self.folders.lock().await.clear();
-        }
-        Ok(())
+            Ok(())
+        })
+    }
+
+    fn delete<'a>(&'a self, item: &'a native::Item, _key: &'a str, keep: bool) -> Pending<'a, ()> {
+        Box::pin(async move {
+            if keep {
+                return self.change(&item.id, &json!({"trashed": true})).await;
+            }
+            let url = format!("{}/{}", self.files(), item.id);
+            checked(self.request(self.client.delete(url)).await?)?;
+            if item.folder {
+                self.folders.lock().await.clear();
+            }
+            Ok(())
+        })
     }
 }
 

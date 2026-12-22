@@ -49,6 +49,18 @@ async fn drive(status: &'static str, body: &'static str) -> (Provider, Forms) {
     (provider, forms)
 }
 
+/// The drive written `scheme`, at the addresses of `other`, with whatever
+/// port is free: another program of this machine may have the one it takes.
+fn as_well(scheme: &str, other: &Provider) -> Provider {
+    let provider = provider(scheme).unwrap();
+    let (before, _, after) = provider.back;
+    Provider {
+        token: other.token.clone(),
+        back: (before, 0, after),
+        ..provider
+    }
+}
+
 const GIVEN: &str =
     r#"{"access_token":"short","refresh_token":"lasting-secret","expires_in":3599}"#;
 
@@ -217,6 +229,65 @@ async fn nobody_is_waited_for_for_ever_and_a_client_has_to_be_named() {
     );
     assert!(named("s3").is_err());
     assert_eq!(named("gdrive://").unwrap().scheme, "gdrive");
+}
+
+/// Dropbox and OneDrive let in a program that has no secret, and each has
+/// its own idea of the address the browser comes back to.
+#[tokio::test]
+async fn a_drive_that_wants_no_secret_is_not_sent_one() {
+    let (other, forms) = drive("200 OK", GIVEN).await;
+    let (_tmp, book) = book();
+    for (scheme, end, extra) in [
+        ("dropbox", "/", Some("token_access_type")),
+        ("onedrive", "", None),
+    ] {
+        let id = |name: &str| name.ends_with("_CLIENT_ID").then(|| "an app".to_owned());
+        let signing = SignIn::with(as_well(scheme, &other), &id, false).await;
+        let signing = signing.unwrap();
+        let page = signing.page().to_owned();
+        let (back, state) = (of(&page, "redirect_uri"), of(&page, "state"));
+        let port = back.strip_prefix("http://localhost:").unwrap();
+        let port = port.strip_suffix(end).unwrap();
+        assert!(port.parse::<u16>().is_ok(), "{back}");
+        if let Some(extra) = extra {
+            assert_eq!(of(&page, extra), "offline");
+        } else {
+            assert!(of(&page, "scope").contains("offline_access"));
+        }
+        let finishing = signing.finish_in(&book, std::future::pending(), PATIENCE);
+        let address = format!("http://127.0.0.1:{port}/?code=x&state={state}");
+        let (finished, said) = tokio::join!(finishing, browse(&address));
+        finished.unwrap();
+        assert!(said.contains("You can close this"), "{said}");
+        let form = forms.lock().unwrap().remove(0).1;
+        assert!(!form.contains("client_secret"), "{form}");
+        assert_eq!(of(&format!("http://x/?{form}"), "redirect_uri"), back);
+    }
+    // Dropbox knows only the address it was told of.
+    let fixed = ("http://localhost:", 53682, "/");
+    assert_eq!(provider("dropbox").unwrap().back, fixed);
+    // Each is kept beside the other, and neither can be told to forget.
+    assert_eq!(book.read().unwrap().len(), 2);
+    let out = logout_of(&provider("dropbox").unwrap(), &book).await;
+    assert_eq!(out.unwrap(), SignedOut::OnlyHere);
+    assert!(book.read().unwrap().contains_key("onedrive"));
+
+    // A token that was given in the place of the one that is kept.
+    book.renew("onedrive", "another", "wrong");
+    book.renew("dropbox", "lasting-secret", "wrong");
+    let kept = || book.read().unwrap().remove("onedrive").unwrap();
+    assert_eq!(kept().refresh_token, "lasting-secret");
+    book.renew("onedrive", "lasting-secret", "newer");
+    assert_eq!(kept().refresh_token, "newer");
+    assert_eq!(book.read().unwrap().len(), 1);
+}
+
+#[test]
+fn every_drive_that_can_be_signed_in_to_is_a_place() {
+    for scheme in DRIVES {
+        assert_eq!(provider(scheme).unwrap().scheme, scheme);
+        assert!(crate::PROTOCOLS.iter().any(|place| place.scheme == scheme));
+    }
 }
 
 #[test]

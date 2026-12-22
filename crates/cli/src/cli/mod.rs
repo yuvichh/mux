@@ -367,7 +367,7 @@ enum Command {
     #[cfg(feature = "cloud")]
     Logout {
         /// The drive to sign out of
-        #[arg(value_parser = ["gdrive"], value_name = "DRIVE")]
+        #[arg(value_parser = mux::cloud::DRIVES, value_name = "DRIVE")]
         drive: String,
     },
 }

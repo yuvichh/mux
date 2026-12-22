@@ -49,7 +49,7 @@ proptest = "1.12"
 rayon = "1.10"
 # Storage services, without the HTTP client OpenDAL would make for itself:
 # it is handed the one `web` makes.
-opendal = { version = "0.59", default-features = false, features = ["executors-tokio", "services-s3", "services-gcs", "services-azblob", "services-gdrive", "services-webdav"] }
+opendal = { version = "0.59", default-features = false, features = ["executors-tokio", "services-s3", "services-gcs", "services-azblob", "services-webdav"] }
 opendal-http-transport-reqwest = { version = "0.59", default-features = false, features = ["rustls-no-provider"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 ring = "0.17"

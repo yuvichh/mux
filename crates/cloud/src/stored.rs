@@ -1,6 +1,9 @@
+use crate::native::{Item, Native, split};
 use crate::objects::{Body, failure};
 use crate::reach::Store;
+use crate::upload::Upload;
 use fs::Folder;
+use futures_util::StreamExt;
 use model::artifact::{EntryKind, Hash, Timestamp, Tree};
 use model::object::{self, Ask, Here, Known, Start};
 use model::place::{
@@ -8,8 +11,9 @@ use model::place::{
     Precision, Reader, Sink, Source,
 };
 use opendal::ErrorKind;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -22,6 +26,9 @@ pub(crate) const PART: usize = 8 * 1024 * 1024;
 
 /// How many parts of one object are on their way at a time.
 const PARTS_AT_ONCE: usize = 4;
+
+/// How many folders of a drive are listed at a time.
+const FOLDERS_AT_ONCE: usize = 8;
 
 /// How many objects are asked at a time what time they were sent with.
 const ASKED_AT_ONCE: usize = 32;
@@ -40,7 +47,7 @@ pub(crate) const TIME: &str = "mtime";
 /// the engine says it is whole. What is in the store is then always a whole
 /// file that has been checked as far as the transfer checks.
 ///
-/// Drive keeps empty folders. Buckets infer folders from object names.
+/// A drive keeps empty folders. Buckets infer folders from object names.
 /// Both keep file modification times and leave out links and permissions.
 ///
 /// It is made, and its calls are made, where a Tokio runtime with more than
@@ -105,7 +112,9 @@ impl Stored {
             there: (0..tree.entries().len())
                 .map(|_| AtomicBool::new(false))
                 .collect(),
-            keeps_times: store.dav.is_none() && capability.write_with_user_metadata,
+            keeps_times: store.dav.is_none()
+                && store.native.is_none()
+                && capability.write_with_user_metadata,
             current: OnceLock::new(),
             existing: OnceLock::new(),
             written_validators: Mutex::default(),
@@ -228,18 +237,19 @@ impl Stored {
             return Ok(());
         }
         let recorded = self.0.tree.metadata(file).and_then(|kept| kept.modified);
-        if let Some(drive) = &self.0.store.drive {
-            drive
-                .upload(crate::drive::Upload {
-                    key: &key,
-                    folder: &self.0.made,
-                    file,
-                    size,
-                    modified: recorded,
-                    staging: &self.0.staging,
-                    progress: &self.0.progress,
-                })
-                .await?;
+        if let Some(native) = &self.0.store.native {
+            let old = native.file(&key).await?;
+            let upload = Upload {
+                key: &key,
+                place: &place,
+                folder: Some(&self.0.made),
+                file,
+                size,
+                modified: recorded,
+                staging: &self.0.staging,
+                progress: &self.0.progress,
+            };
+            native.put(upload, old.as_ref()).await?;
             self.set_there(file);
             return Ok(());
         }
@@ -300,6 +310,46 @@ impl Stored {
         Ok(())
     }
 
+    /// What a drive has for each file of the tree. A folder that several of
+    /// them go in is asked once for all that is in it.
+    async fn in_the_drive(&self, native: &dyn Native) -> Result<Vec<Option<Item>>, Failure> {
+        let entries = self.0.tree.entries();
+        let mut found = vec![None; entries.len()];
+        let mut folders: BTreeMap<String, Vec<(String, usize)>> = BTreeMap::new();
+        for (file, _) in entries.iter().enumerate().filter(|(_, e)| e.is_file()) {
+            let key = self.key(file);
+            let (dir, name) = split(&key);
+            let files = folders.entry(dir.to_owned()).or_default();
+            files.push((name.to_owned(), file));
+        }
+        let asking = folders.into_iter().map(|(dir, files)| async move {
+            let mut there: HashMap<String, Option<Item>> = HashMap::new();
+            let items = if let [(name, _)] = &files[..] {
+                Vec::from_iter(native.stat(&crate::join(&dir, name)).await?)
+            } else {
+                match native.stat(&dir).await? {
+                    Some(folder) if folder.folder => native.children(&folder, &dir).await?,
+                    _ => Vec::new(),
+                }
+            };
+            for item in items.into_iter().filter(|item| item.size.is_some()) {
+                // Two of one name are neither of them the one that is meant.
+                let twice = there.contains_key(&item.name);
+                there.insert(item.name.clone(), (!twice).then_some(item));
+            }
+            let mut take = |name| there.remove(name).flatten();
+            let files = files.iter().map(|(name, file)| (*file, take(name)));
+            Ok::<_, Failure>(files.collect::<Vec<_>>())
+        });
+        let mut asking = futures_util::stream::iter(asking).buffer_unordered(FOLDERS_AT_ONCE);
+        while let Some(folder) = asking.next().await {
+            for (file, item) in folder? {
+                found[file] = item;
+            }
+        }
+        Ok(found)
+    }
+
     /// For each entry, whether the store has an object for it of the size
     /// the tree gives, sent with the time the tree records.
     ///
@@ -309,19 +359,13 @@ impl Stored {
     async fn look(self) -> Result<Vec<bool>, Failure> {
         let tree = &self.0.tree;
         let mut current = vec![false; tree.entries().len()];
-        if let Some(drive) = &self.0.store.drive {
-            for (file, entry) in tree
-                .entries()
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.is_file())
-            {
-                if let Some(time) = tree.metadata(file).and_then(|m| m.modified)
-                    && let Some(found) = drive.find(&self.key(file)).await?
-                {
-                    current[file] = found.size()? == entry.size()
-                        && model::mirror::same_time(Some(time), found.modified(), true);
-                }
+        if let Some(native) = &self.0.store.native {
+            for (file, item) in self.in_the_drive(&**native).await?.into_iter().enumerate() {
+                let recorded = tree.metadata(file).and_then(|kept| kept.modified);
+                current[file] = item.is_some_and(|item| {
+                    item.size == Some(self.size(file))
+                        && model::mirror::same_time(recorded, item.modified, native.precision())
+                });
             }
             return Ok(current);
         }
@@ -380,7 +424,7 @@ impl Stored {
         }
     }
 
-    /// Inspect existing destination files (size, mtime, and Drive SHA-256)
+    /// Inspect existing destination files (size, mtime, and the digest a drive has)
     /// once for explicit comparison modes.
     async fn look_existing(self) -> Result<Vec<Option<Existing>>, Failure> {
         let tree = &self.0.tree;
@@ -394,24 +438,16 @@ impl Stored {
             }
             return Ok(found);
         }
-        if let Some(drive) = &self.0.store.drive {
-            for (file, entry) in tree
-                .entries()
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.is_file())
-            {
-                if let Some(item) = drive.find(&self.key(file)).await?
-                    && !item.folder()
-                {
-                    let _ = entry;
-                    found[file] = Some(Existing {
-                        size: item.size()?,
-                        modified: item.modified(),
-                        digest: item.sha256(),
-                        precision: Precision::Milliseconds,
-                    });
-                }
+        if let Some(native) = &self.0.store.native {
+            for (file, item) in self.in_the_drive(&**native).await?.into_iter().enumerate() {
+                found[file] = item.and_then(|item| {
+                    Some(Existing {
+                        size: item.size?,
+                        modified: item.modified,
+                        digest: item.digest,
+                        precision: native.precision(),
+                    })
+                });
             }
             return Ok(found);
         }
@@ -518,11 +554,9 @@ impl Stored {
     /// gives.
     async fn has_an_object_of_the_size(self, file: usize) -> Result<bool, Failure> {
         let (key, place) = (self.key(file), self.named(file));
-        if let Some(drive) = &self.0.store.drive {
-            return Ok(match drive.find(&key).await? {
-                Some(found) => found.size()? == self.size(file),
-                None => false,
-            });
+        if let Some(native) = &self.0.store.native {
+            let found = native.file(&key).await?;
+            return Ok(found.is_some_and(|found| found.size == Some(self.size(file))));
         }
         match self.0.store.operator.stat(&key).await {
             Ok(found) => Ok(found.is_file() && found.content_length() == self.size(file)),
@@ -540,13 +574,10 @@ impl Stored {
         file: usize,
         chunks: Vec<(u32, Hash)>,
     ) -> Result<(bool, Vec<u64>), Failure> {
-        let (key, place, size) = (self.key(file), self.named(file), self.size(file));
         if !self.clone().has_an_object_of_the_size(file).await? {
             return Ok((false, Vec::new()));
         }
-        let (store, refused) = (&self.0.store.operator, self.0.store.refused);
-        let reader = store.reader(&key).await;
-        let mut body = Body::of(reader, 0..size, place, refused).await?;
+        let mut body = self.reader(file, 0..self.size(file)).await?;
         let arrived = model::place::Arrived::default();
         let mut examined = Vec::with_capacity(chunks.len());
         for (len, expected) in chunks {
@@ -557,6 +588,19 @@ impl Stored {
             }
         }
         Ok((true, examined))
+    }
+
+    /// The bytes of `range` of the object of `file`, as they arrive.
+    async fn reader(&self, file: usize, range: Range<u64>) -> Result<Box<dyn Reader>, Failure> {
+        let (key, place) = (self.key(file), self.named(file));
+        if let Some(native) = &self.0.store.native {
+            let item = native.file(&key).await?;
+            let item = item.ok_or_else(|| native.absent(&key))?;
+            return Ok(Box::new(native.open(&item, range, place).await?));
+        }
+        let reader = self.0.store.operator.reader(&key).await;
+        let body = Body::of(reader, range, place, self.0.store.refused).await?;
+        Ok(Box::new(body))
     }
 
     /// The digest each chunk of `file` has to have, in order, with its
@@ -588,7 +632,7 @@ impl Sink for Stored {
         expected: &Expected<'_>,
         examined: &(dyn Fn(u64) + Sync),
     ) -> Result<Begun, Failure> {
-        if self.0.store.drive.is_some() || self.0.store.dav.is_some() {
+        if self.0.store.native.is_some() || self.0.store.dav.is_some() {
             let this = self.clone();
             self.wait(async move {
                 let store = &this.0.store;
@@ -599,6 +643,9 @@ impl Sink for Stored {
                     if this.0.tree.is_file() {
                         crate::webdav::parent(store, &this.0.root).await?;
                     }
+                }
+                if let Some(native) = store.native.as_ref().filter(|_| this.0.tree.is_file()) {
+                    native.mkdir(split(&this.0.root).0).await?;
                 }
                 for (index, entry) in this.0.tree.entries().iter().enumerate() {
                     let key = this.key(index);
@@ -731,11 +778,10 @@ impl Sink for Stored {
             let end = offset.checked_add(u64::from(len)).ok_or_else(|| {
                 Failure::Fatal("Byte range overflow while reading object.".into())
             })?;
-            if let Some(drive) = &this.0.store.drive {
-                let item = drive.find(&key).await?.ok_or_else(|| {
-                    Failure::Absent(format!("nothing is at {}", this.named(file)))
-                })?;
-                return drive.read_range(&item.id, offset, len).await;
+            if let Some(native) = &this.0.store.native {
+                let item = native.file(&key).await?;
+                let item = item.ok_or_else(|| native.absent(&key))?;
+                return native.read_at(&item, offset, len, this.named(file)).await;
             }
             let data = this
                 .0
@@ -800,7 +846,7 @@ impl Source for Stored {
             return self.0.made.open(file, offset, len);
         }
         Box::pin(async move {
-            let (key, place) = (self.key(file), self.named(file));
+            let place = self.named(file);
             let Some(end) = offset
                 .checked_add(len)
                 .filter(|&end| end <= self.size(file))
@@ -810,10 +856,7 @@ impl Source for Stored {
                     self.size(file)
                 )));
             };
-            let reader = self.0.store.operator.reader(&key).await;
-            let body = Body::of(reader, offset..end, place, self.0.store.refused).await?;
-            let body: Box<dyn Reader> = Box::new(body);
-            Ok(body)
+            self.reader(file, offset..end).await
         })
     }
 }

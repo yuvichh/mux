@@ -1,6 +1,7 @@
 //! A destination listing with the identities needed to keep an old file
 //! or remove an extra one. Never delete recursively by prefix.
 
+use crate::native::{Item, Native, split};
 use crate::objects::failure;
 use crate::{Store, join, prefix};
 use model::artifact::{
@@ -10,7 +11,7 @@ use model::artifact::{
 use model::filter::Selection;
 use model::listing::{self, Listed};
 use model::mirror;
-use model::place::Failure;
+use model::place::{Failure, Precision};
 use opendal::{ErrorKind, Metadata};
 use std::collections::{HashMap, HashSet};
 
@@ -21,11 +22,7 @@ enum Version {
         size: u64,
         time: Option<Timestamp>,
     },
-    Drive {
-        id: String,
-        version: Option<String>,
-        sha256: Option<FileDigest>,
-    },
+    Drive(Item),
 }
 
 impl Version {
@@ -34,13 +31,6 @@ impl Version {
             tag: meta.etag().map(str::to_owned),
             size: meta.content_length(),
             time: meta.last_modified().map(crate::objects::time),
-        }
-    }
-    fn drive(item: &crate::drive::Item) -> Self {
-        Self::Drive {
-            id: item.id.clone(),
-            version: item.version.clone(),
-            sha256: item.sha256(),
         }
     }
 }
@@ -115,25 +105,18 @@ impl Store {
         }
         let mut listed = Vec::new();
         let mut exists = root.is_empty();
-        if let Some(drive) = &self.drive {
-            let id = if root.is_empty() {
-                drive
-                    .directory("", false)
-                    .await?
-                    .ok_or_else(unsafe_listing)?
-            } else {
-                let Some(item) = drive.find(root).await? else {
-                    return Ok(inventory);
-                };
-                if !item.folder() {
-                    inventory.single(name, item.size()?, item.modified(), Version::drive(&item))?;
-                    return Ok(inventory);
-                }
-                item.id
+        if let Some(native) = &self.native {
+            let Some(top) = native.stat(root).await? else {
+                return Ok(inventory);
             };
+            if !top.folder {
+                let size = top.size.ok_or_else(unsafe_listing)?;
+                inventory.single(name, size, top.modified, Version::Drive(top))?;
+                return Ok(inventory);
+            }
             exists = true;
             inventory
-                .list_drive(drive, id, &mut listed, selection)
+                .list_drive(&**native, top, &mut listed, selection)
                 .await?;
         } else {
             let one = if root.is_empty() {
@@ -254,69 +237,63 @@ impl Inventory {
     fn tag(&self, path: &str) -> Option<&str> {
         match self.versions.get(path)? {
             Version::Bucket { tag, .. } => tag.as_deref(),
-            Version::Drive { .. } => None,
+            Version::Drive(_) => None,
         }
     }
 
     async fn list_drive(
         &mut self,
-        drive: &crate::drive::Drive,
-        id: String,
+        native: &dyn Native,
+        top: Item,
         listed: &mut Vec<Listed>,
         selection: &mut Selection,
     ) -> Result<(), Failure> {
-        let mut todo = vec![(String::new(), id)];
+        let mut todo = vec![(String::new(), top)];
         let mut visited = HashSet::new();
-        while let Some((dir, id)) = todo.pop() {
-            if !visited.insert(id.clone()) {
+        while let Some((dir, folder)) = todo.pop() {
+            if !visited.insert(folder.id.clone()) {
                 return Err(unsafe_listing());
             }
-            for item in drive.children(&id, None).await? {
+            for item in native.children(&folder, &join(&self.root, &dir)).await? {
                 if !is_safe_component(&item.name) {
                     return Err(unsafe_listing());
                 }
                 let path = join(&dir, &item.name);
                 if path.eq_ignore_ascii_case(mirror::TRASH) {
-                    if path == mirror::TRASH && item.folder() {
+                    if path == mirror::TRASH && item.folder {
                         continue;
                     }
                     return Err(unsafe_listing());
                 }
-                if selection.skip(&path, item.folder()) {
+                if selection.skip(&path, item.folder) {
                     continue;
                 }
-                if item.folder() {
-                    if self
-                        .versions
-                        .insert(path.clone(), Version::drive(&item))
-                        .is_some()
-                    {
-                        return Err(unsafe_listing());
-                    }
+                if item.folder {
                     listed.push(Listed {
                         path: prefix(&path),
                         size: 0,
                         modified: None,
                     });
-                    todo.push((path, item.id));
+                    todo.push((path.clone(), item.clone()));
                 } else {
-                    let size = item.size()?;
-                    let modified = item.modified();
-                    if selection.skip_file(&path, size, modified) {
+                    let size = item.size.ok_or_else(|| {
+                        Failure::Fatal(format!(
+                            "{} is not a binary file. Choose a different name or move the item \
+                             before syncing.",
+                            self.store.named(&join(&self.root, &path))
+                        ))
+                    })?;
+                    if selection.skip_file(&path, size, item.modified) {
                         continue;
                     }
-                    if self
-                        .versions
-                        .insert(path.clone(), Version::drive(&item))
-                        .is_some()
-                    {
-                        return Err(unsafe_listing());
-                    }
                     listed.push(Listed {
-                        path,
+                        path: path.clone(),
                         size,
-                        modified,
+                        modified: item.modified,
                     });
+                }
+                if self.versions.insert(path, Version::Drive(item)).is_some() {
+                    return Err(unsafe_listing());
                 }
             }
         }
@@ -354,14 +331,31 @@ impl Inventory {
 
     /// Whether the store has real directories.
     pub fn directories(&self) -> bool {
-        self.store.drive.is_some() || self.store.dav.is_some()
+        self.store.native.is_some() || self.store.dav.is_some()
+    }
+
+    /// How finely the store keeps the time of a file.
+    pub fn precision(&self) -> Precision {
+        match &self.store.native {
+            Some(native) => native.precision(),
+            None if self.store.dav.is_some() => Precision::Seconds,
+            None => Precision::Nanoseconds,
+        }
+    }
+
+    /// The item listed at `path` in a drive.
+    fn item(&self, path: &str) -> Result<&Item, Failure> {
+        match self.versions.get(path) {
+            Some(Version::Drive(item)) => Ok(item),
+            _ => Err(unsafe_listing()),
+        }
     }
 
     /// Provider-supplied digest for `path`, if known without downloading bytes
     /// (for example Google Drive's `sha256Checksum`).
     pub fn digest(&self, path: &str) -> Option<FileDigest> {
         match self.versions.get(path)? {
-            Version::Drive { sha256, .. } => *sha256,
+            Version::Drive(item) => item.digest,
             Version::Bucket { .. } => None,
         }
     }
@@ -376,11 +370,9 @@ impl Inventory {
         let end = offset
             .checked_add(u64::from(len))
             .ok_or_else(|| Failure::Fatal("Byte range overflow while reading object.".into()))?;
-        if let Some(drive) = &self.store.drive {
-            let Some(Version::Drive { id, .. }) = self.versions.get(path) else {
-                return Err(unsafe_listing());
-            };
-            return drive.read_range(id, offset, len).await;
+        if let Some(native) = &self.store.native {
+            let place = self.store.named(&key);
+            return native.read_at(self.item(path)?, offset, len, place).await;
         }
         let mut read = self.store.operator.read_with(&key).range(offset..end);
         if self.store.dav.is_some()
@@ -397,8 +389,8 @@ impl Inventory {
     /// Checks the item against the listing before a destructive operation.
     async fn unchanged(&self, path: &str) -> Result<String, Failure> {
         let key = join(&self.root, path);
-        let current = if let Some(drive) = &self.store.drive {
-            drive.find(&key).await?.as_ref().map(Version::drive)
+        let current = if let Some(native) = &self.store.native {
+            native.stat(&key).await?.map(Version::Drive)
         } else {
             self.store.stat(&key).await?.as_ref().map(Version::bucket)
         };
@@ -423,11 +415,9 @@ impl Inventory {
                 .transfer(&self.store, "COPY", &key, to, self.tag(path))
                 .await;
         }
-        if let Some(drive) = &self.store.drive {
-            let Some(Version::Drive { id, .. }) = self.versions.get(path) else {
-                return Err(unsafe_listing());
-            };
-            return drive.backup(id, to).await;
+        if let Some(native) = &self.store.native {
+            native.mkdir(split(to).0).await?;
+            return native.copy(self.item(path)?, &key, to).await;
         }
         self.store.operator.copy(&key, to).await.map_err(|e| {
             failure(
@@ -440,7 +430,7 @@ impl Inventory {
         Ok(())
     }
 
-    /// Removes just the listed object, or an empty Drive directory.
+    /// Removes just the listed object, or an empty folder of a drive.
     ///
     /// # Errors
     ///
@@ -457,25 +447,23 @@ impl Inventory {
                 .delete(&self.unchanged(path).await?, self.tag(path))
                 .await;
         }
-        if directory && self.store.drive.is_none() {
+        if directory && self.store.native.is_none() {
             return Ok(());
         }
-        if let Some(drive) = &self.store.drive {
-            let Some(Version::Drive { id, .. }) = self.versions.get(path) else {
-                return Err(unsafe_listing());
-            };
+        if let Some(native) = &self.store.native {
+            let (item, key) = (self.item(path)?, join(&self.root, path));
             if directory {
-                let item = drive
-                    .find(&join(&self.root, path))
-                    .await?
-                    .ok_or_else(unsafe_listing)?;
-                if item.id != *id || !item.folder() || !drive.children(id, None).await?.is_empty() {
+                let now = native.stat(&key).await?.ok_or_else(unsafe_listing)?;
+                if now.id != item.id
+                    || !now.folder
+                    || !native.children(&now, &key).await?.is_empty()
+                {
                     return Err(unsafe_listing());
                 }
             } else {
                 self.unchanged(path).await?;
             }
-            return drive.remove(id, trash).await;
+            return native.delete(item, &key, trash).await;
         }
         let key = self.unchanged(path).await?;
         self.store

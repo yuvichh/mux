@@ -94,15 +94,16 @@ against its digests, with the logins `docker login` left.
 mux get 'oci://alpine:3.20?platform=linux/arm64'
 ```
 
-Copy to Google Drive or [WebDAV](docs/commands.md#webdav), sync to SSH or cloud folders, and inspect files before
-copying. The [command reference](docs/commands.md#to-google-drive) covers
+Copy to Google Drive, Dropbox, OneDrive or [WebDAV](docs/commands.md#webdav),
+sync to SSH or cloud folders, and inspect files before copying. The
+[command reference](docs/commands.md#to-a-drive) covers
 credentials, staging space and resuming an interrupted upload.
 
 ```sh
 mux ls gdrive://Projects
-mux cp ./notes.txt gdrive://Projects/
+mux cp ./notes.txt dropbox://Projects/
 mux cp ./project gdrive://Backups/ --exclude target/ --exclude .git/ --dry-run
-mux sync ./photos gdrive://Photos --dry-run
+mux sync ./photos onedrive://Photos --dry-run
 mux sync ./site server:/srv/site --dry-run
 mux sync ./photos gdrive://Photos --two-way --dry-run
 mux check ./photos gdrive://Photos

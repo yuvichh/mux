@@ -45,9 +45,15 @@ struct Provider {
     scopes: [&'static str; 2],
     /// What else the page is told.
     more: &'static [(&'static str, &'static str)],
-    /// Whether a client of it has a secret.
+    /// Whether a client of it has to have a secret.
     has_secret: bool,
+    /// Where the browser is sent back to, before and after the port. One
+    /// drive takes any port, and another only an address it was told of.
+    back: (&'static str, u16, &'static str),
 }
+
+/// The drives that can be signed in to, by the scheme of places in them.
+pub const DRIVES: [&str; 3] = ["gdrive", "dropbox", "onedrive"];
 
 fn provider(scheme: &str) -> Option<Provider> {
     match scheme {
@@ -66,6 +72,40 @@ fn provider(scheme: &str) -> Option<Provider> {
             // token that lasts.
             more: &[("access_type", "offline"), ("prompt", "consent")],
             has_secret: true,
+            back: ("http://127.0.0.1:", 0, ""),
+        }),
+        "dropbox" => Some(Provider {
+            scheme: "dropbox",
+            name: "Dropbox",
+            prefix: "MUX_DROPBOX_",
+            authorize: "https://www.dropbox.com/oauth2/authorize".into(),
+            token: "https://api.dropboxapi.com/oauth2/token".into(),
+            revoke: None,
+            scopes: [
+                "account_info.read files.metadata.read files.metadata.write files.content.read \
+                 files.content.write",
+                "account_info.read files.metadata.read files.content.read",
+            ],
+            more: &[("token_access_type", "offline")],
+            has_secret: false,
+            // Dropbox knows an address letter by letter. This is the one an
+            // app that was made for rclone has too.
+            back: ("http://localhost:", 53682, "/"),
+        }),
+        "onedrive" => Some(Provider {
+            scheme: "onedrive",
+            name: "OneDrive",
+            prefix: "MUX_ONEDRIVE_",
+            authorize: "https://login.microsoftonline.com/common/oauth2/v2.0/authorize".into(),
+            token: "https://login.microsoftonline.com/common/oauth2/v2.0/token".into(),
+            revoke: None,
+            scopes: [
+                "Files.ReadWrite offline_access",
+                "Files.Read offline_access",
+            ],
+            more: &[],
+            has_secret: false,
+            back: ("http://localhost:", 0, ""),
         }),
         _ => None,
     }
@@ -75,7 +115,8 @@ fn named(scheme: &str) -> Result<Provider, Failure> {
     let bare = scheme.split(':').next().unwrap_or(scheme);
     provider(bare).ok_or_else(|| {
         Failure::Fatal(format!(
-            "There is no signing in to {bare:?}. `mux login gdrive` signs in to Google Drive."
+            "There is no signing in to {bare:?}. The drives are {}.",
+            DRIVES.join(", ")
         ))
     })
 }
@@ -134,12 +175,25 @@ impl Book {
         };
         written().map_err(|e| self.cannot("written", &e))
     }
+
+    fn renew(&self, scheme: &str, old: &str, new: &str) {
+        let is_old = |kept: &Kept| kept.refresh_token == old;
+        let all = self.read().unwrap_or_default();
+        if all.get(scheme).is_some_and(is_old) {
+            let _ = self.change(|all| {
+                if let Some(kept) = all.get_mut(scheme).filter(|kept| is_old(kept)) {
+                    new.clone_into(&mut kept.refresh_token);
+                }
+            });
+        }
+    }
 }
 
 /// What an earlier sign-in says under the name of a variable, for a drive
 /// that the environment itself gives no token for.
 pub(crate) fn kept(name: &str, said: impl Fn(&str) -> Option<String>) -> Option<String> {
-    let provider = provider("gdrive").filter(|p| name.starts_with(p.prefix))?;
+    let mut all = DRIVES.into_iter().filter_map(provider);
+    let provider = all.find(|p| name.starts_with(p.prefix))?;
     let given = |what: &str| said(&format!("{}{what}", provider.prefix)).is_some();
     if given("ACCESS_TOKEN") || given("REFRESH_TOKEN") {
         return None;
@@ -151,6 +205,15 @@ pub(crate) fn kept(name: &str, said: impl Fn(&str) -> Option<String>) -> Option<
         "CLIENT_ID" => Some(kept.client_id),
         "CLIENT_SECRET" => kept.client_secret,
         _ => None,
+    }
+}
+
+/// Keeps the newer token of a drive that gives another each time, if the
+/// `old` one is what is kept. The old one is good for a while yet, so if
+/// this cannot be written nothing is lost now.
+pub(crate) fn renewed(scheme: &str, old: &str, new: &str) {
+    if let Some(book) = Book::usual() {
+        book.renew(scheme, old, new);
     }
 }
 
@@ -233,9 +296,11 @@ impl SignIn {
         let cannot = |e: std::io::Error| {
             Failure::Fatal(format!("Cannot wait for the browser on this machine: {e}"))
         };
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await.map_err(cannot)?;
+        let (before, port, after) = provider.back;
+        let listener = TcpListener::bind(("127.0.0.1", port)).await;
+        let listener = listener.map_err(cannot)?;
         let port = listener.local_addr().map_err(cannot)?.port();
-        let back = format!("http://127.0.0.1:{port}");
+        let back = format!("{before}{port}{after}");
         let (state, verifier) = (random()?, random()?);
         let challenge = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
         let mut page = Url::parse(&provider.authorize)
@@ -361,7 +426,7 @@ impl SignIn {
             // One that says nothing does not keep the others waiting long.
             let asked = tokio::time::timeout(Duration::from_secs(5), target(&mut socket)).await;
             let Ok(Some(target)) = asked else { continue };
-            let answer = self.read(&format!("{}{target}", self.back));
+            let answer = self.read(&format!("http://localhost{target}"));
             let (status, says) = match &answer {
                 Some(Answer::Code(_)) => ("200 OK", "mux has what it needs. You can close this."),
                 Some(Answer::No(_)) => ("200 OK", "mux was not let in. You can close this."),
