@@ -540,7 +540,9 @@ dependencies = [
 name = "cloud"
 version = "0.5.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
+ "dirs",
  "engine",
  "fs",
  "futures-core",

@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Sign in to Google Drive with `mux login gdrive`: allow mux in the browser
+  once, and `gdrive://` works from then on, also from a scheduled job. Paste
+  the address back for a machine with no browser. `mux logout gdrive` takes
+  it back (#215).
 - Send a file to a web address with `mux cp FILE https://…`, from any place
   mux reads and from standard input: a signed upload address, or a server
   that takes `PUT`. A file with a digest is checked before any of it is

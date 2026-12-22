@@ -56,7 +56,9 @@ impl Trial {
             .env("AWS_ENDPOINT_URL", self.bucket.endpoint())
             .env("MUX_STAGING", self.path("staging"))
             .env("AWS_SHARED_CREDENTIALS_FILE", self.path("no-credentials"))
-            .env("AWS_CONFIG_FILE", self.path("no-config"));
+            .env("AWS_CONFIG_FILE", self.path("no-config"))
+            // Never the drive of whoever runs the tests.
+            .env("MUX_LOGINS", self.path("no-logins"));
         for name in [
             "MUX_GDRIVE_ACCESS_TOKEN",
             "MUX_GDRIVE_REFRESH_TOKEN",
@@ -283,6 +285,24 @@ async fn what_is_not_in_a_bucket_ends_with_3_and_what_cannot_be_asked_of_one_wit
         .await;
     assert_eq!(to_a_drive.status.code(), Some(1), "{}", said(&to_a_drive));
     assert!(said(&to_a_drive).contains("MUX_GDRIVE_ACCESS_TOKEN"));
+    assert!(said(&to_a_drive).contains("mux login gdrive"));
+}
+
+/// Signing in needs a client to ask as, and signing out of nothing is said
+/// and is no failure.
+#[tokio::test(flavor = "multi_thread")]
+async fn signing_in_without_a_client_and_out_of_nothing_is_said() {
+    let trial = Trial::new().await;
+    let mut signing = trial.command(&["login", "gdrive"]);
+    signing.env_remove("MUX_GDRIVE_CLIENT_ID");
+    let refused = signing.output().unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{}", said(&refused));
+    assert!(said(&refused).contains("MUX_GDRIVE_CLIENT_ID"));
+    let out = trial.mux(&["--json", "logout", "gdrive"], &[]).await;
+    let line = r#"{"v":1,"event":"signed_out","drive":"gdrive","everywhere":false}"#;
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), line);
+    let odd = trial.mux(&["login", "s3"], &[]).await;
+    assert_eq!(odd.status.code(), Some(2), "{}", said(&odd));
 }
 
 impl Trial {

@@ -431,9 +431,10 @@ pub(crate) fn before(place: &Cloud) -> String {
 }
 
 /// What the environment of this process says under `name`, if it says
-/// anything.
+/// anything, and otherwise what `mux login` kept of it.
 pub(crate) fn from_the_environment(name: &str) -> Option<String> {
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+    let said = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    said(name).or_else(|| crate::login::kept(name, said))
 }
 
 /// Whether requests are signed with a key.
@@ -458,7 +459,7 @@ const GCS_REFUSED: &str = "A key is read from the file GOOGLE_APPLICATION_CREDEN
      from what `gcloud auth application-default login` leaves on this machine.";
 const AZURE_REFUSED: &str = "The account is read from AZURE_STORAGE_ACCOUNT, and its key from \
      AZURE_STORAGE_KEY or a token from AZURE_STORAGE_SAS_TOKEN, as `az` reads them.";
-pub(crate) const DRIVE_REFUSED: &str = "A token that is still good is needed in MUX_GDRIVE_ACCESS_TOKEN, \
+pub(crate) const DRIVE_REFUSED: &str = "Sign in with `mux login gdrive`. Or give a token that is still good in MUX_GDRIVE_ACCESS_TOKEN, \
      or a refresh token in MUX_GDRIVE_REFRESH_TOKEN with MUX_GDRIVE_CLIENT_ID and \
      MUX_GDRIVE_CLIENT_SECRET.";
 
