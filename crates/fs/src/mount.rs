@@ -1,7 +1,6 @@
 //! A read-only view of a source. Directory contents and inode numbers are
 //! fixed at mount time. Bytes are read on demand through the source.
 
-use super::folder::changed;
 use fuser::{
     AccessFlags, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, Generation, INodeNo,
     LockOwner, MountOption, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
@@ -11,7 +10,6 @@ use model::artifact::{Entry, EntryKind, Tree};
 use model::listing::nested::{Leads, Nested};
 use model::place::Source;
 use std::ffi::OsStr;
-use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,37 +19,6 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::Notify;
 
 const TTL: Duration = Duration::from_secs(1);
-
-/// Each lookup is relative to an already open directory. A path changed
-/// into a link after the listing must not redirect a mounted read.
-pub(super) fn open_below(root: &File, entry: &Entry) -> io::Result<File> {
-    use nix::errno::Errno;
-    use nix::fcntl::{OFlag, openat};
-    use nix::sys::stat::Mode;
-    let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
-    // Something else has the name now: a link, or a file for a folder.
-    let look = |parent: &File, name: &str, flags: OFlag| -> io::Result<File> {
-        match openat(parent, name, flags, Mode::empty()) {
-            Ok(opened) => Ok(opened.into()),
-            Err(Errno::ELOOP | Errno::ENOTDIR) => Err(changed()),
-            Err(error) => Err(error.into()),
-        }
-    };
-    let mut path = entry.path.rsplitn(2, '/');
-    let name = path.next().unwrap_or_default();
-    let mut parent = root.try_clone()?;
-    if let Some(dir) = path.next() {
-        for component in dir.split('/') {
-            parent = look(&parent, component, flags | OFlag::O_DIRECTORY)?;
-        }
-    }
-    let file = look(&parent, name, flags)?;
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() != entry.size() {
-        return Err(changed());
-    }
-    Ok(file)
-}
 
 struct View {
     nested: Nested,

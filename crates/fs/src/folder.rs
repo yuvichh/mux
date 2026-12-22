@@ -49,7 +49,7 @@ struct Inner {
     tree: Arc<Tree>,
     root: PathBuf,
     /// The directory opened for a long-lived, read-only mount.
-    #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pinned: Option<File>,
     /// A file is read only if it is still what was found when the folder
     /// was looked at.
@@ -160,11 +160,11 @@ impl Folder {
     pub fn for_serving(tree: Arc<Tree>, root: PathBuf, follows: bool) -> Result<Self> {
         let mut inner = Self::inner(tree, root, Start::Whole);
         inner.exact = true;
-        #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if !follows && !inner.tree.is_file() {
             inner.pinned = Some(pin(&inner.root)?);
         }
-        #[cfg(not(all(feature = "mount", any(target_os = "linux", target_os = "macos"))))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = follows;
         Ok(Self(Arc::new(inner), Restore::default()))
     }
@@ -275,7 +275,7 @@ impl Folder {
             skipped_acls: Mutex::default(),
             tree,
             root,
-            #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
             pinned: None,
             exact: false,
         }
@@ -927,7 +927,7 @@ impl Folder {
 
     /// Opens whichever file holds `file`'s bytes at the moment.
     fn open_file(&self, file: usize) -> Result<File> {
-        #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(dir) = &self.0.pinned {
             let entry = self
                 .0
@@ -936,7 +936,7 @@ impl Folder {
                 .get(file)
                 .filter(|e| e.is_file())
                 .ok_or_else(|| Error::other("Select a regular file in the mounted folder."))?;
-            return super::mount::open_below(dir, entry);
+            return open_below(dir, entry);
         }
         if self.is_in_place(file) {
             return File::open(self.final_path(file));
@@ -978,7 +978,7 @@ impl Folder {
 
 /// Opens the folder that is served or mounted, to reach what is in it from
 /// there, whatever becomes of its path.
-#[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn pin(root: &Path) -> Result<File> {
     use nix::fcntl::OFlag;
     use std::os::unix::fs::OpenOptionsExt;
@@ -988,8 +988,40 @@ fn pin(root: &Path) -> Result<File> {
         .open(root)
 }
 
+/// Each lookup is relative to an already open directory. A path changed
+/// into a link after the listing must not redirect a mounted read.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn open_below(root: &File, entry: &Entry) -> Result<File> {
+    use nix::errno::Errno;
+    use nix::fcntl::{OFlag, openat};
+    use nix::sys::stat::Mode;
+    let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
+    // Something else has the name now: a link, or a file for a folder.
+    let look = |parent: &File, name: &str, flags: OFlag| -> Result<File> {
+        match openat(parent, name, flags, Mode::empty()) {
+            Ok(opened) => Ok(opened.into()),
+            Err(Errno::ELOOP | Errno::ENOTDIR) => Err(changed()),
+            Err(error) => Err(error.into()),
+        }
+    };
+    let mut path = entry.path.rsplitn(2, '/');
+    let name = path.next().unwrap_or_default();
+    let mut parent = root.try_clone()?;
+    if let Some(dir) = path.next() {
+        for component in dir.split('/') {
+            parent = look(&parent, component, flags | OFlag::O_DIRECTORY)?;
+        }
+    }
+    let file = look(&parent, name, flags)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() != entry.size() {
+        return Err(changed());
+    }
+    Ok(file)
+}
+
 /// What is there is not what was found when the folder was looked at.
-pub(super) fn changed() -> Error {
+fn changed() -> Error {
     Error::new(
         ErrorKind::StaleNetworkFileHandle,
         "the file has changed since the folder was listed",
