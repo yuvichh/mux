@@ -3445,6 +3445,7 @@ version = "0.5.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-util",
  "httpdate",
  "model",
  "reqwest",
@@ -3454,6 +3455,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

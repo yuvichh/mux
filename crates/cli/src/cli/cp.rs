@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 mod pipe;
+#[cfg(feature = "web")]
+mod upload;
 
 #[derive(clap::Args)]
 pub(super) struct Args {
@@ -177,6 +179,11 @@ pub(super) async fn run(args: Args, json: bool, key: Option<&Path>) -> anyhow::R
             return pipe::output(&args, &sources[0], json, key).await;
         }
     }
+    #[cfg(feature = "web")]
+    if let Location::Web(address) = &to {
+        pipe::validate(&args, &sources, &to)?;
+        return upload::run(&args, &sources, address, json, key).await;
+    }
     if to == Location::Serve {
         return offer(args, json, key).await;
     }
@@ -224,7 +231,7 @@ async fn copy_places(
             _ => {
                 return misuse(format!(
                     "`cp` cannot copy from {} to {written}. It copies into a folder, to a \
-                     machine reached by SSH, to cloud storage, or to `peer:`, which offers a file \
+                     machine reached by SSH, to cloud storage, to a web address, or to `peer:`, which offers a file \
                      or a folder to other machines.",
                     source.in_a_message()
                 ));
@@ -1449,6 +1456,32 @@ impl Copy<'_> {
     }
 }
 
+/// Says that a file of `bytes` was sent to the web address `to`.
+#[cfg(feature = "web")]
+fn say_sent(json: bool, to: &str, bytes: u64, checked: &str, started: Instant) {
+    if json {
+        tell::say(&Line::Done {
+            path: to,
+            bytes,
+            checked,
+            fetched: bytes,
+            kept: 0,
+            skipped_links: None,
+            skipped_owners: None,
+            skipped_acls: None,
+        });
+        return;
+    }
+    let elapsed = started.elapsed();
+    println!("{to}\t{bytes}\t{checked}");
+    eprintln!(
+        "sent     {to}  ({} in {:.1}s, {}, {checked})",
+        ui::bytes(bytes),
+        elapsed.as_secs_f64(),
+        ui::rate(bytes, elapsed),
+    );
+}
+
 /// Where a copy goes, as `cp` has it: into `to` if that is a folder or is
 /// written as one, under the name the source has. And otherwise at `to`
 /// itself, which is then the name the copy is given.
@@ -1524,7 +1557,7 @@ impl Shown {
     /// The same for a copy to another machine or to a store, where `before`
     /// is what the folder it goes into is written as, before the name of
     /// what is put in it.
-    #[cfg(any(feature = "ssh", feature = "cloud"))]
+    #[cfg(any(feature = "ssh", feature = "cloud", feature = "web"))]
     pub(super) fn there(json: bool, from: &str, to: &str, before: &str) -> Self {
         let shown = Self::new(json, from, to, Path::new(""));
         match shown {
@@ -1544,7 +1577,7 @@ impl Shown {
         }
     }
 
-    #[cfg(any(feature = "cloud", feature = "ssh"))]
+    #[cfg(any(feature = "cloud", feature = "ssh", feature = "web"))]
     pub(super) fn exact(json: bool, from: &str, to: &str) -> Self {
         Self::there(json, from, to, "")
     }
