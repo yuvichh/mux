@@ -121,8 +121,9 @@ fn ask_helper(helper: &str, registry: &str, patience: Duration) -> Option<Login>
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    // Taken, so that it is closed once it is written.
-    let written = asked.stdin.take()?.write_all(key.as_bytes());
+    // Taken, so that it is closed once it is written. A program that keeps
+    // one login may answer without reading which is asked for.
+    let _ = asked.stdin.take()?.write_all(key.as_bytes());
     let mut answer = asked.stdout.take()?;
     let (said, heard) = mpsc::channel();
     std::thread::spawn(move || {
@@ -141,7 +142,7 @@ fn ask_helper(helper: &str, registry: &str, patience: Duration) -> Option<Login>
     }
     let done = asked.wait().ok()?;
     let answer = answer.ok()?.ok()?;
-    if written.is_err() || !done.success() {
+    if !done.success() {
         return None;
     }
     let kept: Kept = serde_json::from_slice(&answer).ok()?;
@@ -219,18 +220,23 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let program = tmp.path().join("helper");
-        let helper = |script: &str, patience: u64| {
+        let ask = |script: &str, registry: &str, patience: u64| {
             std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
             let mode = std::fs::Permissions::from_mode(0o755);
             std::fs::set_permissions(&program, mode).unwrap();
             let started = std::time::Instant::now();
             let program = program.to_str().unwrap();
-            let login = ask_helper(program, "ghcr.io", Duration::from_secs(patience));
+            let login = ask_helper(program, registry, Duration::from_secs(patience));
             (login, started.elapsed())
         };
+        let helper = |script: &str, patience: u64| ask(script, "ghcr.io", patience);
         let kept = r#"echo '{"Username":"<token>","Secret":"refresh"}'"#;
         // A system may look a new program over before it runs it.
         assert!(helper(kept, 60).0 == Some(Login::Identity("refresh".into())));
+        // More than a pipe holds, so that what is asked is still being
+        // written when this program, which does not read it, is done.
+        let long = "r".repeat(1024 * 1024);
+        assert!(ask(kept, &long, 60).0 == Some(Login::Identity("refresh".into())));
         assert!(helper("exit 1", 60).0.is_none());
         let (login, took) = helper("exec sleep 600", 1);
         assert!(login.is_none());
