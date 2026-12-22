@@ -219,23 +219,23 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
         let program = tmp.path().join("helper");
-        let helper = |script: &str| {
+        let helper = |script: &str, patience: u64| {
             std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
             let mode = std::fs::Permissions::from_mode(0o755);
             std::fs::set_permissions(&program, mode).unwrap();
             let started = std::time::Instant::now();
             let program = program.to_str().unwrap();
-            let login = ask_helper(program, "ghcr.io", Duration::from_secs(5));
+            let login = ask_helper(program, "ghcr.io", Duration::from_secs(patience));
             (login, started.elapsed())
         };
-        let started = std::time::Instant::now();
         let kept = r#"echo '{"Username":"<token>","Secret":"refresh"}'"#;
-        assert!(helper(kept).0 == Some(Login::Identity("refresh".into())));
-        assert!(helper("exit 1").0.is_none());
-        let (login, took) = helper("exec sleep 600");
+        // A system may look a new program over before it runs it.
+        assert!(helper(kept, 60).0 == Some(Login::Identity("refresh".into())));
+        assert!(helper("exit 1", 60).0.is_none());
+        let (login, took) = helper("exec sleep 600", 1);
         assert!(login.is_none());
-        assert!(took >= Duration::from_secs(5), "{took:?}");
-        assert!(started.elapsed() < Duration::from_secs(60));
+        assert!(took >= Duration::from_secs(1), "{took:?}");
+        assert!(took < Duration::from_secs(300), "{took:?}");
     }
 
     #[test]
