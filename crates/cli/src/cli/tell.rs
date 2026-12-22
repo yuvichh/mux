@@ -193,6 +193,19 @@ pub(super) enum Line<'a> {
         read_only: bool,
         allow_other: bool,
     },
+    /// `mux serve` answers from now on.
+    #[cfg_attr(
+        not(feature = "web"),
+        allow(dead_code, reason = "this build has no HTTP")
+    )]
+    Serving {
+        place: &'a str,
+        url: &'a str,
+        /// A name and a password are asked for.
+        login: bool,
+        /// Other machines may reach it.
+        open: bool,
+    },
     Protocol {
         scheme: &'a str,
         reads: bool,
@@ -479,7 +492,7 @@ mod tests {
         lines
     }
 
-    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 17] {
+    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 18] {
         [
             Line::Entry {
                 path,
@@ -542,6 +555,12 @@ mod tests {
                 place: source,
                 path,
             },
+            Line::Serving {
+                place: source,
+                url: "http://127.0.0.1:8080/",
+                login: false,
+                open: false,
+            },
         ]
     }
 
@@ -575,6 +594,7 @@ mod tests {
             Line::Id { .. } => 22,
             Line::Error { .. } => 26,
             Line::Excluded { .. } => 27,
+            Line::Serving { .. } => 28,
             Line::SignIn { .. } => 23,
             Line::SignedIn { .. } => 24,
             Line::SignedOut { .. } => 25,
@@ -631,7 +651,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=27).collect::<Vec<_>>(),
+            (0..=28).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

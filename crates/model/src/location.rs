@@ -436,7 +436,7 @@ fn file_url_path(rest: &str) -> Result<String> {
 
 /// Replaces each `%XX` with the byte it stands for. `None` if an escape is
 /// cut short or not hex, or if the bytes are not UTF-8.
-pub(crate) fn percent_decode(text: &str) -> Option<String> {
+pub fn percent_decode(text: &str) -> Option<String> {
     let mut out = Vec::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('%') {

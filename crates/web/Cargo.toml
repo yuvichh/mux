@@ -1,6 +1,6 @@
 [package]
 name = "web"
-description = "Web addresses for mux: HTTP and HTTPS as a place to read from"
+description = "Web addresses for mux: HTTP and HTTPS as a place to read from, and a place shown over HTTP"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -13,6 +13,9 @@ base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 httpdate.workspace = true
+# What `mux serve` answers with.
+hyper.workspace = true
+hyper-util.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 ring.workspace = true
 serde.workspace = true

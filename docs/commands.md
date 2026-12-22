@@ -984,6 +984,54 @@ mux mount gdrive://Projects ./mnt
 These commands read local, SSH and cloud places. A web address can stand
 for a file. Fetch a ticket first with `mux get`.
 
+## `mux serve`
+
+```console
+$ mux serve ./photos
+Serving ./photos at http://127.0.0.1:8080/ read-only. Press Ctrl-C to stop.
+```
+
+`mux serve PLACE` shows a file or a folder over HTTP until Ctrl-C, in builds
+after 0.5.0. The place is any that `mux ls` reads: on this machine, on one
+reached by SSH, in a bucket, in a drive, on the Hugging Face Hub.
+
+```sh
+mux serve gdrive://Films
+mux serve server:/srv/site --exclude '*.key'
+MUX_SERVE_LOGIN=ann:secret mux serve ./photos --address :8080
+```
+
+- **A browser** shows each folder as a page of links, or as its own
+  `index.html` if it has one. Films can be skipped through.
+- **A program that fetches files** gets parts of them, carries on with one
+  that was cut off, and is told whether what it holds is still right.
+  Where the place gives a SHA-256, it is sent along, and `mux get` of the
+  address says `verified`.
+- **A file manager** opens the same address as a WebDAV folder. In the Finder
+  that is Go, Connect to Server. With `MUX_WEBDAV_ENDPOINT` set to it, mux
+  reads the whole folder as [`webdav://`](#webdav).
+- Nothing can be changed through it.
+
+| Flag | |
+| --- | --- |
+| `--address <ADDRESS>` | Where to answer: a port, an address of this machine, or both. The default is `8080`, which only this machine reaches. `:8080` is reached from any. `0` takes a port that is free. |
+| `-L`, `--copy-links` | Follow symbolic links on local and SSH sources. |
+| `--include`, `--exclude`, `--exclude-from` | Show only some of a folder: see [Filter a folder](#filter-a-folder). What is left out cannot be fetched either. |
+
+**Who can read it.** Without `--address`, only this machine, and a web page
+from elsewhere cannot make your browser read it. With `--address :8080`, any
+machine that reaches this one. Set `MUX_SERVE_LOGIN` to `name:password` to let
+in only those who know both. They travel in the clear, as the files do: on a
+network you do not trust, put a server that speaks TLS in front, such as
+Caddy or nginx.
+
+**What is shown is what is there.** The place is listed again when someone
+asks and the listing is older than a second, or than ten times what it took
+to make. A file that has changed since is looked up again before it is sent.
+A link inside the folder is followed. One that leads out of it is not there,
+and WebDAV leaves out a link to a folder, because a program that goes through
+all folders could go round for ever.
+
 ## `mux sync`
 
 ```console
@@ -1331,6 +1379,7 @@ field away or changes what one means.
 | `hash` | A digest from `mux hash`. | `path`, `digest` |
 | `comparison` | A path compared by `mux check`. | `path`, `equal` |
 | `mounted` | The filesystem is ready. | `place`, `path`, `read_only`, `allow_other` |
+| `serving` | `mux serve` answers from now on. | `place`, `url`, `login`: whether a name and a password are asked for, and `open`: whether other machines may reach it |
 | `protocol` | One row from `mux protocols`. | `scheme`, `reads`, `writes`, `about` |
 | `id` | The public node ID of this machine. | `node` |
 | `sign_in` | `mux login` waits for someone to open a page. | `drive`, `page` |

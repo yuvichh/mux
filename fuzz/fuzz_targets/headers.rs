@@ -5,6 +5,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use model::answer::{self, Answer, Asked};
+use model::object::Told;
 use web::headers::{self, Validator};
 
 fuzz_target!(|data: &[u8]| {
@@ -22,6 +24,17 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     let _ = headers::unsatisfied_total(text);
+    // Whatever part is asked for, what is sent of a file lies in it.
+    let asked = Asked {
+        range: headers::range(text),
+        only: Told::Unsaid,
+        held: Told::Unsaid,
+        rest_of: Told::Unsaid,
+    };
+    let size = text.len() as u64;
+    if let Answer::Part { offset, len } = answer::to(asked, size) {
+        assert!(len > 0 && offset + len <= size);
+    }
     let _ = headers::modified(text);
     let _ = headers::sha256(Some(left), Some(right));
     let _ = headers::sha256(Some(text), None);

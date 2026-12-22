@@ -20,6 +20,45 @@ set_option maxRecDepth 2048
 
 namespace model
 
+/-- [model::answer::Range]
+    Source: 'crates/model/src/answer.rs', lines 15:0-29:1
+    Visibility: public -/
+@[discriminant isize]
+inductive answer.Range where
+| Whole : answer.Range
+| From : Std.U64 → answer.Range
+| Between : Std.U64 → Std.U64 → answer.Range
+| Last : Std.U64 → answer.Range
+
+/-- [model::object::Told]
+    Source: 'crates/model/src/object.rs', lines 15:0-23:1
+    Visibility: public -/
+@[discriminant isize]
+inductive object.Told where
+| Unsaid : object.Told
+| Same : object.Told
+| Different : object.Told
+
+/-- [model::answer::Asked]
+    Source: 'crates/model/src/answer.rs', lines 35:0-46:1
+    Visibility: public -/
+structure answer.Asked where
+  range : answer.Range
+  «only» : object.Told
+  held : object.Told
+  rest_of : object.Told
+
+/-- [model::answer::Answer]
+    Source: 'crates/model/src/answer.rs', lines 50:0-66:1
+    Visibility: public -/
+@[discriminant isize]
+inductive answer.Answer where
+| Whole : answer.Answer
+| Part : Std.U64 → Std.U64 → answer.Answer
+| Held : answer.Answer
+| Refused : answer.Answer
+| Outside : answer.Answer
+
 /-- [model::artifact::bitfield::Bitfield]
     Source: 'crates/model/src/artifact/bitfield.rs', lines 14:0-17:1
     Visibility: public -/
@@ -156,15 +195,6 @@ inductive mirror.step.Step where
 | Touch : mirror.step.Step
 | Remove : mirror.step.Step
 | Blocked : mirror.step.Step
-
-/-- [model::object::Told]
-    Source: 'crates/model/src/object.rs', lines 15:0-23:1
-    Visibility: public -/
-@[discriminant isize]
-inductive object.Told where
-| Unsaid : object.Told
-| Same : object.Told
-| Different : object.Told
 
 /-- [model::object::Here]
     Source: 'crates/model/src/object.rs', lines 39:0-46:1

@@ -18,13 +18,13 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
-struct Opened {
-    source: Arc<dyn Source>,
-    tree: Arc<Tree>,
-    known: Vec<Foreknown>,
+pub(super) struct Opened {
+    pub(super) source: Arc<dyn Source>,
+    pub(super) tree: Arc<Tree>,
+    pub(super) known: Vec<Foreknown>,
 }
 
-async fn open(
+pub(super) async fn open(
     text: &str,
     listing: Listing,
     rules: &Rules,

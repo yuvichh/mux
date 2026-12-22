@@ -544,6 +544,9 @@ pub(super) async fn sources(
     .await
 }
 
+/// What is left out of a folder.
+const ODD_FILES: &str = "special files, links that leave the folder, unfinished copies";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Listing {
     Available,
@@ -551,15 +554,35 @@ pub(super) enum Listing {
     Resuming,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Mount,
+    /// To be read as long as `mux serve` runs. The place is then listed
+    /// `again` and again, and what was said the first time is not repeated.
+    #[cfg(feature = "web")]
+    Serve {
+        again: bool,
+    },
 }
 
 impl Listing {
     fn refuses(self, skipped: usize, unfinished: usize) -> bool {
         match self {
             Self::Available => false,
+            #[cfg(feature = "web")]
+            Self::Serve { .. } => false,
             Self::Complete => skipped > 0,
             _ => skipped > unfinished,
         }
+    }
+
+    /// Says how many things were left out, and `why`.
+    fn note(self, left_out: usize, why: &str) {
+        #[cfg(feature = "web")]
+        if self == (Self::Serve { again: true }) {
+            return;
+        }
+        eprintln!(
+            "note: left out {} that cannot be copied ({why})",
+            ui::plural(left_out, "thing")
+        );
     }
 }
 
@@ -663,10 +686,7 @@ async fn on_another_machine(
                 "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
             );
         }
-        eprintln!(
-            "note: left out {} that cannot be copied (special files, links that leave the folder, unfinished copies)",
-            ui::plural(found.skipped(), "thing")
-        );
+        mode.note(found.skipped(), ODD_FILES);
     }
     Ok(vec![Arc::new(found)])
 }
@@ -693,9 +713,9 @@ async fn in_a_store(
                 "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
             );
         }
-        eprintln!(
-            "note: left out {} that cannot be copied (names no folder can hold, two things of one name, documents with no bytes of their own)",
-            ui::plural(found.left_out(), "thing")
+        mode.note(
+            found.left_out(),
+            "names no folder can hold, two things of one name, documents with no bytes of their own",
         );
     }
     Ok(vec![Arc::new(found)])
@@ -756,15 +776,17 @@ async fn in_a_folder(
                 "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
             );
         }
-        eprintln!(
-            "note: left out {} that cannot be copied (special files, links that leave the folder, unfinished copies)",
-            ui::plural(scanned.skipped, "thing")
-        );
+        mode.note(scanned.skipped, ODD_FILES);
     }
     let tree = Arc::new(scanned.tree);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if mode == Listing::Mount {
         return Ok(vec![Arc::new(Folder::for_mount(tree, scanned.root)?)]);
+    }
+    #[cfg(feature = "web")]
+    if let Listing::Serve { .. } = mode {
+        let folder = Folder::for_serving(tree, scanned.root, selection.follow_links)?;
+        return Ok(vec![Arc::new(folder)]);
     }
     let folder = Folder::whole(tree, scanned.root);
     Ok(vec![Arc::new(folder)])

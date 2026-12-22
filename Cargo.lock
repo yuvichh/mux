@@ -5193,6 +5193,8 @@ dependencies = [
  "fs",
  "futures-util",
  "httpdate",
+ "hyper",
+ "hyper-util",
  "model",
  "reqwest",
  "ring",

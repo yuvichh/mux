@@ -16,6 +16,7 @@
 extern crate alloc;
 
 pub mod access;
+pub mod answer;
 pub mod artifact;
 pub mod assembly;
 pub mod code;

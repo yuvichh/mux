@@ -25,6 +25,12 @@ does nothing. These results assume accurate digest comparisons and
 faithful reads, writes and removals. They cover the decision for a single
 file. They do not cover filesystem operations or crash recovery.
 
+`Model/Answer.lean` proves what `mux serve` answers a request for a file
+with. The bytes sent are exactly those that were asked for and that the
+file has, a part never reaches past the end, and a client that wants the
+rest of a version that is gone is never sent a part of another. Reading
+the headers and comparing the versions they name is tested.
+
 `Model/HardLink.lean` proves exactly when each row of the version 2
 hard-link table is accepted. Both entry indices are in bounds, the target
 is earlier and is not the root, and the alias follows the previous alias.

@@ -14,6 +14,8 @@ mod page;
 mod probe;
 mod seed;
 mod send;
+#[cfg(feature = "web")]
+mod serve;
 mod sync;
 mod tell;
 mod ui;
@@ -350,6 +352,9 @@ enum Command {
         #[arg(long)]
         allow_other: bool,
     },
+    /// Show a place to browsers, and to programs that speak HTTP or WebDAV
+    #[cfg(feature = "web")]
+    Serve(serve::Args),
     /// Say what is at a place, without copying it
     Probe(probe::Args),
     /// Offer files or folders under a ticket: `send --ticket` under its
@@ -451,6 +456,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             folder,
             allow_other,
         } => files::mount(&place, &folder, allow_other, cli.json).await,
+        #[cfg(feature = "web")]
+        Command::Serve(args) => serve::run(args, cli.json).await,
         Command::Cp(args) => cp::run(args, cli.json, cli.key.as_deref()).await,
         Command::Probe(args) => probe::run(&args, cli.json, cli.key.as_deref()).await,
         Command::Sync(args) => sync::run(&args, cli.json, cli.key.as_deref()).await,

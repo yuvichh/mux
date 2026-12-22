@@ -10,6 +10,7 @@
 //! Nothing here touches a store: what a place lists is handed in.
 
 pub mod fate;
+pub mod nested;
 pub mod pinned;
 
 use crate::artifact::path::parent_len;
