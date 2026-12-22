@@ -1,6 +1,7 @@
 use crate::common::Store;
-use ::fs::{Trash, as_kept, index, measure, remove, scan, touch};
+use ::fs::{Folder, Trash, as_kept, index, measure, remove, scan, touch};
 use model::artifact::{EntryKind, EntryMetadata, MIN_CHUNK_SIZE, PART_SUFFIX, Timestamp, Tree};
+use model::place::{Arrived, Failure, Source};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -996,4 +997,69 @@ fn indexing_leaves_out_part_files() {
     let after = index(&root, MIN_CHUNK_SIZE, &|_| {}).unwrap();
     assert_eq!(after.artifact.content_id(), before.artifact.content_id());
     assert_eq!(after.skipped, before.skipped + 2);
+}
+
+/// A folder that is served gives a file only while it is what was found.
+#[tokio::test]
+async fn a_served_folder_gives_no_file_that_has_been_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = sample_tree(tmp.path());
+    for follows in [false, true] {
+        let file = root.join("nested/b.bin");
+        fs::write(&file, bytes(CS, 2)).unwrap();
+        let found = scan(&root, MIN_CHUNK_SIZE).unwrap();
+        let mut entries = found.tree.entries().iter();
+        let entry = entries.position(|entry| entry.path == "nested/b.bin");
+        let entry = entry.unwrap();
+        let folder = Folder::for_serving(Arc::new(found.tree), found.root, follows).unwrap();
+        let length = u64::from(MIN_CHUNK_SIZE);
+        let begun = folder.open(entry, 0, length).await.unwrap();
+        assert_eq!(folder.read(entry, 1, 3).await.unwrap(), bytes(CS, 2)[1..4]);
+
+        // Another file of the same size, with another time, in its place.
+        let other = root.join("other");
+        fs::write(&other, bytes(CS, 9)).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        let opened = fs::File::options().write(true).open(&other).unwrap();
+        opened.set_modified(later).unwrap();
+        drop(opened);
+        fs::rename(&other, &file).unwrap();
+        let changed = |failure| matches!(failure, Failure::Changed(_));
+        assert!(changed(folder.open(entry, 0, length).await.unwrap_err()));
+        assert!(changed(folder.read(entry, 0, 1).await.unwrap_err()));
+        // What had been opened is still the file it was.
+        let mut begun = begun;
+        let read = begun.read(MIN_CHUNK_SIZE, &Arrived::default()).await;
+        assert!(read.unwrap() == bytes(CS, 2));
+
+        // And one that is not there any more.
+        fs::remove_file(&file).unwrap();
+        let gone = folder.open(entry, 0, length).await.unwrap_err();
+        assert!(matches!(gone, Failure::Absent(_)), "{gone}");
+    }
+}
+
+/// A link that takes the place of a file or a folder after the listing
+/// leads whoever reads the folder nowhere else.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[tokio::test]
+async fn a_served_folder_follows_no_link_that_was_not_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = sample_tree(tmp.path());
+    let found = scan(&root, MIN_CHUNK_SIZE).unwrap();
+    let tree = Arc::new(found.tree);
+    let folder = Folder::for_serving(tree.clone(), found.root, false).unwrap();
+    // The same file, so that nothing but the link tells it apart.
+    let saved = tmp.path().join("saved");
+    fs::rename(root.join("nested"), &saved).unwrap();
+    std::os::unix::fs::symlink(&saved, root.join("nested")).unwrap();
+    let kept = tmp.path().join("a.bin");
+    fs::rename(root.join("a.bin"), &kept).unwrap();
+    std::os::unix::fs::symlink(&kept, root.join("a.bin")).unwrap();
+    for path in ["nested/b.bin", "nested/deep/c.bin", "a.bin"] {
+        let mut entries = tree.entries().iter();
+        let entry = entries.position(|entry| entry.path == path).unwrap();
+        let refused = folder.read(entry, 0, 1).await.unwrap_err();
+        assert!(matches!(refused, Failure::Changed(_)), "{path}: {refused}");
+    }
 }

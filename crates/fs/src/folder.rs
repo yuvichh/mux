@@ -1,5 +1,5 @@
 use super::io;
-use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Tree};
+use model::artifact::{Bitfield, Entry, EntryKind, Hash, PART_SUFFIX, Tree};
 use model::assembly::Assembly;
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
@@ -51,6 +51,9 @@ struct Inner {
     /// The directory opened for a long-lived, read-only mount.
     #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
     pinned: Option<File>,
+    /// A file is read only if it is still what was found when the folder
+    /// was looked at.
+    exact: bool,
     /// Stage even whole files when a sync needs to replace their metadata.
     replace: bool,
     /// Enforce independent groups even when the source has no aliases left.
@@ -135,19 +138,34 @@ impl Folder {
     /// Returns an error if the scanned directory can no longer be opened.
     #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
     pub fn for_mount(tree: Arc<Tree>, root: PathBuf) -> Result<Self> {
-        use nix::fcntl::OFlag;
-        use std::os::unix::fs::OpenOptionsExt;
         if tree.is_file() {
             return Err(Error::other(
                 "Mount a folder. Use mux cat to read a single file.",
             ));
         }
-        let dir = File::options()
-            .read(true)
-            .custom_flags((OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW).bits())
-            .open(&root)?;
         let mut inner = Self::inner(tree, root, Start::Whole);
-        inner.pinned = Some(dir);
+        inner.pinned = Some(pin(&inner.root)?);
+        Ok(Self(Arc::new(inner), Restore::default()))
+    }
+
+    /// As [`Self::whole`], for files that are read long after they were
+    /// found, for whoever asks. A file that has been changed since is not
+    /// read, which is reported as [`Failure::Changed`]. Unless `follows`
+    /// says that the tree was made by following links, no link is followed
+    /// that has taken the place of a file or a folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the scanned directory can no longer be opened.
+    pub fn for_serving(tree: Arc<Tree>, root: PathBuf, follows: bool) -> Result<Self> {
+        let mut inner = Self::inner(tree, root, Start::Whole);
+        inner.exact = true;
+        #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+        if !follows && !inner.tree.is_file() {
+            inner.pinned = Some(pin(&inner.root)?);
+        }
+        #[cfg(not(all(feature = "mount", any(target_os = "linux", target_os = "macos"))))]
+        let _ = follows;
         Ok(Self(Arc::new(inner), Restore::default()))
     }
 
@@ -259,6 +277,7 @@ impl Folder {
             root,
             #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
             pinned: None,
+            exact: false,
         }
     }
 
@@ -461,7 +480,7 @@ impl Folder {
     ///
     /// Returns an error if the file is not there or is too short.
     pub fn read_at(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>> {
-        let opened = self.open_file(file)?;
+        let opened = self.open_to_read(file)?;
         let mut buf = vec![0; len as usize];
         io::read_exact_at(&opened, &mut buf, offset)?;
         Ok(buf)
@@ -892,6 +911,20 @@ impl Folder {
         Ok(true)
     }
 
+    /// Opens `file` to read it, once it has been held against what was found.
+    fn open_to_read(&self, file: usize) -> Result<File> {
+        let opened = self.open_file(file)?;
+        if self.0.exact {
+            let now = opened.metadata()?;
+            let size = self.0.tree.entries().get(file).map(Entry::size);
+            let found = self.0.tree.metadata(file).and_then(|found| found.modified);
+            if !now.is_file() || Some(now.len()) != size || io::modified_of(&now) != found {
+                return Err(changed());
+            }
+        }
+        Ok(opened)
+    }
+
     /// Opens whichever file holds `file`'s bytes at the moment.
     fn open_file(&self, file: usize) -> Result<File> {
         #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
@@ -943,6 +976,26 @@ impl Folder {
     }
 }
 
+/// Opens the folder that is served or mounted, to reach what is in it from
+/// there, whatever becomes of its path.
+#[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
+fn pin(root: &Path) -> Result<File> {
+    use nix::fcntl::OFlag;
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options()
+        .read(true)
+        .custom_flags((OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW).bits())
+        .open(root)
+}
+
+/// What is there is not what was found when the folder was looked at.
+pub(super) fn changed() -> Error {
+    Error::new(
+        ErrorKind::StaleNetworkFileHandle,
+        "the file has changed since the folder was listed",
+    )
+}
+
 /// The result of an operation on a place.
 type Placed<T> = std::result::Result<T, Failure>;
 
@@ -952,11 +1005,13 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// A file that cannot be read because it is not there is absent. Anything
-/// else that goes wrong on a local disk is not cured by trying again.
+/// A file that cannot be read because it is not there is absent, and one
+/// that is not what was found has changed. Anything else that goes wrong on
+/// a local disk is not cured by trying again.
 fn unread(error: &Error) -> Failure {
     match error.kind() {
         ErrorKind::NotFound | ErrorKind::UnexpectedEof => Failure::Absent(error.to_string()),
+        ErrorKind::StaleNetworkFileHandle => Failure::Changed(error.to_string()),
         _ => Failure::Fatal(error.to_string()),
     }
 }
@@ -1000,7 +1055,7 @@ impl Source for Folder {
     fn open(&self, file: usize, offset: u64, _len: u64) -> Pending<'_, Box<dyn Reader>> {
         let folder = self.clone();
         Box::pin(async move {
-            let file = waiting(move || folder.open_file(file)).await?;
+            let file = waiting(move || folder.open_to_read(file)).await?;
             let reader: Box<dyn Reader> = Box::new(FileReader {
                 file: Arc::new(file),
                 offset,

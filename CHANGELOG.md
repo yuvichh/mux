@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Show any place to browsers, media players and file managers with
+  `mux serve`: over HTTP with ranges and conditions, and over read-only
+  WebDAV at the same address. Only this machine reaches it unless
+  `--address` says otherwise, and `MUX_SERVE_LOGIN` asks for a name and a
+  password. Changes in the folder show without a restart (#221).
 - Read, write, sync and mount Dropbox with `dropbox://` and OneDrive with
   `onedrive://`, after `mux login dropbox` or `mux login onedrive`. A file is
   checked against the digest the drive gives, a large upload that was cut

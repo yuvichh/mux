@@ -1,14 +1,15 @@
 //! A read-only view of a source. Directory contents and inode numbers are
 //! fixed at mount time. Bytes are read on demand through the source.
 
+use super::folder::changed;
 use fuser::{
     AccessFlags, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, Generation, INodeNo,
     LockOwner, MountOption, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
     ReplyEntry, Request,
 };
-use model::artifact::{EntryKind, Tree};
+use model::artifact::{Entry, EntryKind, Tree};
+use model::listing::nested::{Leads, Nested};
 use model::place::Source;
-use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -23,41 +24,40 @@ const TTL: Duration = Duration::from_secs(1);
 
 /// Each lookup is relative to an already open directory. A path changed
 /// into a link after the listing must not redirect a mounted read.
-pub(super) fn open_below(root: &File, entry: &model::artifact::Entry) -> io::Result<File> {
+pub(super) fn open_below(root: &File, entry: &Entry) -> io::Result<File> {
+    use nix::errno::Errno;
     use nix::fcntl::{OFlag, openat};
     use nix::sys::stat::Mode;
     let flags = OFlag::O_RDONLY | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK;
+    // Something else has the name now: a link, or a file for a folder.
+    let look = |parent: &File, name: &str, flags: OFlag| -> io::Result<File> {
+        match openat(parent, name, flags, Mode::empty()) {
+            Ok(opened) => Ok(opened.into()),
+            Err(Errno::ELOOP | Errno::ENOTDIR) => Err(changed()),
+            Err(error) => Err(error.into()),
+        }
+    };
     let mut path = entry.path.rsplitn(2, '/');
     let name = path.next().unwrap_or_default();
     let mut parent = root.try_clone()?;
     if let Some(dir) = path.next() {
         for component in dir.split('/') {
-            parent = openat(
-                &parent,
-                component,
-                flags | OFlag::O_DIRECTORY,
-                Mode::empty(),
-            )?
-            .into();
+            parent = look(&parent, component, flags | OFlag::O_DIRECTORY)?;
         }
     }
-    let file = File::from(openat(&parent, name, flags, Mode::empty())?);
+    let file = look(&parent, name, flags)?;
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() != entry.size() {
-        return Err(io::Error::other(
-            "The file changed. Remount the folder to refresh it.",
-        ));
+        return Err(changed());
     }
     Ok(file)
 }
 
 struct View {
-    tree: Arc<Tree>,
+    nested: Nested,
     source: Arc<dyn Source>,
     runtime: Handle,
     done: Arc<Notify>,
-    children: HashMap<usize, Vec<usize>>,
-    parent: Vec<usize>,
 }
 
 fn inode(i: usize) -> INodeNo {
@@ -68,6 +68,14 @@ fn index(ino: INodeNo) -> Option<usize> {
     usize::try_from(ino.0.checked_sub(1)?).ok()
 }
 
+fn kind(entry: &Entry) -> FileType {
+    match entry.kind {
+        EntryKind::Directory => FileType::Directory,
+        EntryKind::File { .. } => FileType::RegularFile,
+        EntryKind::Symlink { .. } => FileType::Symlink,
+    }
+}
+
 impl View {
     fn new(tree: Arc<Tree>, source: Arc<dyn Source>, done: Arc<Notify>) -> io::Result<Self> {
         if tree.is_file() || !source.capabilities().random_access {
@@ -75,31 +83,14 @@ impl View {
                 "Mount a folder that supports range reads. Use cp for a single file.",
             ));
         }
-        let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut parent = vec![0];
-        let mut folders = HashMap::from([("", 0)]);
-        for (i, entry) in tree.entries().iter().enumerate().skip(1) {
-            let dir = entry.path.rsplit_once('/').map_or("", |(path, _)| path);
-            let up = *folders.get(dir).ok_or_else(|| {
-                io::Error::other("Source directory is missing. Rescan the source.")
-            })?;
-            parent.push(up);
-            children.entry(up).or_default().push(i);
-            if entry.kind == EntryKind::Directory {
-                folders.insert(&entry.path, i);
-            }
-        }
-        let view = Self {
-            tree,
-            source,
-            children,
-            parent,
-            done,
-            runtime: Handle::current(),
-        };
-        for (i, entry) in view.tree.entries().iter().enumerate() {
+        let nested = Nested::of(tree)
+            .ok_or_else(|| io::Error::other("Source directory is missing. Rescan the source."))?;
+        for (i, entry) in nested.tree().entries().iter().enumerate() {
+            // A link that leads nowhere cannot lead out.
             if let EntryKind::Symlink { target } = &entry.kind
-                && !view.link_stays_inside(view.parent[i], target)
+                && nested
+                    .holder(i)
+                    .is_none_or(|from| nested.walk(from, target) == Leads::Out)
             {
                 return Err(io::Error::other(format!(
                     "Link {:?} leaves the mount or follows too many links. Fix it before mounting.",
@@ -107,56 +98,28 @@ impl View {
                 )));
             }
         }
-        Ok(view)
+        Ok(Self {
+            nested,
+            source,
+            done,
+            runtime: Handle::current(),
+        })
     }
 
-    /// The kernel expands each link before walking the rest of the path.
-    /// A link to a parent can make a later `..` cross the mount boundary
-    /// even when both link targets pass the individual manifest checks.
-    fn link_stays_inside(&self, mut dir: usize, target: &str) -> bool {
-        let mut paths = vec![target.split('/')];
-        let mut followed = 1;
-        while let Some(path) = paths.last_mut() {
-            let Some(name) = path.next() else {
-                paths.pop();
-                continue;
-            };
-            if name == ".." {
-                if dir == 0 {
-                    return false;
-                }
-                dir = self.parent[dir];
-                continue;
-            }
-            let Some(next) = self.child(dir, name) else {
-                // A dangling link cannot traverse the rest of its path.
-                return true;
-            };
-            match &self.tree.entries()[next].kind {
-                EntryKind::Directory => dir = next,
-                EntryKind::File { .. } => return true,
-                EntryKind::Symlink { target } => {
-                    // Bound cycles and long chains as Linux does.
-                    if followed >= 40 {
-                        return false;
-                    }
-                    followed += 1;
-                    paths.push(target.split('/'));
-                }
-            }
-        }
-        true
+    fn entry(&self, i: usize) -> Option<&Entry> {
+        self.nested.tree().entries().get(i)
     }
 
     fn attr(&self, req: &Request, i: usize) -> Option<FileAttr> {
-        let entry = self.tree.entries().get(i)?;
+        let entry = self.entry(i)?;
         let time = self
-            .tree
+            .nested
+            .tree()
             .metadata(i)?
             .modified
             .and_then(super::io::system_time)
             .unwrap_or(UNIX_EPOCH);
-        let kind = self.kind(i);
+        let kind = kind(entry);
         let size = match &entry.kind {
             EntryKind::Symlink { target } => target.len() as u64,
             _ => entry.size(),
@@ -181,30 +144,9 @@ impl View {
         })
     }
 
-    fn name(&self, i: usize) -> &str {
-        let path = &self.tree.entries()[i].path;
-        path.rsplit('/').next().unwrap_or(path)
-    }
-
-    fn kind(&self, i: usize) -> FileType {
-        match self.tree.entries()[i].kind {
-            EntryKind::Directory => FileType::Directory,
-            EntryKind::File { .. } => FileType::RegularFile,
-            EntryKind::Symlink { .. } => FileType::Symlink,
-        }
-    }
-
-    fn child(&self, parent: usize, name: &str) -> Option<usize> {
-        let children = self.children.get(&parent)?;
-        let at = children
-            .binary_search_by(|&i| self.name(i).cmp(name))
-            .ok()?;
-        children.get(at).copied()
-    }
-
     async fn bytes(&self, ino: INodeNo, offset: u64, size: u32) -> Result<Vec<u8>, Errno> {
         let i = index(ino).ok_or(Errno::ENOENT)?;
-        let entry = self.tree.entries().get(i).ok_or(Errno::ENOENT)?;
+        let entry = self.entry(i).ok_or(Errno::ENOENT)?;
         if !entry.is_file() {
             return Err(Errno::EISDIR);
         }
@@ -226,7 +168,7 @@ impl Filesystem for View {
     }
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
         let attr = index(parent)
-            .and_then(|p| self.child(p, name.to_str()?))
+            .and_then(|p| self.nested.child(p, name.to_str()?))
             .and_then(|i| self.attr(req, i));
         match attr {
             Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
@@ -240,7 +182,7 @@ impl Filesystem for View {
         }
     }
     fn access(&self, _: &Request, ino: INodeNo, mask: AccessFlags, reply: ReplyEmpty) {
-        let Some(entry) = index(ino).and_then(|i| self.tree.entries().get(i)) else {
+        let Some(entry) = index(ino).and_then(|i| self.entry(i)) else {
             return reply.error(Errno::ENOENT);
         };
         if mask.contains(AccessFlags::W_OK) {
@@ -252,10 +194,7 @@ impl Filesystem for View {
         }
     }
     fn readlink(&self, _: &Request, ino: INodeNo, reply: ReplyData) {
-        match index(ino)
-            .and_then(|i| self.tree.entries().get(i))
-            .map(|e| &e.kind)
-        {
+        match index(ino).and_then(|i| self.entry(i)).map(|e| &e.kind) {
             Some(EntryKind::Symlink { target }) => reply.data(target.as_bytes()),
             _ => reply.error(Errno::EINVAL),
         }
@@ -284,26 +223,25 @@ impl Filesystem for View {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        let Some(i) = index(ino).filter(|&i| i < self.parent.len()) else {
+        let found = index(ino).and_then(|i| Some((i, self.entry(i)?, self.nested.holder(i)?)));
+        let Some((i, entry, holder)) = found else {
             return reply.error(Errno::ENOENT);
         };
-        if self.kind(i) != FileType::Directory {
+        if entry.kind != EntryKind::Directory {
             return reply.error(Errno::ENOTDIR);
         }
-        let dots = [(i, "."), (self.parent[i], "..")];
-        let children = self
-            .children
-            .get(&i)
-            .into_iter()
-            .flatten()
-            .map(|&child| (child, self.name(child)));
-        for (at, (child, name)) in dots
+        let children = self.nested.children(i).iter();
+        let children = children.map(|&child| (child, self.nested.name(child)));
+        for (at, (child, name)) in [(i, "."), (holder, "..")]
             .into_iter()
             .chain(children)
             .enumerate()
             .skip(usize::try_from(offset).unwrap_or(usize::MAX))
         {
-            if reply.add(inode(child), at as u64 + 1, self.kind(child), name) {
+            let Some(entry) = self.entry(child) else {
+                continue;
+            };
+            if reply.add(inode(child), at as u64 + 1, kind(entry), name) {
                 break;
             }
         }
@@ -405,9 +343,9 @@ mod tests {
         let tree = Arc::new(found.tree);
         let source = Arc::new(Folder::for_mount(tree.clone(), found.root).unwrap());
         let view = View::new(tree, source, Arc::default()).unwrap();
-        let dir = view.child(0, "sub").unwrap();
-        let file = inode(view.child(dir, "data").unwrap());
-        assert_eq!(view.child(0, "data"), None);
+        let dir = view.nested.child(0, "sub").unwrap();
+        let file = inode(view.nested.child(dir, "data").unwrap());
+        assert_eq!(view.nested.child(0, "data"), None);
         assert_eq!(view.bytes(file, 1, 3).await.unwrap(), b"bcd");
         assert_eq!(view.bytes(file, 4, 8).await.unwrap(), b"ef");
         assert_eq!(view.bytes(file, 8, 1).await.unwrap(), b"");
@@ -450,7 +388,11 @@ mod tests {
         let tree = Arc::new(found.tree);
         let source = Arc::new(Folder::for_mount(tree.clone(), found.root).unwrap());
         let view = View::new(tree, source, Arc::default()).unwrap();
-        let file = inode(view.child(view.child(0, "sub").unwrap(), "data").unwrap());
+        let file = inode(
+            view.nested
+                .child(view.nested.child(0, "sub").unwrap(), "data")
+                .unwrap(),
+        );
         let outside = tmp.path().join("unrelated");
         std::fs::create_dir(&outside).unwrap();
         std::fs::write(outside.join("data"), b"secret").unwrap();

@@ -25,6 +25,413 @@ noncomputable section
 
 namespace model
 
+/-- [model::answer::{impl core::clone::Clone for model::answer::Range}::clone]:
+    Source: 'crates/model/src/answer.rs', lines 14:9-14:14
+    Visibility: public -/
+def answer.Range.Insts.CoreCloneClone.clone
+  (self : answer.Range) : Result answer.Range := do
+  ok self
+
+/-- Trait implementation: [model::answer::{impl core::clone::Clone for model::answer::Range}]
+    Source: 'crates/model/src/answer.rs', lines 14:9-14:14 -/
+@[reducible]
+def answer.Range.Insts.CoreCloneClone : core.clone.Clone answer.Range := {
+  clone := answer.Range.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::answer::{impl core::marker::Copy for model::answer::Range}]
+    Source: 'crates/model/src/answer.rs', lines 14:16-14:20 -/
+@[reducible]
+def answer.Range.Insts.CoreMarkerCopy : core.marker.Copy answer.Range := {
+  cloneInst := answer.Range.Insts.CoreCloneClone
+}
+
+/-- [model::answer::{impl core::fmt::Debug for model::answer::Range}::fmt]:
+    Source: 'crates/model/src/answer.rs', lines 14:22-14:27
+    Visibility: public -/
+def answer.Range.Insts.CoreFmtDebug.fmt
+  (self : answer.Range) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | answer.Range.Whole => core.fmt.Formatter.write_str f (toStr "Whole")
+  | answer.Range.From __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "From") __self_01
+  | answer.Range.Between __self_0 __self_1 =>
+    let __self_01 := Dyn.mk _ core.fmt.DebugU64 __self_0
+    let __self_11 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) __self_1
+    core.fmt.Formatter.debug_struct_field2_finish f (toStr "Between") (toStr
+      "first") __self_01 (toStr "last") __self_11
+  | answer.Range.Last __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "Last") __self_01
+
+/-- Trait implementation: [model::answer::{impl core::fmt::Debug for model::answer::Range}]
+    Source: 'crates/model/src/answer.rs', lines 14:22-14:27 -/
+@[reducible]
+def answer.Range.Insts.CoreFmtDebug : core.fmt.Debug answer.Range := {
+  fmt := answer.Range.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::answer::{impl core::marker::StructuralPartialEq for model::answer::Range}]
+    Source: 'crates/model/src/answer.rs', lines 14:29-14:38 -/
+@[reducible]
+def answer.Range.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq answer.Range := {
+}
+
+/-- [model::answer::{impl core::cmp::PartialEq<model::answer::Range> for model::answer::Range}::eq]:
+    Source: 'crates/model/src/answer.rs', lines 14:29-14:38
+    Visibility: public -/
+def answer.Range.Insts.CoreCmpPartialEqRange.eq
+  (self : answer.Range) (other : answer.Range) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | answer.Range.Whole => ok true
+    | answer.Range.From __self_0 =>
+      match other with
+      | answer.Range.Whole => ok true
+      | answer.Range.From __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
+      | answer.Range.Between _ _ => ok true
+      | answer.Range.Last _ => ok true
+    | answer.Range.Between __self_0 __self_1 =>
+      match other with
+      | answer.Range.Whole => ok true
+      | answer.Range.From _ => ok true
+      | answer.Range.Between __arg1_0 __arg1_1 =>
+        let b ← lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
+        if b
+        then lift (core.cmp.impls.PartialEqU64.eq __self_1 __arg1_1)
+        else ok false
+      | answer.Range.Last _ => ok true
+    | answer.Range.Last __self_0 =>
+      match other with
+      | answer.Range.Whole => ok true
+      | answer.Range.From _ => ok true
+      | answer.Range.Between _ _ => ok true
+      | answer.Range.Last __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
+  else ok false
+
+/-- Trait implementation: [model::answer::{impl core::cmp::PartialEq<model::answer::Range> for model::answer::Range}]
+    Source: 'crates/model/src/answer.rs', lines 14:29-14:38 -/
+@[reducible]
+def answer.Range.Insts.CoreCmpPartialEqRange : core.cmp.PartialEq answer.Range
+  answer.Range := {
+  eq := answer.Range.Insts.CoreCmpPartialEqRange.eq
+}
+
+/-- [model::answer::{impl core::cmp::Eq for model::answer::Range}::assert_fields_are_eq]:
+    Source: 'crates/model/src/answer.rs', lines 14:40-14:42
+    Visibility: public -/
+def answer.Range.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : answer.Range) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::answer::{impl core::cmp::Eq for model::answer::Range}]
+    Source: 'crates/model/src/answer.rs', lines 14:40-14:42 -/
+@[reducible]
+def answer.Range.Insts.CoreCmpEq : core.cmp.Eq answer.Range := {
+  partialEqInst := answer.Range.Insts.CoreCmpPartialEqRange
+  assert_fields_are_eq := answer.Range.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::answer::{impl core::clone::Clone for model::answer::Asked}::clone]:
+    Source: 'crates/model/src/answer.rs', lines 34:9-34:14
+    Visibility: public -/
+def answer.Asked.Insts.CoreCloneClone.clone
+  (self : answer.Asked) : Result answer.Asked := do
+  ok self
+
+/-- Trait implementation: [model::answer::{impl core::clone::Clone for model::answer::Asked}]
+    Source: 'crates/model/src/answer.rs', lines 34:9-34:14 -/
+@[reducible]
+def answer.Asked.Insts.CoreCloneClone : core.clone.Clone answer.Asked := {
+  clone := answer.Asked.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::answer::{impl core::marker::Copy for model::answer::Asked}]
+    Source: 'crates/model/src/answer.rs', lines 34:16-34:20 -/
+@[reducible]
+def answer.Asked.Insts.CoreMarkerCopy : core.marker.Copy answer.Asked := {
+  cloneInst := answer.Asked.Insts.CoreCloneClone
+}
+
+/-- [model::object::{impl core::fmt::Debug for model::object::Told}::fmt]:
+    Source: 'crates/model/src/object.rs', lines 14:22-14:27
+    Visibility: public -/
+def object.Told.Insts.CoreFmtDebug.fmt
+  (self : object.Told) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | object.Told.Unsaid => core.fmt.Formatter.write_str f (toStr "Unsaid")
+  | object.Told.Same => core.fmt.Formatter.write_str f (toStr "Same")
+  | object.Told.Different => core.fmt.Formatter.write_str f (toStr "Different")
+
+/-- Trait implementation: [model::object::{impl core::fmt::Debug for model::object::Told}]
+    Source: 'crates/model/src/object.rs', lines 14:22-14:27 -/
+@[reducible]
+def object.Told.Insts.CoreFmtDebug : core.fmt.Debug object.Told := {
+  fmt := object.Told.Insts.CoreFmtDebug.fmt
+}
+
+/-- [model::answer::{impl core::fmt::Debug for model::answer::Asked}::fmt]:
+    Source: 'crates/model/src/answer.rs', lines 34:22-34:27
+    Visibility: public -/
+def answer.Asked.Insts.CoreFmtDebug.fmt
+  (self : answer.Asked) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ answer.Range.Insts.CoreFmtDebug self.range
+  let dyn1 := Dyn.mk _ object.Told.Insts.CoreFmtDebug self.only
+  let dyn2 := Dyn.mk _ object.Told.Insts.CoreFmtDebug self.held
+  let dyn3 :=
+    Dyn.mk _ (core.fmt.DebugShared object.Told.Insts.CoreFmtDebug) self.rest_of
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr "Asked") (toStr
+    "range") dyn (toStr "only") dyn1 (toStr "held") dyn2 (toStr "rest_of") dyn3
+
+/-- Trait implementation: [model::answer::{impl core::fmt::Debug for model::answer::Asked}]
+    Source: 'crates/model/src/answer.rs', lines 34:22-34:27 -/
+@[reducible]
+def answer.Asked.Insts.CoreFmtDebug : core.fmt.Debug answer.Asked := {
+  fmt := answer.Asked.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::answer::{impl core::marker::StructuralPartialEq for model::answer::Asked}]
+    Source: 'crates/model/src/answer.rs', lines 34:29-34:38 -/
+@[reducible]
+def answer.Asked.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq answer.Asked := {
+}
+
+/-- [model::object::{impl core::cmp::PartialEq<model::object::Told> for model::object::Told}::eq]:
+    Source: 'crates/model/src/object.rs', lines 14:29-14:38
+    Visibility: public -/
+def object.Told.Insts.CoreCmpPartialEqTold.eq
+  (self : object.Told) (other : object.Told) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- [model::answer::{impl core::cmp::PartialEq<model::answer::Asked> for model::answer::Asked}::eq]:
+    Source: 'crates/model/src/answer.rs', lines 34:29-34:38
+    Visibility: public -/
+def answer.Asked.Insts.CoreCmpPartialEqAsked.eq
+  (self : answer.Asked) (other : answer.Asked) : Result Bool := do
+  let b ← answer.Range.Insts.CoreCmpPartialEqRange.eq self.range other.range
+  if b
+  then
+    let b1 ← object.Told.Insts.CoreCmpPartialEqTold.eq self.only other.only
+    if b1
+    then
+      let b2 ← object.Told.Insts.CoreCmpPartialEqTold.eq self.held other.held
+      if b2
+      then object.Told.Insts.CoreCmpPartialEqTold.eq self.rest_of other.rest_of
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [model::answer::{impl core::cmp::PartialEq<model::answer::Asked> for model::answer::Asked}]
+    Source: 'crates/model/src/answer.rs', lines 34:29-34:38 -/
+@[reducible]
+def answer.Asked.Insts.CoreCmpPartialEqAsked : core.cmp.PartialEq answer.Asked
+  answer.Asked := {
+  eq := answer.Asked.Insts.CoreCmpPartialEqAsked.eq
+}
+
+/-- [model::answer::{impl core::cmp::Eq for model::answer::Asked}::assert_fields_are_eq]:
+    Source: 'crates/model/src/answer.rs', lines 34:40-34:42
+    Visibility: public -/
+def answer.Asked.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : answer.Asked) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::answer::{impl core::cmp::Eq for model::answer::Asked}]
+    Source: 'crates/model/src/answer.rs', lines 34:40-34:42 -/
+@[reducible]
+def answer.Asked.Insts.CoreCmpEq : core.cmp.Eq answer.Asked := {
+  partialEqInst := answer.Asked.Insts.CoreCmpPartialEqAsked
+  assert_fields_are_eq := answer.Asked.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::answer::{impl core::clone::Clone for model::answer::Answer}::clone]:
+    Source: 'crates/model/src/answer.rs', lines 49:9-49:14
+    Visibility: public -/
+def answer.Answer.Insts.CoreCloneClone.clone
+  (self : answer.Answer) : Result answer.Answer := do
+  ok self
+
+/-- Trait implementation: [model::answer::{impl core::clone::Clone for model::answer::Answer}]
+    Source: 'crates/model/src/answer.rs', lines 49:9-49:14 -/
+@[reducible]
+def answer.Answer.Insts.CoreCloneClone : core.clone.Clone answer.Answer := {
+  clone := answer.Answer.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::answer::{impl core::marker::Copy for model::answer::Answer}]
+    Source: 'crates/model/src/answer.rs', lines 49:16-49:20 -/
+@[reducible]
+def answer.Answer.Insts.CoreMarkerCopy : core.marker.Copy answer.Answer := {
+  cloneInst := answer.Answer.Insts.CoreCloneClone
+}
+
+/-- [model::answer::{impl core::fmt::Debug for model::answer::Answer}::fmt]:
+    Source: 'crates/model/src/answer.rs', lines 49:22-49:27
+    Visibility: public -/
+def answer.Answer.Insts.CoreFmtDebug.fmt
+  (self : answer.Answer) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | answer.Answer.Whole => core.fmt.Formatter.write_str f (toStr "Whole")
+  | answer.Answer.Part __self_0 __self_1 =>
+    let __self_01 := Dyn.mk _ core.fmt.DebugU64 __self_0
+    let __self_11 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) __self_1
+    core.fmt.Formatter.debug_struct_field2_finish f (toStr "Part") (toStr
+      "offset") __self_01 (toStr "len") __self_11
+  | answer.Answer.Held => core.fmt.Formatter.write_str f (toStr "Held")
+  | answer.Answer.Refused => core.fmt.Formatter.write_str f (toStr "Refused")
+  | answer.Answer.Outside => core.fmt.Formatter.write_str f (toStr "Outside")
+
+/-- Trait implementation: [model::answer::{impl core::fmt::Debug for model::answer::Answer}]
+    Source: 'crates/model/src/answer.rs', lines 49:22-49:27 -/
+@[reducible]
+def answer.Answer.Insts.CoreFmtDebug : core.fmt.Debug answer.Answer := {
+  fmt := answer.Answer.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::answer::{impl core::marker::StructuralPartialEq for model::answer::Answer}]
+    Source: 'crates/model/src/answer.rs', lines 49:29-49:38 -/
+@[reducible]
+def answer.Answer.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq answer.Answer := {
+}
+
+/-- [model::answer::{impl core::cmp::PartialEq<model::answer::Answer> for model::answer::Answer}::eq]:
+    Source: 'crates/model/src/answer.rs', lines 49:29-49:38
+    Visibility: public -/
+def answer.Answer.Insts.CoreCmpPartialEqAnswer.eq
+  (self : answer.Answer) (other : answer.Answer) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  if self1 = other1
+  then
+    match self with
+    | answer.Answer.Whole => ok true
+    | answer.Answer.Part __self_0 __self_1 =>
+      match other with
+      | answer.Answer.Whole => ok true
+      | answer.Answer.Part __arg1_0 __arg1_1 =>
+        let b ← lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
+        if b
+        then lift (core.cmp.impls.PartialEqU64.eq __self_1 __arg1_1)
+        else ok false
+      | answer.Answer.Held => ok true
+      | answer.Answer.Refused => ok true
+      | answer.Answer.Outside => ok true
+    | answer.Answer.Held => ok true
+    | answer.Answer.Refused => ok true
+    | answer.Answer.Outside => ok true
+  else ok false
+
+/-- Trait implementation: [model::answer::{impl core::cmp::PartialEq<model::answer::Answer> for model::answer::Answer}]
+    Source: 'crates/model/src/answer.rs', lines 49:29-49:38 -/
+@[reducible]
+def answer.Answer.Insts.CoreCmpPartialEqAnswer : core.cmp.PartialEq
+  answer.Answer answer.Answer := {
+  eq := answer.Answer.Insts.CoreCmpPartialEqAnswer.eq
+}
+
+/-- [model::answer::{impl core::cmp::Eq for model::answer::Answer}::assert_fields_are_eq]:
+    Source: 'crates/model/src/answer.rs', lines 49:40-49:42
+    Visibility: public -/
+def answer.Answer.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : answer.Answer) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::answer::{impl core::cmp::Eq for model::answer::Answer}]
+    Source: 'crates/model/src/answer.rs', lines 49:40-49:42 -/
+@[reducible]
+def answer.Answer.Insts.CoreCmpEq : core.cmp.Eq answer.Answer := {
+  partialEqInst := answer.Answer.Insts.CoreCmpPartialEqAnswer
+  assert_fields_are_eq := answer.Answer.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::answer::between]:
+    Source: 'crates/model/src/answer.rs', lines 68:0-77:1 -/
+def answer.between
+  (first : Std.U64) (last : Std.U64) (size : Std.U64) :
+  Result answer.Answer
+  := do
+  if first >= size
+  then ok answer.Answer.Outside
+  else
+    let «end» ← if last < size
+                    then last + 1#u64
+                    else ok size
+    let i ← «end» - first
+    ok (answer.Answer.Part first i)
+
+/-- [model::answer::part]:
+    Source: 'crates/model/src/answer.rs', lines 82:0-108:1 -/
+def answer.part
+  (range : answer.Range) (size : Std.U64) : Result answer.Answer := do
+  if size = 0#u64
+  then ok answer.Answer.Whole
+  else
+    match range with
+    | answer.Range.Whole => ok answer.Answer.Whole
+    | answer.Range.From first => answer.between first size size
+    | answer.Range.Between first last =>
+      if last < first
+      then ok answer.Answer.Whole
+      else answer.between first last size
+    | answer.Range.Last len =>
+      if len = 0#u64
+      then ok answer.Answer.Outside
+      else
+        let len1 ← if len < size
+                     then ok len
+                     else ok size
+        let i ← size - len1
+        ok (answer.Answer.Part i len1)
+
+/-- [model::answer::to]:
+    Source: 'crates/model/src/answer.rs', lines 111:0-122:1
+    Visibility: public -/
+def answer.to
+  (asked : answer.Asked) (size : Std.U64) : Result answer.Answer := do
+  let b ←
+    match asked.only with
+    | object.Told.Unsaid => ok false
+    | object.Told.Same => ok false
+    | object.Told.Different => ok true
+  if b
+  then ok answer.Answer.Refused
+  else
+    let b1 ←
+      match asked.held with
+      | object.Told.Unsaid => ok false
+      | object.Told.Same => ok true
+      | object.Told.Different => ok false
+    if b1
+    then ok answer.Answer.Held
+    else
+      let b2 ←
+        match asked.rest_of with
+        | object.Told.Unsaid => ok false
+        | object.Told.Same => ok false
+        | object.Told.Different => ok true
+      if b2
+      then ok answer.Answer.Whole
+      else answer.part asked.range size
+
 /-- [model::artifact::account::valid]:
     Source: 'crates/model/src/artifact/account.rs', lines 5:0-7:1 -/
 def artifact.account.valid
@@ -2664,40 +3071,12 @@ def object.Told.Insts.CoreMarkerCopy : core.marker.Copy object.Told := {
   cloneInst := object.Told.Insts.CoreCloneClone
 }
 
-/-- [model::object::{impl core::fmt::Debug for model::object::Told}::fmt]:
-    Source: 'crates/model/src/object.rs', lines 14:22-14:27
-    Visibility: public -/
-def object.Told.Insts.CoreFmtDebug.fmt
-  (self : object.Told) (f : core.fmt.Formatter) :
-  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
-  := do
-  match self with
-  | object.Told.Unsaid => core.fmt.Formatter.write_str f (toStr "Unsaid")
-  | object.Told.Same => core.fmt.Formatter.write_str f (toStr "Same")
-  | object.Told.Different => core.fmt.Formatter.write_str f (toStr "Different")
-
-/-- Trait implementation: [model::object::{impl core::fmt::Debug for model::object::Told}]
-    Source: 'crates/model/src/object.rs', lines 14:22-14:27 -/
-@[reducible]
-def object.Told.Insts.CoreFmtDebug : core.fmt.Debug object.Told := {
-  fmt := object.Told.Insts.CoreFmtDebug.fmt
-}
-
 /-- Trait implementation: [model::object::{impl core::marker::StructuralPartialEq for model::object::Told}]
     Source: 'crates/model/src/object.rs', lines 14:29-14:38 -/
 @[reducible]
 def object.Told.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq object.Told := {
 }
-
-/-- [model::object::{impl core::cmp::PartialEq<model::object::Told> for model::object::Told}::eq]:
-    Source: 'crates/model/src/object.rs', lines 14:29-14:38
-    Visibility: public -/
-def object.Told.Insts.CoreCmpPartialEqTold.eq
-  (self : object.Told) (other : object.Told) : Result Bool := do
-  let self1 := read_discriminant self
-  let other1 := read_discriminant other
-  ok (self1 = other1)
 
 /-- Trait implementation: [model::object::{impl core::cmp::PartialEq<model::object::Told> for model::object::Told}]
     Source: 'crates/model/src/object.rs', lines 14:29-14:38 -/

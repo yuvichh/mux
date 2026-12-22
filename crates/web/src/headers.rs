@@ -6,8 +6,9 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use model::answer::Range;
 use model::artifact::{FileDigest, Timestamp};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 /// The range a response carries, as `Content-Range` gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +116,41 @@ pub fn modified(last_modified: &str) -> Option<Timestamp> {
     })
 }
 
+/// A time as `Last-Modified` gives it, to the second. `None` for one before
+/// 1970 or after the year 9999, which cannot be written.
+pub(crate) fn written(time: Timestamp) -> Option<String> {
+    const YEAR_10000: u64 = 253_402_300_800;
+    let seconds = u64::try_from(time.seconds).ok()?;
+    let time = UNIX_EPOCH.checked_add(Duration::from_secs(seconds))?;
+    (seconds < YEAR_10000).then(|| httpdate::fmt_http_date(time))
+}
+
+/// Reads which part of a file `Range` asks for. More than one part at once
+/// is not given, and counts as none being asked for, as does what cannot be
+/// read.
+pub fn range(value: &str) -> Range {
+    let read = || {
+        let (unit, range) = value.split_once('=')?;
+        let (first, last) = range.trim().split_once('-')?;
+        let bytes = unit.trim().eq_ignore_ascii_case("bytes");
+        let range = match (first.trim(), last.trim()) {
+            ("", last) => Range::Last(number(last)?),
+            (first, "") => Range::From(number(first)?),
+            (first, last) => Range::Between {
+                first: number(first)?,
+                last: number(last)?,
+            },
+        };
+        bytes.then_some(range)
+    };
+    read().unwrap_or(Range::Whole)
+}
+
+/// A SHA-256 as `Repr-Digest` gives it.
+pub(crate) fn repr_digest(digest: &[u8; 32]) -> String {
+    format!("sha-256=:{}:", STANDARD.encode(digest))
+}
+
 /// The SHA-256 of the whole file, if the server gives it: in `Repr-Digest`
 /// as `sha-256=:<base64>:`, or in the older `Digest` as `sha-256=<base64>`.
 /// Either may list other digests beside it, which are passed over.
@@ -169,6 +205,43 @@ fn hex(digit: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_range_is_read_as_a_client_writes_it() {
+        let between = |first, last| Range::Between { first, last };
+        for (value, range) in [
+            ("bytes=0-99", between(0, 99)),
+            ("Bytes = 5 - 7 ", between(5, 7)),
+            ("bytes=9-3", between(9, 3)),
+            ("bytes=100-", Range::From(100)),
+            ("bytes=-5", Range::Last(5)),
+            ("bytes=0-1,5-6", Range::Whole),
+            ("bytes=-", Range::Whole),
+            ("bytes=+1-2", Range::Whole),
+            ("bytes=1", Range::Whole),
+            ("bytes=99999999999999999999-", Range::Whole),
+            ("lines=1-2", Range::Whole),
+            ("", Range::Whole),
+        ] {
+            assert_eq!(super::range(value), range, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_time_and_a_digest_are_written_as_they_are_read() {
+        let time = |seconds| Timestamp { seconds, nanos: 7 };
+        let text = written(time(1_794_909_600)).unwrap();
+        assert_eq!(text, "Tue, 17 Nov 2026 10:00:00 GMT");
+        assert_eq!(modified(&text).unwrap().seconds, 1_794_909_600);
+        assert!(written(time(253_402_300_799)).is_some());
+        assert_eq!(written(time(253_402_300_800)), None);
+        assert_eq!(written(time(-1)), None);
+        let digest = [7; 32];
+        assert_eq!(
+            sha256(Some(&repr_digest(&digest)), None),
+            Some(FileDigest::Sha256(digest))
+        );
+    }
 
     #[test]
     fn a_content_range_says_where_the_bytes_lie() {

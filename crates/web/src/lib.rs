@@ -1,5 +1,6 @@
 //! Web addresses, Hugging Face Hub snapshots and container registries as
 //! places to read from, and web addresses as places a file is sent to.
+//! [`serve`] is the other way round: it shows any place over the web.
 //!
 //! This crate knows how to ask a web server for a file. It does no
 //! scheduling, retrying or checking of its own: [`Origin`], [`Snapshot`]
@@ -18,6 +19,7 @@ pub mod headers;
 mod hub;
 mod oci;
 mod origin;
+pub mod serve;
 mod upload;
 
 pub use hub::Snapshot;

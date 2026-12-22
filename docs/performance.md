@@ -572,6 +572,26 @@ of a file, which moved neither figure:
 | What arrives is appended to a buffer, and a chunk is cut from its front | First version. 2,535 MiB/s and 1.35 CPU s/GiB over four streams, 1,392 MiB/s and 0.75 over one. |
 | Each byte is copied once, from where it arrived into a buffer of the chunk's size | Kept. 2,758 MiB/s and 1.28 over four streams, 1,495 MiB/s and 0.72 over one. |
 
+## Serving a folder
+
+2026-12-23, an Apple M4, macOS 26.7, everything on loopback and in the page
+cache. `mux serve` next to Apache 2.4.67 as macOS ships it, with `sendfile` and
+the event module, and Python 3.13's `http.server`. One file
+of 1 GiB with `curl`, five times each in turn; one file of 1 KiB with
+`ab -k -c 32`, 30,000 requests (3,000 for Python), three times each in turn.
+The middle value:
+
+| Server | 1 GiB | 1 KiB | slowest 1% of the small ones |
+| --- | --- | --- | --- |
+| `mux serve` | 15.7 GB/s | 63,900 requests/s | 1 ms |
+| Apache | 14.7 GB/s | 60,500 requests/s | 5 ms |
+| Python | 7.7 GB/s | 7,300 requests/s | 32 ms |
+
+Mux copies the bytes through its own memory, in pieces of up to 1 MiB with two
+read ahead, and is no slower for it than a server that does not. It held 22 MiB
+of memory after all of this. The server adds 0.23 MB to the binary: its HTTP
+library was there already, for the client.
+
 ## Links like real ones
 
 Loopback has no distance, no limit of speed and no loss. A real link has

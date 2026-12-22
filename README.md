@@ -116,8 +116,17 @@ peer offers. Excluded files survive `sync --delete` by default.
 both folders, restores missing files by default or propagates removals
 with `--delete`, and supports `--conflict` policies including keeping
 both copies.
-[Mounts](docs/commands.md#inspect-files-and-mount-folders) are read-only.
+[Mounts](docs/commands.md#inspect-manage-and-mount-places) are read-only.
 Use FUSE on Linux or macFUSE 5.5 or later with FSKit on macOS 27 or later.
+
+[Show any place](docs/commands.md#mux-serve) to a browser, a media player or a
+file manager, over HTTP and WebDAV. Only this machine can reach it unless you
+say otherwise.
+
+```sh
+mux serve gdrive://Films
+MUX_SERVE_LOGIN=ann:secret mux serve ./photos --address :8080
+```
 
 ## Copy from and to cloud storage in 0.5.0
 
