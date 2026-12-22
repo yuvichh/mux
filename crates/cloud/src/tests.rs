@@ -11,9 +11,37 @@ use bucket::Bucket;
 use engine::conformance::{Memory, Sample, check, check_source};
 use model::artifact::{EntryKind, FileDigest, Hash, MIN_CHUNK_SIZE, Tree};
 use model::location::Cloud;
-use model::place::{Failure, Source, Verification};
-use opendal::Operator;
+use model::place::{Failure, Foreknown, Said, Source, Verification};
+use opendal::{MetadataBuilder, Operator};
 use std::sync::Arc;
+
+/// What may be the MD5 of an object is taken from where each store says it,
+/// and what cannot be one is not.
+#[test]
+fn a_store_hints_at_the_md5_of_an_object() {
+    let md5 = "900150983cd24fb0d6963f7d28e17f72";
+    let hint = |before: &str, tag: &str, md5: Option<&str>| {
+        let mut said = MetadataBuilder::file(3);
+        said.etag(tag);
+        if let Some(md5) = md5 {
+            said.content_md5(md5);
+        }
+        reach::hint(before, &said.build()).map(|digest| digest.to_string())
+    };
+    let (tag, base64) = (format!("\"{md5}\""), Some("kAFQmDzST7DWlj99KOF/cg=="));
+    let expected = Some(format!("md5:{md5}"));
+    assert_eq!(hint("s3://box", &tag, None), expected);
+    assert_eq!(hint("gs://box", "CPjq", base64), expected);
+    // An object that was put together of others has no MD5.
+    assert_eq!(hint("gs://box", "CPjq", None), None);
+    for before in ["az://box", "webdav://site"] {
+        assert_eq!(hint(before, &tag, base64), None, "{before}");
+    }
+    // An object that was sent in parts, and the tags of other stores.
+    for tag in [&format!("\"{md5}-3\""), "\"v1\"", "W/\"abc\""] {
+        assert_eq!(hint("s3://box", tag, base64), None, "{tag}");
+    }
+}
 
 /// A store with nothing in it.
 fn empty() -> Operator {
@@ -291,6 +319,32 @@ async fn a_bucket_that_speaks_as_s3_does_is_a_source() {
         assert_eq!(read.if_match.as_deref(), Some("\"v1\""), "{read:?}");
     }
     assert!(asked.iter().all(|a| !a.signed), "no key was given");
+}
+
+/// The tag of an object, which may be its MD5, is what the store says of
+/// the bytes, wherever it is asked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bucket_says_what_may_be_the_md5_of_its_objects() {
+    let bucket = Bucket::start("box", 1000).await;
+    bucket.put("in/tagged", b"before");
+    bucket.tag_with(|bytes| format!("{:032x}", bytes.len()));
+    bucket.put("in/hinted", b"abc");
+    let hint: FileDigest = format!("md5:{:032x}", 3).parse().unwrap();
+
+    let source = looked(&bucket, "in", &[]).await.unwrap();
+    let known = source.describe().await.unwrap().known;
+    let said: Vec<Said> = known.iter().map(Foreknown::said).collect();
+    // The folder, `hinted` and `tagged`.
+    assert_eq!(said, [Said::Nothing, Said::Hint(hint), Said::Nothing]);
+
+    let (place, naming) = (at("in"), naming(&bucket, &[]));
+    let store = reach::store(&place, &naming, Signing::IfAKeyIsSeen).await;
+    let listed = store.unwrap().inventory("in", "in").await.unwrap();
+    assert_eq!(listed.said("hinted"), Said::Hint(hint));
+    assert_eq!(listed.said("tagged"), Said::Nothing);
+    assert_eq!(listed.said("none"), Said::Nothing);
+    listed.remove("hinted", false, false).await.unwrap();
+    assert_eq!(bucket.keys(), ["in/tagged"]);
 }
 
 #[tokio::test]

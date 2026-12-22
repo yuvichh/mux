@@ -1,9 +1,10 @@
 //! Streaming inspection of a source without a destination.
 
-use crate::store::Hasher;
-use model::artifact::{DEFAULT_CHUNK_SIZE, FileDigest, Tree};
+use crate::digest::Hasher;
+use model::alike;
+use model::artifact::{DEFAULT_CHUNK_SIZE, DigestKind, FileDigest, Tree};
 use model::mirror;
-use model::place::{Arrived, Failure, Foreknown, Source};
+use model::place::{Arrived, Failure, Foreknown, Said, Source};
 use std::future::Future;
 
 /// Reads a file in bounded pieces and returns its SHA-256.
@@ -15,6 +16,16 @@ pub async fn stream(
     source: &dyn Source,
     tree: &Tree,
     file: usize,
+    consume: impl FnMut(&[u8]) -> Result<(), Failure>,
+) -> Result<FileDigest, Failure> {
+    stream_as(DigestKind::Sha256, source, tree, file, consume).await
+}
+
+async fn stream_as(
+    kind: DigestKind,
+    source: &dyn Source,
+    tree: &Tree,
+    file: usize,
     mut consume: impl FnMut(&[u8]) -> Result<(), Failure>,
 ) -> Result<FileDigest, Failure> {
     let mut remaining = tree
@@ -23,7 +34,7 @@ pub async fn stream(
         .filter(|e| e.is_file())
         .ok_or_else(|| Failure::Fatal("Choose one regular file to read.".to_owned()))?
         .size();
-    let mut digest = Hasher::new(&FileDigest::Sha256([0; 32]));
+    let mut digest = Hasher::new(kind);
     if remaining > 0 {
         let mut reader = source.open(file, 0, remaining).await?;
         let arrived = Arrived::default();
@@ -61,17 +72,22 @@ pub async fn digest(
     stream(source, tree, file, |_| Ok(())).await
 }
 
-/// Computes the SHA-256 of `size` bytes obtained in bounded ranges from `read`.
+/// Computes the digest of `size` bytes obtained in bounded ranges from
+/// `read`.
 ///
 /// # Errors
 ///
 /// Stops if any range read fails or returns fewer bytes than requested.
-pub async fn digest_chunks<F, Fut>(size: u64, mut read: F) -> Result<FileDigest, Failure>
+pub async fn digest_chunks<F, Fut>(
+    kind: DigestKind,
+    size: u64,
+    mut read: F,
+) -> Result<FileDigest, Failure>
 where
     F: FnMut(u64, u32) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, Failure>>,
 {
-    let mut hasher = Hasher::new(&FileDigest::Sha256([0; 32]));
+    let mut hasher = Hasher::new(kind);
     let mut offset = 0;
     while offset < size {
         let len = DEFAULT_CHUNK_SIZE.min(u32::try_from(size - offset).unwrap_or(u32::MAX));
@@ -85,6 +101,89 @@ where
         offset += u64::from(len);
     }
     Ok(hasher.finish())
+}
+
+/// One of two files of the same size that are compared: what its place says
+/// of its bytes, and how to read them for a digest of the kind asked for.
+pub struct Side<F> {
+    /// What is known without reading.
+    pub said: Said,
+    /// Reads the file.
+    pub read: F,
+}
+
+impl<F> std::fmt::Debug for Side<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Side")
+            .field("said", &self.said)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F, Fut> Side<F>
+where
+    F: Fn(DigestKind) -> Fut,
+    Fut: Future<Output = Result<FileDigest, Failure>>,
+{
+    fn kind(&self) -> alike::Said {
+        match self.said {
+            Said::Nothing => alike::Said::Nothing,
+            Said::Digest(digest) => alike::Said::Digest(digest.kind()),
+            Said::Hint(hint) => alike::Said::Hint(hint.kind()),
+        }
+    }
+
+    /// The digest to compare: what is known, or else what reading gives. A
+    /// hint is good enough only where a difference does not settle anything.
+    async fn digest(&self, look: alike::Look) -> Result<FileDigest, Failure> {
+        match self.said {
+            Said::Digest(known) if known.kind() == look.kind => Ok(known),
+            Said::Hint(hint) if hint.kind() == look.kind && !look.settles => Ok(hint),
+            _ => (self.read)(look.kind).await,
+        }
+    }
+}
+
+/// A file of a source, as one side of a comparison.
+pub fn side<'a>(
+    source: &'a dyn Source,
+    tree: &'a Tree,
+    known: &[Foreknown],
+    file: usize,
+) -> Side<impl Fn(DigestKind) -> Digesting<'a>> {
+    Side {
+        said: known.get(file).map(Foreknown::said).unwrap_or_default(),
+        read: move |kind| -> Digesting<'a> {
+            Box::pin(stream_as(kind, source, tree, file, |_| Ok(())))
+        },
+    }
+}
+
+/// The digest of a file, while it is worked out.
+pub type Digesting<'a> = model::place::Pending<'a, FileDigest>;
+
+/// Whether two files of the same size have the same bytes. As little is
+/// read as will tell: `model::alike`, which is proven, says by what kind of
+/// digest they are compared.
+///
+/// # Errors
+///
+/// Stops if a file that has to be read cannot be.
+pub async fn same<L, R, LFut, RFut>(ours: Side<L>, theirs: Side<R>) -> Result<bool, Failure>
+where
+    L: Fn(DigestKind) -> LFut,
+    R: Fn(DigestKind) -> RFut,
+    LFut: Future<Output = Result<FileDigest, Failure>>,
+    RFut: Future<Output = Result<FileDigest, Failure>>,
+{
+    let mut look = alike::first(ours.kind(), theirs.kind());
+    loop {
+        let (left, right) = tokio::try_join!(ours.digest(look), theirs.digest(look))?;
+        if let Some(same) = alike::verdict(look, left == right) {
+            return Ok(same);
+        }
+        look = alike::READ;
+    }
 }
 
 /// Compares paths, entry kinds, link targets and whole-file digests.
@@ -107,9 +206,9 @@ pub async fn compare(
     .await
 }
 
-/// Compares two trees by whole-file SHA-256 (reusing provider-supplied
-/// SHA-256 digests when present) or by entry kind and file size alone when
-/// `size_only` is set.
+/// Compares two trees by whole-file digests, reading only what the places
+/// give no digest for (see [`same`]), or by entry kind and file size alone
+/// when `size_only` is set.
 ///
 /// # Errors
 ///
@@ -130,11 +229,11 @@ pub async fn compare_with(
                 if size_only {
                     true
                 } else {
-                    let (ours, theirs) = tokio::try_join!(
-                        digest(left.0, left.1, left.2, i),
-                        digest(right.0, right.1, right.2, j)
-                    )?;
-                    ours == theirs
+                    same(
+                        side(left.0, left.1, left.2, i),
+                        side(right.0, right.1, right.2, j),
+                    )
+                    .await?
                 }
             }
             (Some((_, entry)), Some((_, other))) => entry.kind == other.kind,

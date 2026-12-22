@@ -5,10 +5,13 @@
 //! use, so that a machine where `aws` or `az` works needs nothing more.
 
 use crate::native::Native;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use model::artifact::{DigestKind, FileDigest};
 use model::location::Cloud;
 use model::place::Failure;
 use opendal::services::{Azblob, Gcs, S3};
-use opendal::{HttpTransporter, OperationContext, Operator};
+use opendal::{HttpTransporter, Metadata, OperationContext, Operator};
 use opendal_http_transport_reqwest::ReqwestTransport;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +31,23 @@ pub struct Store {
     pub(crate) refused: &'static str,
     /// Whether the store is asked as anyone may ask it, with no key.
     pub(crate) unsigned: bool,
+}
+
+/// What a store says of an object that may be the MD5 of its bytes.
+/// `before` is how the store is written. Google Cloud Storage gives the MD5
+/// as what it is. In S3 it is the `ETag` of an object that was sent whole
+/// and is not encrypted with a key of its own, and nothing tells such an
+/// object from others. The MD5 of a blob in Azure is what its sender said,
+/// and nobody checked.
+pub(crate) fn hint(before: &str, said: &Metadata) -> Option<FileDigest> {
+    let md5 = if before.starts_with("gs:") {
+        STANDARD.decode(said.content_md5()?).ok()?
+    } else if before.starts_with("s3:") {
+        model::hex::decode(said.etag()?.trim_matches('"'))?
+    } else {
+        return None;
+    };
+    FileDigest::of(DigestKind::Md5, &md5)
 }
 
 impl Store {

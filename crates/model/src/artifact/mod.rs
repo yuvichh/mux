@@ -20,7 +20,7 @@ mod wire;
 pub use acls::{Acl, AclKind, Acls};
 pub use attrs::{Attribute, Attributes, MAX_ATTRIBUTES};
 pub use bitfield::Bitfield;
-pub use digest::FileDigest;
+pub use digest::{DigestKind, FileDigest};
 pub use hash::{Hash, InvalidHash};
 pub use layout::{ChunkLocation, Layout};
 pub use manifest::{

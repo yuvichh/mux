@@ -52,6 +52,7 @@ impl Store {
         let known = model::place::Foreknown {
             validator: validator.to_vec(),
             digest: None,
+            hint: None,
         };
         let files = vec![known; tree.entries().len()];
         let place = Arc::new(folder.clone());

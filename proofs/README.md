@@ -25,6 +25,13 @@ does nothing. These results assume accurate digest comparisons and
 faithful reads, writes and removals. They cover the decision for a single
 file. They do not cover filesystem operations or crash recovery.
 
+`Model/Alike.lean` proves how two files are compared with as little reading
+as will tell. The answer is right whatever the places say of the files: a
+hint that does not match, such as an ETag that is no MD5, never makes two
+files different. If a place gives a digest or a hint of one file, at most the
+other is read for the first comparison. The proof takes a digest to belong
+to one file only. That the digests are worked out right is tested.
+
 `Model/Answer.lean` proves what `mux serve` answers a request for a file
 with. The bytes sent are exactly those that were asked for and that the
 file has, a part never reaches past the end, and a client that wants the

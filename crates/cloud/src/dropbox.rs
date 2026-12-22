@@ -11,11 +11,9 @@ use crate::oauth::{Credentials, Service};
 use crate::reach::Said;
 use crate::stored::PART;
 use crate::upload::{Upload, remember};
-use model::artifact::Timestamp;
-use model::hex;
+use model::artifact::{DigestKind, FileDigest, Timestamp};
 use model::place::{Failure, Pending, Precision};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, header};
-use ring::digest::{Context, SHA256, digest};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -35,9 +33,6 @@ const SERVICE: Service = Service {
     refused: REFUSED,
     renewed: crate::login::renewed,
 };
-
-/// The size of the pieces whose digests the digest of a file is made of.
-const BLOCK: usize = 4 * 1024 * 1024;
 
 pub(crate) struct Dropbox {
     client: Client,
@@ -101,6 +96,11 @@ impl No {
 }
 
 impl Entry {
+    fn digest(&self) -> Option<FileDigest> {
+        let hash = model::hex::decode(self.content_hash.as_ref()?)?;
+        FileDigest::of(DigestKind::Dropbox, &hash)
+    }
+
     fn item(self) -> Result<Item, Failure> {
         let folder = self.kind.as_deref() == Some("folder");
         let file = matches!(self.kind.as_deref(), Some("file") | None);
@@ -113,6 +113,7 @@ impl Entry {
         }
         let modified = self.client_modified.as_ref();
         let modified = modified.and_then(|at| at.parse().ok());
+        let digest = self.digest();
         Ok(Item {
             id: self.id.unwrap_or_default(),
             name: self.name,
@@ -120,7 +121,7 @@ impl Entry {
             folder,
             modified: modified.map(crate::objects::time),
             version: self.rev,
-            digest: None,
+            digest,
         })
     }
 }
@@ -212,22 +213,6 @@ impl Dropbox {
             .header(header::CONTENT_TYPE, "application/octet-stream")
             .header(header::CONTENT_LENGTH, bytes.len())
             .body(bytes)
-    }
-
-    /// The digest Dropbox has of a file: the SHA-256 of the SHA-256 of each
-    /// piece of 4 MiB.
-    async fn digest_of(upload: &Upload<'_>) -> Result<String, Failure> {
-        let mut all = Context::new(&SHA256);
-        let mut at = 0;
-        while at < upload.size {
-            let piece = upload.piece(at, PART).await?;
-            for block in piece.chunks(BLOCK) {
-                all.update(digest(&SHA256, block).as_ref());
-            }
-            upload.progress.add(piece.len());
-            at += piece.len() as u64;
-        }
-        Ok(hex::encode(all.finish().as_ref()))
     }
 
     /// How much Dropbox has of an upload that was noted, or nothing if it
@@ -396,7 +381,7 @@ impl Native for Dropbox {
 
     fn put<'a>(&'a self, upload: Upload<'a>, old: Option<&'a Item>) -> Pending<'a, ()> {
         Box::pin(async move {
-            let hash = Self::digest_of(&upload).await?;
+            let digest = upload.digest(DigestKind::Dropbox).await?;
             let mode = old.map_or_else(
                 || json!("add"),
                 |old| json!({".tag": "update", "update": old.version}),
@@ -423,13 +408,13 @@ impl Native for Dropbox {
                     Err(no) => Err(no),
                 }
             } else {
-                let note = upload.note("dropbox", &json!([commit, hash]));
+                let note = upload.note("dropbox", &json!([commit, digest.to_string()]));
                 let written = self.in_parts(&upload, &note, &commit).await?;
                 let _ = std::fs::remove_file(&note);
                 written
             };
             let written = written.map_err(|no| Self::failed(&no, upload.key))?;
-            if written.content_hash.as_deref() != Some(&hash) || written.size != Some(upload.size) {
+            if written.digest() != Some(digest) || written.size != Some(upload.size) {
                 return Err(Failure::Corrupt(format!(
                     "Dropbox did not confirm the size and the hash of {}. Look at the file there \
                      before trying again.",

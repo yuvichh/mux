@@ -37,7 +37,7 @@ pub(super) struct Args {
     #[arg(required = true, value_name = "PLACE")]
     places: Vec<String>,
 
-    /// The digest the source must have: `blake3:` or `sha256:` and 64 hex
+    /// The digest the source must have, such as `sha256:` and 64 hex
     /// characters. The copy is then verified.
     #[arg(long, value_name = "DIGEST")]
     hash: Option<FileDigest>,

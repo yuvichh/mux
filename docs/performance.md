@@ -572,6 +572,30 @@ of a file, which moved neither figure:
 | What arrives is appended to a buffer, and a chunk is cut from its front | First version. 2,535 MiB/s and 1.35 CPU s/GiB over four streams, 1,392 MiB/s and 0.75 over one. |
 | Each byte is copied once, from where it arrived into a buffer of the chunk's size | Kept. 2,758 MiB/s and 1.28 over four streams, 1,495 MiB/s and 0.72 over one. |
 
+### Checking against each kind of digest
+
+2026-12-23, an Apple M4, macOS 26.7. One file of 1 GiB from `mux serve` on the
+same machine to its disk, without `--hash` and with each kind of digest. A
+file is read back once it is whole, and then worked out on one thread. The
+disk slows down after some gigabytes and made single runs up to seven times as
+long, so this is the quickest of eight, each kind in turn:
+
+| Digest | Whole copy | More than without |
+| --- | --- | --- |
+| none | 0.76 s | |
+| `quickxor:` | 0.83 s | 0.07 s |
+| `dropbox:` | 1.02 s | 0.26 s |
+| `sha256:` | 1.07 s | 0.31 s |
+| `blake3:` | 1.22 s | 0.46 s |
+| `md5:` | 1.96 s | 1.20 s |
+
+A copy from OneDrive or Dropbox is now checked, and that costs less than what
+Google Drive's SHA-256 always did. MD5 cannot be split over threads. At
+10 Gbit/s it would make a copy from a bucket take more than twice as long, so
+the MD5 a bucket gives is used to compare files and not to check copies.
+Comparing 1 GiB with a bucket takes 1.3 s of MD5 here, and used to take a
+download.
+
 ## Serving a folder
 
 2026-12-23, an Apple M4, macOS 26.7, everything on loopback and in the page

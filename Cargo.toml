@@ -44,6 +44,7 @@ iroh-relay = { version = "1.4", default-features = false, features = ["server"] 
 # The QUIC library inside iroh, named for the one thing iroh does not pass
 # on: the congestion control that is not the default.
 noq-proto = { version = "1.4", default-features = false }
+md-5 = "0.11"
 nix = { version = "0.32", default-features = false, features = ["fs", "resource"] }
 notify = "9"
 postcard = { version = "1", default-features = false, features = ["alloc"] }

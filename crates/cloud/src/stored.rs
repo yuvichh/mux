@@ -1,6 +1,6 @@
 use crate::native::{Item, Native, split};
 use crate::objects::{Body, failure};
-use crate::reach::Store;
+use crate::reach::{self, Store};
 use crate::upload::Upload;
 use fs::Folder;
 use futures_util::StreamExt;
@@ -8,7 +8,7 @@ use model::artifact::{EntryKind, Hash, Timestamp, Tree};
 use model::object::{self, Ask, Here, Known, Start};
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
-    Precision, Reader, Sink, Source,
+    Precision, Reader, Said, Sink, Source,
 };
 use opendal::ErrorKind;
 use std::collections::{BTreeMap, HashMap};
@@ -444,7 +444,7 @@ impl Stored {
                     Some(Existing {
                         size: item.size?,
                         modified: item.modified,
-                        digest: item.digest,
+                        said: item.digest.map(Said::Digest).unwrap_or_default(),
                         precision: native.precision(),
                     })
                 });
@@ -520,7 +520,9 @@ impl Stored {
                 Ok(Some(Existing {
                     size: meta.content_length(),
                     modified,
-                    digest: None,
+                    said: reach::hint(&self.0.store.before, &meta)
+                        .map(Said::Hint)
+                        .unwrap_or_default(),
                     precision: if self.0.store.dav.is_some() {
                         Precision::Seconds
                     } else {

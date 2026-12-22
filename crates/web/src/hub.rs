@@ -87,6 +87,7 @@ impl Blob {
         Ok(Foreknown {
             validator: self.id.as_bytes().to_vec(),
             digest,
+            hint: None,
         })
     }
 }

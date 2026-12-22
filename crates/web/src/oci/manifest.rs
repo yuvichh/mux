@@ -184,6 +184,7 @@ impl Files {
             known: Foreknown {
                 validator: digest.bytes().to_vec(),
                 digest: Some(digest),
+                hint: None,
             },
         });
         self.content.insert(path, content);

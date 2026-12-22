@@ -12,7 +12,7 @@ use crate::reach::Said;
 use crate::upload::{Upload, remember};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use model::artifact::Timestamp;
+use model::artifact::{DigestKind, FileDigest, Timestamp};
 use model::place::{Failure, Pending, Precision};
 use opendal::raw::percent_encode_path;
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Url, header};
@@ -110,8 +110,22 @@ fn invalid() -> Failure {
 }
 
 impl Entry {
+    /// `OneDrive` may say nothing of it for a moment after a file was
+    /// written. It never says a wrong one of the right bytes.
+    fn digest(&self) -> Option<FileDigest> {
+        let hash = self
+            .file
+            .as_ref()?
+            .hashes
+            .as_ref()?
+            .quick_xor_hash
+            .as_ref()?;
+        FileDigest::of(DigestKind::QuickXor, &STANDARD.decode(hash).ok()?)
+    }
+
     fn item(self) -> Result<Item, Failure> {
         let folder = self.folder.is_some() && self.package.is_none();
+        let digest = self.digest();
         let size = self.size.filter(|_| self.file.is_some());
         if self.file.is_some() && size.is_none() {
             return Err(invalid());
@@ -127,56 +141,8 @@ impl Entry {
             folder,
             modified: at.filter(|_| !folder),
             version: self.e_tag,
-            digest: None,
+            digest,
         })
-    }
-}
-
-/// The digest OneDrive has of a file. The bytes are laid around a ring of
-/// 160 bits, each 11 bits on from the one before, and combined where they
-/// overlap. The length goes on top of the end.
-struct QuickXor {
-    /// Every 160th byte is laid at the same bit, so those are combined
-    /// here, and laid around the ring once, at the end.
-    lanes: [u8; 160],
-    length: u64,
-}
-
-impl QuickXor {
-    fn new() -> Self {
-        Self {
-            lanes: [0; 160],
-            length: 0,
-        }
-    }
-
-    fn update(&mut self, bytes: &[u8]) {
-        let combine = |lanes: &mut [u8], bytes: &[u8]| {
-            for (lane, byte) in lanes.iter_mut().zip(bytes) {
-                *lane ^= byte;
-            }
-        };
-        let at = usize::try_from(self.length % 160).unwrap_or(0);
-        let (first, rest) = bytes.split_at(bytes.len().min(160 - at));
-        combine(&mut self.lanes[at..], first);
-        for more in rest.chunks(160) {
-            combine(&mut self.lanes, more);
-        }
-        self.length += bytes.len() as u64;
-    }
-
-    fn finish(&self) -> String {
-        let mut ring = [0; 20];
-        for (nth, byte) in self.lanes.iter().enumerate() {
-            let bit = nth * 11 % 160;
-            let [low, high] = (u16::from(*byte) << (bit % 8)).to_le_bytes();
-            ring[bit / 8] ^= low;
-            ring[(bit / 8 + 1) % 20] ^= high;
-        }
-        for (cell, byte) in ring[12..].iter_mut().zip(self.length.to_le_bytes()) {
-            *cell ^= byte;
-        }
-        STANDARD.encode(ring)
     }
 }
 
@@ -249,16 +215,6 @@ impl OneDrive {
                 e.without_url()
             ))
         })
-    }
-
-    async fn digest_of(upload: &Upload<'_>) -> Result<String, Failure> {
-        let mut hash = QuickXor::new();
-        while hash.length < upload.size {
-            let piece = upload.piece(hash.length, PIECE).await?;
-            hash.update(&piece);
-            upload.progress.add(piece.len());
-        }
-        Ok(hash.finish())
     }
 
     fn info(modified: Option<Timestamp>) -> Option<Value> {
@@ -478,7 +434,7 @@ impl Native for OneDrive {
 
     fn put<'a>(&'a self, upload: Upload<'a>, old: Option<&'a Item>) -> Pending<'a, ()> {
         Box::pin(async move {
-            let hash = Self::digest_of(&upload).await?;
+            let digest = upload.digest(DigestKind::QuickXor).await?;
             let written = if upload.size == 0 {
                 // An upload in parts has at least one byte.
                 let behaviour = if old.is_some() { "replace" } else { "fail" };
@@ -497,7 +453,8 @@ impl Native for OneDrive {
             } else {
                 let to = old.map(|old| (&old.id, &old.version));
                 let at = upload.modified.map(|at| at.seconds);
-                let note = upload.note("onedrive", &json!([upload.key, to, hash, at]));
+                let note =
+                    upload.note("onedrive", &json!([upload.key, to, digest.to_string(), at]));
                 let (url, from) = self.session(&upload, old, &note).await?;
                 let written = self.in_parts(&upload, &url, from).await;
                 // What is refused for good is not tried again on the same
@@ -507,11 +464,8 @@ impl Native for OneDrive {
                 }
                 written?
             };
-            let said = written.file.as_ref().and_then(|file| file.hashes.as_ref());
-            let said = said.and_then(|hashes| hashes.quick_xor_hash.as_ref());
-            // It may say nothing of the hash for a moment. It never says a
-            // wrong one of the right bytes.
-            if written.size != Some(upload.size) || said.is_some_and(|said| *said != hash) {
+            let other = written.digest().is_some_and(|said| said != digest);
+            if written.size != Some(upload.size) || other {
                 return Err(Failure::Corrupt(format!(
                     "OneDrive did not confirm the size and the hash of {}. Look at the file there \
                      before trying again.",

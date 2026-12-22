@@ -2,7 +2,7 @@
 //! objects before writing. Remove extras only after all transfers succeed.
 
 use super::{Error, Input, Looked, Options, SourceOfSync, Synced, now, to_bring};
-use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, FileDigest, Hash, Tree};
+use crate::artifact::{DEFAULT_CHUNK_SIZE, DigestKind, EntryKind, FileDigest, Hash, Tree};
 #[cfg(feature = "cloud")]
 use crate::cloud::{self, Store, Stored};
 use crate::engine;
@@ -10,7 +10,7 @@ use crate::filter::{Rules, Selection};
 use crate::mirror::{self, Compare, Match, Step};
 #[cfg(feature = "cloud")]
 use crate::place::Precision;
-use crate::place::{Failure, Observer};
+use crate::place::{Failure, Observer, Said};
 #[cfg(feature = "ssh")]
 use crate::ssh::{self, Machine, RemoteFolder};
 use std::collections::BTreeMap;
@@ -164,15 +164,27 @@ impl Destination {
         }
     }
 
-    async fn digest(&self, tree: &Tree, file: usize) -> Result<FileDigest, Failure> {
+    /// What the destination says of a file without its being read.
+    fn said(&self, tree: &Tree, file: usize) -> Said {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { inventory, .. } => inventory.said(&tree.entries()[file].path),
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { .. } => Said::default(),
+        }
+    }
+
+    async fn digest(
+        &self,
+        kind: DigestKind,
+        tree: &Tree,
+        file: usize,
+    ) -> Result<FileDigest, Failure> {
         match &self.backend {
             #[cfg(feature = "cloud")]
             Backend::Cloud { inventory, .. } => {
                 let entry = &tree.entries()[file];
-                if let Some(d @ FileDigest::Sha256(_)) = inventory.digest(&entry.path) {
-                    return Ok(d);
-                }
-                engine::inspect::digest_chunks(entry.size(), |offset, len| {
+                engine::inspect::digest_chunks(kind, entry.size(), |offset, len| {
                     inventory.read(&entry.path, offset, len)
                 })
                 .await
@@ -182,7 +194,7 @@ impl Destination {
                 let source = inventory
                     .source()
                     .ok_or_else(|| Failure::Absent("Missing SSH destination snapshot.".into()))?;
-                engine::inspect::stream(source, tree, file, |_| Ok(())).await
+                (engine::inspect::side(source, tree, &[], file).read)(kind).await
             }
         }
     }
@@ -464,12 +476,14 @@ impl Input<'_> {
                 let plan = source_plan
                     .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing plan".into())))?;
                 for &(step_idx, src_idx, dst_idx) in candidates {
-                    let (ours, theirs) = tokio::try_join!(
-                        engine::inspect::digest(source.as_ref(), &plan.tree, plan.known(), src_idx),
-                        to.digest(was, dst_idx)
-                    )
-                    .map_err(engine::Error::from)?;
-                    matched.push((step_idx, ours == theirs));
+                    let same = engine::inspect::same(
+                        engine::inspect::side(source.as_ref(), &plan.tree, plan.known(), src_idx),
+                        engine::inspect::Side {
+                            said: to.said(was, dst_idx),
+                            read: |kind| to.digest(kind, was, dst_idx),
+                        },
+                    );
+                    matched.push((step_idx, same.await.map_err(engine::Error::from)?));
                 }
             }
             SourceOfSync::Ticket { found, .. } => {

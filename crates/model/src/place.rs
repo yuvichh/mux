@@ -86,6 +86,35 @@ pub struct Foreknown {
     /// The digest of the whole file, if the source or the user gave one.
     /// The file is committed only if its bytes have it.
     pub digest: Option<FileDigest>,
+    /// A digest the file may have: see [`Said::Hint`]. A copy is not
+    /// checked against it.
+    pub hint: Option<FileDigest>,
+}
+
+impl Foreknown {
+    /// What the source says of the bytes.
+    pub fn said(&self) -> Said {
+        match (self.digest, self.hint) {
+            (Some(digest), _) => Said::Digest(digest),
+            (None, Some(hint)) => Said::Hint(hint),
+            (None, None) => Said::Nothing,
+        }
+    }
+}
+
+/// What a place says of the bytes of a file without their being read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Said {
+    /// Nothing.
+    #[default]
+    Nothing,
+    /// The digest they have.
+    Digest(FileDigest),
+    /// A digest they may have. The place gives something that is the digest
+    /// of the bytes of most files and something else for others, and does
+    /// not say which. If other bytes have this digest, they are the same.
+    /// If they do not, that says nothing.
+    Hint(FileDigest),
 }
 
 /// What a source holds, as far as it can say without being read.
@@ -243,8 +272,8 @@ pub struct Existing {
     pub size: u64,
     /// When the existing file was last modified, if known.
     pub modified: Option<Timestamp>,
-    /// Whole-file digest if the destination already knows it without reading bytes.
-    pub digest: Option<FileDigest>,
+    /// What the destination says of its bytes without reading them.
+    pub said: Said,
     /// Precision of modification times kept by this destination.
     pub precision: Precision,
 }

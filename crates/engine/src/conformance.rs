@@ -14,7 +14,7 @@ use model::artifact::{
 };
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
-    Precision, Reader, Sink, Source,
+    Precision, Reader, Said, Sink, Source,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -388,7 +388,7 @@ impl Sink for Memory {
             Ok(slot.committed.as_ref().map(|bytes| Existing {
                 size: bytes.len() as u64,
                 modified,
-                digest: None,
+                said: Said::default(),
                 precision: Precision::Seconds,
             }))
         })

@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Compare files with cloud storage without downloading them: `mux check` and
+  `--checksum` use the digests that Dropbox and OneDrive give, and the MD5
+  that S3 and Google Cloud Storage have of most objects. A copy from Dropbox
+  or OneDrive is checked against its digest and is `verified`. `--hash` also
+  takes `md5:`, `dropbox:` and `quickxor:` (#223).
 - Show any place to browsers, media players and file managers with
   `mux serve`: over HTTP with ranges and conditions, and over read-only
   WebDAV at the same address. Only this machine reaches it unless

@@ -3,7 +3,7 @@ use model::artifact::{Bitfield, Entry, EntryKind, Hash, PART_SUFFIX, Tree};
 use model::assembly::Assembly;
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
-    Precision, Reader, Sink, Source,
+    Precision, Reader, Said, Sink, Source,
 };
 use model::search::{ChunkHints, Searched, Wanted};
 use rayon::prelude::*;
@@ -1272,7 +1272,7 @@ impl Sink for Folder {
         Ok(Some(Existing {
             size: meta.len(),
             modified: io::modified_of(&meta),
-            digest: None,
+            said: Said::default(),
             precision: Precision::Seconds,
         }))
     }

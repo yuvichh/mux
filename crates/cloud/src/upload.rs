@@ -1,8 +1,10 @@
 //! A file on its way to a drive, whole on this machine, and what is noted
 //! of how far it has got.
 
+use crate::stored::PART;
+use engine::digest::Hasher;
 use fs::Folder;
-use model::artifact::{Hash, Timestamp};
+use model::artifact::{DigestKind, FileDigest, Hash, Timestamp};
 use model::place::{Arrived, Failure};
 use serde_json::Value;
 use std::io::Write;
@@ -34,6 +36,19 @@ impl Upload<'_> {
         let file = self.file;
         let read = tokio::task::spawn_blocking(move || source.read_at(file, from, len)).await;
         read.map_err(|e| cannot(&e))?.map_err(|e| cannot(&e))
+    }
+
+    /// The digest of the file, of the kind the drive has of its files.
+    pub(crate) async fn digest(&self, kind: DigestKind) -> Result<FileDigest, Failure> {
+        let mut hasher = Hasher::new(kind);
+        let mut at = 0;
+        while at < self.size {
+            let piece = self.piece(at, PART).await?;
+            hasher.update(&piece);
+            self.progress.add(piece.len());
+            at += piece.len() as u64;
+        }
+        Ok(hasher.finish())
     }
 
     /// Where it is noted how far this upload has got. `binding` is what

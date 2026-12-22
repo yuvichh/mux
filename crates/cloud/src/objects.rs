@@ -1,4 +1,5 @@
 use crate::native::{Item, Native};
+use crate::reach;
 use bytes::Buf;
 use futures_core::Stream;
 use model::artifact::{Entry, EntryKind, EntryMetadata, FileDigest, Timestamp};
@@ -53,17 +54,20 @@ struct Found {
     /// anything.
     etag: Option<String>,
     modified: Option<Timestamp>,
+    /// What may be the digest of its bytes: see [`reach::hint`].
+    hint: Option<FileDigest>,
     /// The same as the drive says it, if it is in one.
     item: Option<Item>,
 }
 
 impl Found {
-    fn of(key: String, said: &Metadata) -> Self {
+    fn of(key: String, said: &Metadata, before: &str) -> Self {
         Self {
             key,
             size: said.content_length(),
             etag: said.etag().map(str::to_owned),
             modified: said.last_modified().map(time),
+            hint: reach::hint(before, said),
             item: None,
         }
     }
@@ -74,6 +78,7 @@ impl Found {
             size,
             etag: item.version.clone(),
             modified: item.modified,
+            hint: None,
             item: Some(item),
         }
     }
@@ -113,7 +118,11 @@ impl Found {
             (None, None) => Vec::new(),
         };
         let digest = digest.or_else(|| self.item.as_ref()?.digest);
-        Foreknown { validator, digest }
+        Foreknown {
+            validator,
+            digest,
+            hint: self.hint,
+        }
     }
 }
 
@@ -417,7 +426,7 @@ struct Looked {
 impl Looked {
     /// The place is the one object at `key`.
     fn one(&mut self, key: &str, said: &Metadata, digest: Option<FileDigest>) {
-        let found = Found::of(key.to_owned(), said);
+        let found = Found::of(key.to_owned(), said, &self.inner.before);
         let file = Entry {
             path: String::new(),
             kind: EntryKind::File { size: found.size },
@@ -484,7 +493,7 @@ impl Looked {
                     continue;
                 }
             };
-            let object = Found::of(key, &said);
+            let object = Found::of(key, &said, &self.inner.before);
             if said.is_file() && selection.skip_file(&below, object.size, object.modified) {
                 continue;
             }
