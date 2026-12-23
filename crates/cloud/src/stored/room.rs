@@ -2,8 +2,8 @@
 //!
 //! They are held in memory, up to a limit. When it is reached, whoever has
 //! another waits for one that is leaving to be gone. If none is leaving,
-//! waiting would not help: the chunk goes to a file of this machine. That
-//! file has no name, and is gone when mux is, however it ends.
+//! waiting would not help: the chunk goes to a file of this machine. The
+//! system removes that file when mux ends, however it ends.
 
 use bytes::Bytes;
 use model::parts;
@@ -208,10 +208,6 @@ mod tests {
         ] {
             assert_eq!(kept.bytes().unwrap(), bytes);
         }
-        // The file has no name.
-        let named = std::fs::read_dir(folder.path().join("in")).unwrap();
-        assert_eq!(named.count(), 0);
-
         drop(third);
         let fifth = room.keep(b"5555").unwrap();
         assert_eq!(fifth.bytes().unwrap(), "5555");
@@ -222,6 +218,11 @@ mod tests {
         drop((fourth, fifth));
         let state = room.state();
         assert_eq!((state.held, state.free.len()), (0, 2));
+        drop(state);
+        // The file is gone with the room.
+        drop(room);
+        let left = std::fs::read_dir(folder.path().join("in")).unwrap();
+        assert_eq!(left.count(), 0);
     }
 
     #[test]
