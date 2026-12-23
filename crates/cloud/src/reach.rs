@@ -5,6 +5,7 @@
 //! use, so that a machine where `aws` or `az` works needs nothing more.
 
 use crate::native::Native;
+use crate::patient::Patient;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{StreamExt, TryStreamExt};
@@ -539,8 +540,8 @@ pub(crate) async fn store(
     };
     // Every request goes through the client the rest of mux uses: the
     // certificates this system trusts, and a proxy named in the
-    // environment.
-    let transport = HttpTransporter::new(ReqwestTransport::new(client));
+    // environment. One that goes wrong is made again.
+    let transport = HttpTransporter::new(Patient::new(ReqwestTransport::new(client)));
     let context = OperationContext::new().with_http_transport(transport);
     Ok(Store {
         operator: store.with_context(context),

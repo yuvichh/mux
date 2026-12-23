@@ -253,6 +253,22 @@ impl Stored {
             self.set_there(file);
             return Ok(());
         }
+        let sent = match self.send_object(file, recorded).await {
+            // The store knows nothing of an upload that is under way. It
+            // may have finished it, and the answer that said so was lost.
+            // What is there now may as well be what was there before.
+            Err(Failure::Absent(_)) => self.send_object(file, recorded).await,
+            sent => sent,
+        };
+        sent?;
+        self.set_there(file);
+        Ok(())
+    }
+
+    /// Sends the file `file` to a store of objects, with the time it was
+    /// last changed.
+    async fn send_object(&self, file: usize, recorded: Option<Timestamp>) -> Result<(), Failure> {
+        let (key, place, size) = (self.key(file), self.named(file), self.size(file));
         let refused = self.0.store.refused;
         let wrong = move |e: opendal::Error| failure(&e, &place, "written", refused);
 
@@ -306,7 +322,6 @@ impl Stored {
                 .unwrap_or_else(PoisonError::into_inner)
                 .insert(entry.path.clone(), etag.as_bytes().to_vec());
         }
-        self.set_there(file);
         Ok(())
     }
 

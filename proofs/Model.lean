@@ -19,6 +19,7 @@ public import Model.Listing
 public import Model.Mirror
 public import Model.Reconcile
 public import Model.Object
+public import Model.Retry
 public import Model.Rolling
 public import Model.Schedule
 public import Model.Sealed
