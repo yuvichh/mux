@@ -1,7 +1,8 @@
 //! What is shown at the moment, and how it is kept up to date.
 
-use super::{Lister, Shown};
+use super::Lister;
 use model::artifact::{Entry, EntryKind, EntryMetadata, MIN_CHUNK_SIZE, Timestamp, Tree};
+use model::keeper::Shown;
 use model::listing::blocks::Blocks;
 use model::listing::nested::{Leads, Nested};
 use model::place::{Failure, Foreknown, Source};

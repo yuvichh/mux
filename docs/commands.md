@@ -1037,6 +1037,7 @@ mux rm -r ./scratch --exclude '*.keep' --dry-run
 mux rmdir ./empty-dir
 mkdir -p ./mnt
 mux mount gdrive://Projects ./mnt
+mux mount crypt:server:backup// ./mnt --write
 ```
 
 - `mux ls PLACE` lists kind, bytes and relative path recursively. Accepts
@@ -1076,11 +1077,13 @@ mux mount gdrive://Projects ./mnt
   destination first before removing the source, preserving any symbolic
   links the destination cannot represent. Accepts `--dry-run`, filter
   flags, `--streams`, `--stall-timeout` and `--bwlimit`.
-- `mux mount PLACE FOLDER` shows a folder read-only through an existing
-  empty directory outside the source. Mux lists the tree once and reads
-  file ranges on demand. Press Ctrl-C to unmount. Mount again to refresh
-  the listing. Mux refuses link chains that leave the mount, loop or
-  exceed 40 links. Use `--allow-other` only to share with other local users.
+- `mux mount PLACE FOLDER` shows a folder in an existing empty directory
+  outside the source. Mux lists the tree once and reads file ranges on
+  demand. Nothing can be changed through it without
+  [`--write`](#write-to-a-place-through-a-mount). Press Ctrl-C to unmount.
+  Mount again to see what others have changed. Mux refuses link chains that
+  leave the mount, loop or exceed 40 links. Use `--allow-other` only to share
+  with other local users.
   - On Linux, check access to `/dev/fuse` and install `fusermount3` for
     unprivileged mounts.
   - On macOS 27 or later, install macFUSE 5.5 or later and enable its
@@ -1092,6 +1095,46 @@ mux mount gdrive://Projects ./mnt
 These commands read local, SSH and cloud places, and
 [encrypted ones](#encrypted-places) in any of these. A web address can stand
 for a file. Fetch a ticket first with `mux get`.
+
+### Write to a place through a mount
+
+With `--write`, in builds after 0.5.0, any program can save, move and remove
+files and folders in the mount as in a folder of this machine:
+
+```sh
+mux mount ./archive ./mnt --write
+mux mount s3://my-bucket/shared ./mnt --write
+mux mount crypt:server:backup// ./mnt --write
+```
+
+The place can be a folder on this machine, one reached by SSH, a bucket, a
+drive, a WebDAV server, or any of them [encrypted](#encrypted-places).
+
+- **A file is saved when it is closed**, and replaced whole or not at all.
+  Until then what is written is in a file of this machine: beside the target
+  if the place is a folder here, and else in the folder that `MUX_STAGING`
+  names. That needs room for it. A file that is opened and changed in the
+  middle is fetched first.
+- **Closing a file waits until the place has it**, and so does `fsync`. If it
+  could not be saved, both say so. Many programs do not listen when they
+  close a file, so mux says it too.
+- **What could not be saved is not lost.** Mux tries once more, and then says
+  where on this machine it has put the file. What was in the place before is
+  still there.
+- **Ctrl-C waits** for what is being saved, and for programs that still have a
+  file open that they wrote to. A second one ends mux at once, and it says
+  where it put what was not saved.
+- A folder here or over SSH keeps the mode and the time that a file is given.
+  Buckets and most drives do not. Links and owners cannot be made or changed
+  through a mount.
+- A name with `:` or `\` in it, or one that ends in `.mux-part`, is refused:
+  not every system can have the first two, and the third is what mux calls a
+  file that is not whole yet.
+
+What others change in the place meanwhile is seen when it is mounted again. If
+somebody else has given a file another size since, a program that wants to
+change a part of it gets an error the first time, and what is there now after
+that.
 
 ## `mux serve`
 

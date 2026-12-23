@@ -1,50 +1,121 @@
-//! A read-only view of a source. Directory contents and inode numbers are
-//! fixed at mount time. Bytes are read on demand through the source.
+//! A place as a file system of this machine. Bytes are read on demand, and
+//! nothing can be changed through it, unless it is given a [`Keeper`] that
+//! does it.
+//!
+//! What is there and what is done to it is in `files`. Here the requests of
+//! the system are read, and answered.
 
+mod files;
+
+use files::{Done, Facts, Files, Kind};
 use fuser::{
-    AccessFlags, Config, Errno, FileAttr, FileHandle, FileType, Filesystem, Generation, INodeNo,
-    LockOwner, MountOption, OpenFlags, ReplyAttr, ReplyData, ReplyDirectory, ReplyEmpty,
-    ReplyEntry, Request,
+    AccessFlags, BsdFileFlags, Config, Errno, FileAttr, FileHandle, FileType, Filesystem,
+    FopenFlags, Generation, INodeNo, LockOwner, MountOption, OpenAccMode, OpenFlags, Owner,
+    RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
+    ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
-use model::artifact::{Entry, EntryKind, Tree};
+use model::artifact::{EntryKind, Tree};
+use model::draft::Moment;
+use model::keeper::Keeper;
 use model::listing::nested::{Leads, Nested};
 use model::place::Source;
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::task::{Context, Waker};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Handle;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, RwLock};
 
 const TTL: Duration = Duration::from_secs(1);
 
+/// How long what is left to do when a mount ends may take before that is
+/// said.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// How much room a place is said to have, for one that takes files does not
+/// say: a pebibyte, in blocks of this many bytes.
+const ROOM: u64 = 1 << 50;
+const BLOCK: u32 = 4096;
+
+/// Whether a file is open to be written to. Whoever only reads it does not
+/// say that it is whole when they close it.
+const READS: FileHandle = FileHandle(0);
+const WRITES: FileHandle = FileHandle(1);
+
 struct View {
-    nested: Nested,
-    source: Arc<dyn Source>,
+    files: Arc<Files>,
     runtime: Handle,
+    /// Held by whatever is still being done.
+    doing: Arc<RwLock<()>>,
     done: Arc<Notify>,
 }
 
-fn inode(i: usize) -> INodeNo {
-    INodeNo(i as u64 + 1)
+/// Whose files they are said to be: of whoever asks.
+#[derive(Clone, Copy)]
+struct Asker {
+    uid: u32,
+    gid: u32,
 }
 
-fn index(ino: INodeNo) -> Option<usize> {
-    usize::try_from(ino.0.checked_sub(1)?).ok()
-}
-
-fn kind(entry: &Entry) -> FileType {
-    match entry.kind {
-        EntryKind::Directory => FileType::Directory,
-        EntryKind::File { .. } => FileType::RegularFile,
-        EntryKind::Symlink { .. } => FileType::Symlink,
+impl Asker {
+    fn of(request: &Request) -> Self {
+        Self {
+            uid: request.uid().unwrap_or_default(),
+            gid: request.gid().unwrap_or_default(),
+        }
     }
 }
 
+fn inode(number: usize) -> INodeNo {
+    INodeNo(number as u64 + 1)
+}
+
+fn number(inode: INodeNo) -> Done<usize> {
+    let before = inode.0.checked_sub(1).ok_or(Errno::ENOENT)?;
+    usize::try_from(before).map_err(|_| Errno::ENOENT)
+}
+
+fn text(name: &OsStr) -> Done<&str> {
+    name.to_str().ok_or(Errno::EILSEQ)
+}
+
+fn sort(kind: Kind) -> FileType {
+    match kind {
+        Kind::Folder => FileType::Directory,
+        Kind::File => FileType::RegularFile,
+        Kind::Link => FileType::Symlink,
+    }
+}
+
+/// Refuses a link that leads out of the mount.
+fn stay_inside(nested: &Nested) -> io::Result<()> {
+    for (i, entry) in nested.tree().entries().iter().enumerate() {
+        // A link that leads nowhere cannot lead out.
+        if let EntryKind::Symlink { target } = &entry.kind
+            && nested
+                .holder(i)
+                .is_none_or(|from| nested.walk(from, target) == Leads::Out)
+        {
+            return Err(io::Error::other(format!(
+                "Link {:?} leaves the mount or follows too many links. Fix it before mounting.",
+                entry.path
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl View {
-    fn new(tree: Arc<Tree>, source: Arc<dyn Source>, done: Arc<Notify>) -> io::Result<Self> {
+    fn new(
+        tree: Arc<Tree>,
+        source: &Arc<dyn Source>,
+        keeper: Option<Arc<dyn Keeper>>,
+        done: Arc<Notify>,
+    ) -> io::Result<Self> {
         if tree.is_file() || !source.capabilities().random_access {
             return Err(io::Error::other(
                 "Mount a folder that supports range reads. Use cp for a single file.",
@@ -52,80 +123,71 @@ impl View {
         }
         let nested = Nested::of(tree)
             .ok_or_else(|| io::Error::other("Source directory is missing. Rescan the source."))?;
-        for (i, entry) in nested.tree().entries().iter().enumerate() {
-            // A link that leads nowhere cannot lead out.
-            if let EntryKind::Symlink { target } = &entry.kind
-                && nested
-                    .holder(i)
-                    .is_none_or(|from| nested.walk(from, target) == Leads::Out)
-            {
-                return Err(io::Error::other(format!(
-                    "Link {:?} leaves the mount or follows too many links. Fix it before mounting.",
-                    entry.path
-                )));
-            }
-        }
+        stay_inside(&nested)?;
         Ok(Self {
-            nested,
-            source,
-            done,
+            files: Arc::new(Files::new(&nested, source, keeper)),
             runtime: Handle::current(),
+            doing: Arc::default(),
+            done,
         })
     }
 
-    fn entry(&self, i: usize) -> Option<&Entry> {
-        self.nested.tree().entries().get(i)
-    }
-
-    fn attr(&self, req: &Request, i: usize) -> Option<FileAttr> {
-        let entry = self.entry(i)?;
-        let time = self
-            .nested
-            .tree()
-            .metadata(i)?
-            .modified
-            .and_then(super::io::system_time)
-            .unwrap_or(UNIX_EPOCH);
-        let kind = kind(entry);
-        let size = match &entry.kind {
-            EntryKind::Symlink { target } => target.len() as u64,
-            _ => entry.size(),
-        };
-        let dir = kind == FileType::Directory;
-        Some(FileAttr {
-            ino: inode(i),
-            size,
-            blocks: size.div_ceil(512),
-            kind,
-            atime: time,
-            mtime: time,
-            ctime: time,
-            crtime: time,
-            perm: if dir { 0o500 } else { 0o400 },
-            nlink: if dir { 2 } else { 1 },
-            uid: req.uid().unwrap_or_default(),
-            gid: req.gid().unwrap_or_default(),
-            rdev: 0,
-            flags: 0,
-            blksize: 4096,
-        })
-    }
-
-    async fn bytes(&self, ino: INodeNo, offset: u64, size: u32) -> Result<Vec<u8>, Errno> {
-        let i = index(ino).ok_or(Errno::ENOENT)?;
-        let entry = self.entry(i).ok_or(Errno::ENOENT)?;
-        if !entry.is_file() {
-            return Err(Errno::EISDIR);
+    /// Does what may take a while beside whatever is asked meanwhile. It is
+    /// begun right here, and often ends here too: to hand it over takes
+    /// longer than many a request.
+    fn later(&self, act: impl Future<Output = ()> + Send + 'static) {
+        let doing = self.doing.clone().try_read_owned();
+        let mut act = Box::pin(act);
+        let _entered = self.runtime.enter();
+        let mut once = Context::from_waker(Waker::noop());
+        if act.as_mut().poll(&mut once).is_pending() {
+            self.runtime.spawn(async move {
+                let _doing = doing;
+                act.await;
+            });
         }
-        let left = entry.size().saturating_sub(offset);
-        let len = size.min(u32::try_from(left).unwrap_or(u32::MAX));
-        if len == 0 {
-            return Ok(Vec::new());
-        }
-        self.source
-            .read(i, offset, len)
-            .await
-            .map_err(|_| Errno::EIO)
+    }
+}
+
+/// What the system is told of an entry. Of one that nobody can change, only
+/// that it can be read is said.
+fn attributes(facts: Facts, changes: bool, asker: Asker) -> FileAttr {
+    let time = facts.modified.unwrap_or(UNIX_EPOCH);
+    let is_folder = facts.kind == Kind::Folder;
+    FileAttr {
+        ino: inode(facts.number),
+        size: facts.size,
+        blocks: facts.size.div_ceil(512),
+        atime: time,
+        mtime: time,
+        ctime: time,
+        crtime: time,
+        kind: sort(facts.kind),
+        perm: match (changes, is_folder) {
+            (true, _) => facts.mode,
+            (false, true) => 0o500,
+            (false, false) => 0o400,
+        },
+        nlink: if is_folder { 2 } else { 1 },
+        uid: asker.uid,
+        gid: asker.gid,
+        rdev: 0,
+        blksize: BLOCK,
+        flags: 0,
+    }
+}
+
+fn enter(reply: ReplyEntry, found: Done<Facts>, changes: bool, asker: Asker) {
+    match found {
+        Ok(facts) => reply.entry(&TTL, &attributes(facts, changes, asker), Generation(0)),
+        Err(error) => reply.error(error),
+    }
+}
+
+fn end(reply: ReplyEmpty, done: Done<()>) {
+    match done {
+        Ok(()) => reply.ok(),
+        Err(error) => reply.error(error),
     }
 }
 
@@ -133,39 +195,108 @@ impl Filesystem for View {
     fn destroy(&self) {
         self.done.notify_one();
     }
+
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        let attr = index(parent)
-            .and_then(|p| self.nested.child(p, name.to_str()?))
-            .and_then(|i| self.attr(req, i));
-        match attr {
-            Some(attr) => reply.entry(&TTL, &attr, Generation(0)),
-            None => reply.error(Errno::ENOENT),
-        }
+        let found = number(parent).and_then(|folder| {
+            // Nothing is there under a name that is no text.
+            let name = name.to_str().ok_or(Errno::ENOENT)?;
+            self.files.find(folder, name)
+        });
+        enter(reply, found, self.files.changes(), Asker::of(req));
     }
+
     fn getattr(&self, req: &Request, ino: INodeNo, _: Option<FileHandle>, reply: ReplyAttr) {
-        match index(ino).and_then(|i| self.attr(req, i)) {
-            Some(attr) => reply.attr(&TTL, &attr),
-            None => reply.error(Errno::ENOENT),
+        match number(ino).and_then(|number| self.files.facts(number)) {
+            Ok(facts) => reply.attr(
+                &TTL,
+                &attributes(facts, self.files.changes(), Asker::of(req)),
+            ),
+            Err(error) => reply.error(error),
         }
     }
+
+    fn setattr(
+        &self,
+        req: &Request,
+        ino: INodeNo,
+        mode: Option<u32>,
+        uid: Option<u32>,
+        gid: Option<u32>,
+        size: Option<u64>,
+        _: Option<TimeOrNow>,
+        mtime: Option<TimeOrNow>,
+        _: Option<SystemTime>,
+        _: Option<FileHandle>,
+        _: Option<SystemTime>,
+        _: Option<SystemTime>,
+        _: Option<SystemTime>,
+        _: Option<BsdFileFlags>,
+        _: bool,
+        reply: ReplyAttr,
+    ) {
+        let asker = Asker::of(req);
+        let is_given_away = |id: Option<u32>, own| id.is_some_and(|id| id != own);
+        if is_given_away(uid, asker.uid) || is_given_away(gid, asker.gid) {
+            return reply.error(Errno::EPERM);
+        }
+        let modified = mtime.map(|time| match time {
+            TimeOrNow::SpecificTime(time) => time,
+            TimeOrNow::Now => SystemTime::now(),
+        });
+        let files = self.files.clone();
+        self.later(async move {
+            let set = async {
+                let number = number(ino)?;
+                if let Some(size) = size {
+                    files.resize(number, size).await?;
+                }
+                if mode.is_some() || modified.is_some() && size.is_none() {
+                    files.record(number, mode, modified).await?;
+                }
+                files.facts(number)
+            };
+            match set.await {
+                Ok(facts) => reply.attr(&TTL, &attributes(facts, true, asker)),
+                Err(error) => reply.error(error),
+            }
+        });
+    }
+
     fn access(&self, _: &Request, ino: INodeNo, mask: AccessFlags, reply: ReplyEmpty) {
-        let Some(entry) = index(ino).and_then(|i| self.entry(i)) else {
-            return reply.error(Errno::ENOENT);
+        let facts = match number(ino).and_then(|number| self.files.facts(number)) {
+            Ok(facts) => facts,
+            Err(error) => return reply.error(error),
         };
-        if mask.contains(AccessFlags::W_OK) {
+        let changes = self.files.changes();
+        if mask.contains(AccessFlags::W_OK) && !changes {
             reply.error(Errno::EROFS);
-        } else if mask.contains(AccessFlags::X_OK) && entry.is_file() {
+        } else if mask.contains(AccessFlags::X_OK)
+            && facts.kind == Kind::File
+            && !(changes && facts.mode & 0o111 != 0)
+        {
             reply.error(Errno::EACCES);
         } else {
             reply.ok();
         }
     }
+
     fn readlink(&self, _: &Request, ino: INodeNo, reply: ReplyData) {
-        match index(ino).and_then(|i| self.entry(i)).map(|e| &e.kind) {
-            Some(EntryKind::Symlink { target }) => reply.data(target.as_bytes()),
-            _ => reply.error(Errno::EINVAL),
+        match number(ino).and_then(|number| self.files.target(number)) {
+            Ok(target) => reply.data(target.as_bytes()),
+            Err(error) => reply.error(error),
         }
     }
+
+    fn open(&self, _: &Request, ino: INodeNo, how: OpenFlags, _: bool, reply: ReplyOpen) {
+        let writes = how.acc_mode() != OpenAccMode::O_RDONLY;
+        match number(ino).and_then(|number| self.files.open(number, writes)) {
+            Ok(()) if writes => reply.opened(WRITES, FopenFlags::empty()),
+            // A system that knows the flag does not even ask.
+            Ok(()) => reply.opened(READS, FopenFlags::FOPEN_NOFLUSH),
+            Err(error) => reply.error(error),
+        }
+    }
+
     fn read(
         &self,
         _: &Request,
@@ -177,42 +308,230 @@ impl Filesystem for View {
         _: Option<LockOwner>,
         reply: ReplyData,
     ) {
-        match self.runtime.block_on(self.bytes(ino, offset, size)) {
-            Ok(bytes) => reply.data(&bytes),
-            Err(e) => reply.error(e),
-        }
+        let files = self.files.clone();
+        self.later(async move {
+            let read = async { files.read(number(ino)?, offset, size).await };
+            match read.await {
+                Ok(bytes) => reply.data(&bytes),
+                Err(error) => reply.error(error),
+            }
+        });
     }
-    fn readdir(
+
+    fn write(
         &self,
         _: &Request,
         ino: INodeNo,
         _: FileHandle,
         offset: u64,
+        data: &[u8],
+        _: WriteFlags,
+        _: OpenFlags,
+        _: Option<LockOwner>,
+        reply: ReplyWrite,
+    ) {
+        let answer = |reply: ReplyWrite, written: Done<()>, len: usize| match written {
+            Ok(()) => reply.written(u32::try_from(len).unwrap_or(u32::MAX)),
+            Err(error) => reply.error(error),
+        };
+        let number = match number(ino) {
+            Ok(number) => number,
+            Err(error) => return reply.error(error),
+        };
+        if let Some(written) = self.files.write_now(number, offset, data) {
+            return answer(reply, written, data.len());
+        }
+        let (files, data) = (self.files.clone(), data.to_vec());
+        self.later(async move {
+            let written = files.write(number, offset, &data).await;
+            answer(reply, written, data.len());
+        });
+    }
+
+    fn flush(&self, _: &Request, ino: INodeNo, fh: FileHandle, _: LockOwner, reply: ReplyEmpty) {
+        if !self.files.changes() {
+            // It is not asked for again.
+            return reply.error(Errno::ENOSYS);
+        }
+        if fh == READS {
+            return reply.ok();
+        }
+        let files = self.files.clone();
+        self.later(async move {
+            let saved = async { files.finish(number(ino)?, Moment::Closed).await };
+            end(reply, saved.await);
+        });
+    }
+
+    fn fsync(&self, _: &Request, ino: INodeNo, _: FileHandle, _: bool, reply: ReplyEmpty) {
+        let files = self.files.clone();
+        self.later(async move {
+            let saved = async { files.finish(number(ino)?, Moment::Synced).await };
+            end(reply, saved.await);
+        });
+    }
+
+    fn release(
+        &self,
+        _: &Request,
+        ino: INodeNo,
+        fh: FileHandle,
+        _: OpenFlags,
+        _: Option<LockOwner>,
+        _: bool,
+        reply: ReplyEmpty,
+    ) {
+        let is_left = |&number: &usize| self.files.close(number, fh == WRITES);
+        let Some(number) = number(ino).ok().filter(is_left) else {
+            return reply.ok();
+        };
+        let files = self.files.clone();
+        self.later(async move {
+            files.let_go(number).await;
+            reply.ok();
+        });
+    }
+
+    fn create(
+        &self,
+        req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: u32,
+        _: u32,
+        _: i32,
+        _: bool,
+        _: Owner,
+        reply: ReplyCreate,
+    ) {
+        let new = number(parent).and_then(|it| self.files.create(it, text(name)?, mode));
+        match new {
+            Ok(facts) => reply.created(
+                &TTL,
+                &attributes(facts, true, Asker::of(req)),
+                Generation(0),
+                WRITES,
+                FopenFlags::empty(),
+            ),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn mkdir(
+        &self,
+        req: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        mode: u32,
+        _: u32,
+        _: Owner,
+        reply: ReplyEntry,
+    ) {
+        let (files, name, asker) = (self.files.clone(), name.to_owned(), Asker::of(req));
+        self.later(async move {
+            let new = async {
+                let folder = number(parent)?;
+                files.make_folder(folder, text(&name)?, mode).await
+            };
+            enter(reply, new.await, true, asker);
+        });
+    }
+
+    fn unlink(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        self.remove(parent, name, false, reply);
+    }
+
+    fn rmdir(&self, _: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
+        self.remove(parent, name, true, reply);
+    }
+
+    fn rename(
+        &self,
+        _: &Request,
+        parent: INodeNo,
+        name: &OsStr,
+        newparent: INodeNo,
+        newname: &OsStr,
+        flags: RenameFlags,
+        _: Option<Owner>,
+        reply: ReplyEmpty,
+    ) {
+        #[cfg(target_os = "linux")]
+        let only_new = RenameFlags::RENAME_NOREPLACE;
+        #[cfg(target_os = "macos")]
+        let only_new = RenameFlags::RENAME_EXCL;
+        if !only_new.contains(flags) {
+            return reply.error(Errno::EINVAL);
+        }
+        let only_new = flags.contains(only_new);
+        let (files, name, new) = (self.files.clone(), name.to_owned(), newname.to_owned());
+        self.later(async move {
+            let moved = async {
+                let from = (number(parent)?, text(&name)?);
+                let to = (number(newparent)?, text(&new)?);
+                files.rename(from, to, only_new).await
+            };
+            end(reply, moved.await);
+        });
+    }
+
+    fn opendir(&self, _: &Request, ino: INodeNo, _: OpenFlags, reply: ReplyOpen) {
+        match number(ino).and_then(|folder| self.files.open_folder(folder)) {
+            Ok(handle) => reply.opened(FileHandle(handle), FopenFlags::empty()),
+            Err(error) => reply.error(error),
+        }
+    }
+
+    fn readdir(
+        &self,
+        _: &Request,
+        _: INodeNo,
+        fh: FileHandle,
+        offset: u64,
         mut reply: ReplyDirectory,
     ) {
-        let found = index(ino).and_then(|i| Some((i, self.entry(i)?, self.nested.holder(i)?)));
-        let Some((i, entry, holder)) = found else {
-            return reply.error(Errno::ENOENT);
-        };
-        if entry.kind != EntryKind::Directory {
-            return reply.error(Errno::ENOTDIR);
+        let read = self
+            .files
+            .read_folder(fh.0, offset, &mut |at, number, kind, name| {
+                reply.add(inode(number), at, sort(kind), name)
+            });
+        match read {
+            Ok(()) => reply.ok(),
+            Err(error) => reply.error(error),
         }
-        let children = self.nested.children(i).iter();
-        let children = children.map(|&child| (child, self.nested.name(child)));
-        for (at, (child, name)) in [(i, "."), (holder, "..")]
-            .into_iter()
-            .chain(children)
-            .enumerate()
-            .skip(usize::try_from(offset).unwrap_or(usize::MAX))
-        {
-            let Some(entry) = self.entry(child) else {
-                continue;
-            };
-            if reply.add(inode(child), at as u64 + 1, kind(entry), name) {
-                break;
-            }
-        }
+    }
+
+    fn releasedir(&self, _: &Request, _: INodeNo, fh: FileHandle, _: OpenFlags, reply: ReplyEmpty) {
+        self.files.close_folder(fh.0);
         reply.ok();
+    }
+
+    /// What was done to a folder is in the place already.
+    fn fsyncdir(&self, _: &Request, _: INodeNo, _: FileHandle, _: bool, reply: ReplyEmpty) {
+        reply.ok();
+    }
+
+    fn statfs(&self, _: &Request, _: INodeNo, reply: ReplyStatfs) {
+        // Some programs look for room before they write.
+        let room = if self.files.changes() {
+            ROOM / u64::from(BLOCK)
+        } else {
+            0
+        };
+        reply.statfs(room, room, room, 0, 0, BLOCK, 255, BLOCK);
+    }
+}
+
+impl View {
+    fn remove(&self, folder: INodeNo, name: &OsStr, is_folder: bool, reply: ReplyEmpty) {
+        let (files, name) = (self.files.clone(), name.to_owned());
+        self.later(async move {
+            let removed = async {
+                let folder = number(folder)?;
+                files.remove(folder, text(&name)?, is_folder).await
+            };
+            end(reply, removed.await);
+        });
     }
 }
 
@@ -240,7 +559,8 @@ pub fn mount_point(at: &Path) -> io::Result<PathBuf> {
 }
 
 /// Mounts a directory until the user unmounts it or interrupts mux.
-/// The callback runs after the OS has accepted the mount.
+/// The callback runs after the OS has accepted the mount. What is changed
+/// in it is changed in the place by `keeper`, if there is one.
 ///
 /// # Errors
 ///
@@ -248,19 +568,26 @@ pub fn mount_point(at: &Path) -> io::Result<PathBuf> {
 pub async fn serve(
     tree: Arc<Tree>,
     source: Arc<dyn Source>,
+    keeper: Option<Arc<dyn Keeper>>,
     at: &Path,
     allow_other: bool,
     ready: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let at = mount_point(at)?;
     let done = Arc::new(Notify::new());
-    let view = View::new(tree, source, done.clone())?;
+    let access = if keeper.is_some() {
+        MountOption::RW
+    } else {
+        MountOption::RO
+    };
+    let view = View::new(tree, &source, keeper, done.clone())?;
+    let (files, doing) = (view.files.clone(), view.doing.clone());
     let mut config = Config::default();
     if allow_other {
         config.acl = fuser::SessionACL::All;
     }
     config.mount_options = vec![
-        MountOption::RO,
+        access,
         MountOption::NoDev,
         MountOption::NoSuid,
         MountOption::NoExec,
@@ -286,85 +613,42 @@ pub async fn serve(
             _ = interrupt.recv() => false,
             _ = term.recv() => false,
         };
-    tokio::task::spawn_blocking(move || {
+    let mut ended = tokio::task::spawn_blocking(move || {
         if stopped {
             mount.join()
         } else {
             mount.umount_and_join()
         }
     })
-    .await??;
-    announced
+    .await?;
+    // Nobody finds the mount any more. Whoever has a file in it open can go
+    // on, and what they write is to be saved.
+    let goes_on = ended.is_err() && files.is_written_to();
+    let mut whole = pin!(async {
+        if goes_on {
+            done.notified().await;
+        }
+        drop(doing.write().await);
+    });
+    let is_whole = if let Ok(()) = tokio::time::timeout(PATIENCE, whole.as_mut()).await {
+        true
+    } else {
+        tracing::warn!(
+            "a file is still being written to or saved. mux ends when that is done. Interrupt it \
+             again to stop now."
+        );
+        tokio::select! {
+            () = whole => true,
+            _ = interrupt.recv() => false,
+            _ = term.recv() => false,
+        }
+    };
+    if goes_on && is_whole {
+        ended = Ok(());
+    }
+    files.end_all(is_whole).await;
+    ended.and(announced)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Folder, scan};
-    #[tokio::test]
-    async fn the_mount_looks_up_children_and_reads_just_the_requested_range() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir(tmp.path().join("sub")).unwrap();
-        std::fs::write(tmp.path().join("sub/data"), b"abcdef").unwrap();
-        let found = scan(tmp.path(), model::artifact::DEFAULT_CHUNK_SIZE).unwrap();
-        let tree = Arc::new(found.tree);
-        let source = Arc::new(Folder::for_mount(tree.clone(), found.root).unwrap());
-        let view = View::new(tree, source, Arc::default()).unwrap();
-        let dir = view.nested.child(0, "sub").unwrap();
-        let file = inode(view.nested.child(dir, "data").unwrap());
-        assert_eq!(view.nested.child(0, "data"), None);
-        assert_eq!(view.bytes(file, 1, 3).await.unwrap(), b"bcd");
-        assert_eq!(view.bytes(file, 4, 8).await.unwrap(), b"ef");
-        assert_eq!(view.bytes(file, 8, 1).await.unwrap(), b"");
-        assert_eq!(view.bytes(inode(dir), 0, 1).await, Err(Errno::EISDIR));
-        assert_eq!(view.bytes(INodeNo(0), 0, 1).await, Err(Errno::ENOENT));
-        assert_eq!(
-            view.bytes(INodeNo(u64::MAX), 0, 1).await,
-            Err(Errno::ENOENT)
-        );
-    }
-    #[tokio::test]
-    async fn link_chains_cannot_lead_a_reader_out_of_the_mount() {
-        use std::os::unix::fs::symlink;
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("source");
-        std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("data"), b"inside").unwrap();
-        symlink("..", root.join("sub/up")).unwrap();
-        symlink("sub/up/data", root.join("safe")).unwrap();
-        let mount = || {
-            let found = scan(&root, model::artifact::DEFAULT_CHUNK_SIZE).unwrap();
-            let tree = Arc::new(found.tree);
-            let source = Arc::new(Folder::for_mount(tree.clone(), found.root).unwrap());
-            View::new(tree, source, Arc::default())
-        };
-        assert!(mount().is_ok());
-        symlink("sub/up/../outside", root.join("escape")).unwrap();
-        assert!(mount().is_err());
-        std::fs::remove_file(root.join("escape")).unwrap();
-        symlink("loop", root.join("loop")).unwrap();
-        assert!(mount().is_err());
-    }
-    #[tokio::test]
-    async fn a_directory_changed_to_a_link_cannot_redirect_mounted_reads() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("source");
-        std::fs::create_dir_all(root.join("sub")).unwrap();
-        std::fs::write(root.join("sub/data"), b"inside").unwrap();
-        let found = scan(&root, model::artifact::DEFAULT_CHUNK_SIZE).unwrap();
-        let tree = Arc::new(found.tree);
-        let source = Arc::new(Folder::for_mount(tree.clone(), found.root).unwrap());
-        let view = View::new(tree, source, Arc::default()).unwrap();
-        let file = inode(
-            view.nested
-                .child(view.nested.child(0, "sub").unwrap(), "data")
-                .unwrap(),
-        );
-        let outside = tmp.path().join("unrelated");
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("data"), b"secret").unwrap();
-        std::fs::rename(root.join("sub"), root.join("saved")).unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("sub")).unwrap();
-        assert_eq!(view.bytes(file, 0, 6).await, Err(Errno::EIO));
-    }
-}
+mod tests;

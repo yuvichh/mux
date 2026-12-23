@@ -163,6 +163,32 @@ inductive change.Lies where
 | Above : change.Lies
 | Below : change.Lies
 
+/-- [model::draft::Draft]
+    Source: 'crates/model/src/draft.rs', lines 11:0-19:1
+    Visibility: public -/
+structure draft.Draft where
+  written : Bool
+  new : Bool
+  gone : Bool
+
+/-- [model::draft::Moment]
+    Source: 'crates/model/src/draft.rs', lines 23:0-31:1
+    Visibility: public -/
+@[discriminant isize]
+inductive draft.Moment where
+| Closed : draft.Moment
+| Synced : draft.Moment
+| Left : draft.Moment
+
+/-- [model::draft::Step]
+    Source: 'crates/model/src/draft.rs', lines 35:0-43:1
+    Visibility: public -/
+@[discriminant isize]
+inductive draft.Step where
+| Wait : draft.Step
+| Save : draft.Step
+| Drop : draft.Step
+
 /-- [model::listing::fate::Fate]
     Source: 'crates/model/src/listing/fate.rs', lines 13:0-27:1
     Visibility: public -/

@@ -18,16 +18,15 @@ mod shelf;
 use crate::headers;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-pub use change::Keeper;
 use change::Writing;
 use hyper::body::Incoming;
 use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderValue, LOCATION};
 use hyper::server::conn::http1;
 use hyper::{Method, Request, StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use model::artifact::Tree;
+use model::keeper::{Keeper, Shown};
 use model::location::percent_decode;
-use model::place::{Failure, Foreknown, Pending, Source};
+use model::place::{Failure, Pending};
 use reply::{Reply, Response};
 use ring::digest::{Digest, SHA256, digest};
 use shelf::{Found, Listing, Shelf};
@@ -46,17 +45,6 @@ const PORT: u16 = 8080;
 /// How long nothing is accepted after accepting failed, which it does when
 /// this machine has no room for another connection.
 const BREATH: Duration = Duration::from_millis(100);
-
-/// What is shown: a place, as it was when it was listed.
-#[derive(Debug, Clone)]
-pub struct Shown {
-    /// What is there.
-    pub tree: Arc<Tree>,
-    /// Where the bytes come from.
-    pub source: Arc<dyn Source>,
-    /// What is known beforehand of each entry.
-    pub known: Vec<Foreknown>,
-}
 
 /// Lists the place again, as it is by now.
 pub type Lister = Box<dyn Fn() -> Pending<'static, Shown> + Send + Sync>;

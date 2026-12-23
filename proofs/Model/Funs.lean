@@ -2608,6 +2608,274 @@ def change.bars
   | change.Lies.Above => ok deep
   | change.Lies.Below => ok whole
 
+/-- [model::draft::{impl core::clone::Clone for model::draft::Draft}::clone]:
+    Source: 'crates/model/src/draft.rs', lines 10:9-10:14
+    Visibility: public -/
+def draft.Draft.Insts.CoreCloneClone.clone
+  (self : draft.Draft) : Result draft.Draft := do
+  ok self
+
+/-- Trait implementation: [model::draft::{impl core::clone::Clone for model::draft::Draft}]
+    Source: 'crates/model/src/draft.rs', lines 10:9-10:14 -/
+@[reducible]
+def draft.Draft.Insts.CoreCloneClone : core.clone.Clone draft.Draft := {
+  clone := draft.Draft.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::draft::{impl core::marker::Copy for model::draft::Draft}]
+    Source: 'crates/model/src/draft.rs', lines 10:16-10:20 -/
+@[reducible]
+def draft.Draft.Insts.CoreMarkerCopy : core.marker.Copy draft.Draft := {
+  cloneInst := draft.Draft.Insts.CoreCloneClone
+}
+
+/-- [model::draft::{impl core::fmt::Debug for model::draft::Draft}::fmt]:
+    Source: 'crates/model/src/draft.rs', lines 10:22-10:27
+    Visibility: public -/
+def draft.Draft.Insts.CoreFmtDebug.fmt
+  (self : draft.Draft) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugBool self.written
+  let dyn1 := Dyn.mk _ core.fmt.DebugBool self.new
+  let dyn2 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugBool) self.gone
+  core.fmt.Formatter.debug_struct_field3_finish f (toStr "Draft") (toStr
+    "written") dyn (toStr "new") dyn1 (toStr "gone") dyn2
+
+/-- Trait implementation: [model::draft::{impl core::fmt::Debug for model::draft::Draft}]
+    Source: 'crates/model/src/draft.rs', lines 10:22-10:27 -/
+@[reducible]
+def draft.Draft.Insts.CoreFmtDebug : core.fmt.Debug draft.Draft := {
+  fmt := draft.Draft.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::draft::{impl core::marker::StructuralPartialEq for model::draft::Draft}]
+    Source: 'crates/model/src/draft.rs', lines 10:29-10:38 -/
+@[reducible]
+def draft.Draft.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq draft.Draft := {
+}
+
+/-- [model::draft::{impl core::cmp::PartialEq<model::draft::Draft> for model::draft::Draft}::eq]:
+    Source: 'crates/model/src/draft.rs', lines 10:29-10:38
+    Visibility: public -/
+def draft.Draft.Insts.CoreCmpPartialEqDraft.eq
+  (self : draft.Draft) (other : draft.Draft) : Result Bool := do
+  if self.written = other.written
+  then if self.new = other.new
+       then ok (self.gone = other.gone)
+       else ok false
+  else ok false
+
+/-- Trait implementation: [model::draft::{impl core::cmp::PartialEq<model::draft::Draft> for model::draft::Draft}]
+    Source: 'crates/model/src/draft.rs', lines 10:29-10:38 -/
+@[reducible]
+def draft.Draft.Insts.CoreCmpPartialEqDraft : core.cmp.PartialEq draft.Draft
+  draft.Draft := {
+  eq := draft.Draft.Insts.CoreCmpPartialEqDraft.eq
+}
+
+/-- [model::draft::{impl core::cmp::Eq for model::draft::Draft}::assert_fields_are_eq]:
+    Source: 'crates/model/src/draft.rs', lines 10:40-10:42
+    Visibility: public -/
+def draft.Draft.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : draft.Draft) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::draft::{impl core::cmp::Eq for model::draft::Draft}]
+    Source: 'crates/model/src/draft.rs', lines 10:40-10:42 -/
+@[reducible]
+def draft.Draft.Insts.CoreCmpEq : core.cmp.Eq draft.Draft := {
+  partialEqInst := draft.Draft.Insts.CoreCmpPartialEqDraft
+  assert_fields_are_eq := draft.Draft.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::draft::{impl core::clone::Clone for model::draft::Moment}::clone]:
+    Source: 'crates/model/src/draft.rs', lines 22:9-22:14
+    Visibility: public -/
+def draft.Moment.Insts.CoreCloneClone.clone
+  (self : draft.Moment) : Result draft.Moment := do
+  ok self
+
+/-- Trait implementation: [model::draft::{impl core::clone::Clone for model::draft::Moment}]
+    Source: 'crates/model/src/draft.rs', lines 22:9-22:14 -/
+@[reducible]
+def draft.Moment.Insts.CoreCloneClone : core.clone.Clone draft.Moment := {
+  clone := draft.Moment.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::draft::{impl core::marker::Copy for model::draft::Moment}]
+    Source: 'crates/model/src/draft.rs', lines 22:16-22:20 -/
+@[reducible]
+def draft.Moment.Insts.CoreMarkerCopy : core.marker.Copy draft.Moment := {
+  cloneInst := draft.Moment.Insts.CoreCloneClone
+}
+
+/-- [model::draft::{impl core::fmt::Debug for model::draft::Moment}::fmt]:
+    Source: 'crates/model/src/draft.rs', lines 22:22-22:27
+    Visibility: public -/
+def draft.Moment.Insts.CoreFmtDebug.fmt
+  (self : draft.Moment) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | draft.Moment.Closed => core.fmt.Formatter.write_str f (toStr "Closed")
+  | draft.Moment.Synced => core.fmt.Formatter.write_str f (toStr "Synced")
+  | draft.Moment.Left => core.fmt.Formatter.write_str f (toStr "Left")
+
+/-- Trait implementation: [model::draft::{impl core::fmt::Debug for model::draft::Moment}]
+    Source: 'crates/model/src/draft.rs', lines 22:22-22:27 -/
+@[reducible]
+def draft.Moment.Insts.CoreFmtDebug : core.fmt.Debug draft.Moment := {
+  fmt := draft.Moment.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::draft::{impl core::marker::StructuralPartialEq for model::draft::Moment}]
+    Source: 'crates/model/src/draft.rs', lines 22:29-22:38 -/
+@[reducible]
+def draft.Moment.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq draft.Moment := {
+}
+
+/-- [model::draft::{impl core::cmp::PartialEq<model::draft::Moment> for model::draft::Moment}::eq]:
+    Source: 'crates/model/src/draft.rs', lines 22:29-22:38
+    Visibility: public -/
+def draft.Moment.Insts.CoreCmpPartialEqMoment.eq
+  (self : draft.Moment) (other : draft.Moment) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::draft::{impl core::cmp::PartialEq<model::draft::Moment> for model::draft::Moment}]
+    Source: 'crates/model/src/draft.rs', lines 22:29-22:38 -/
+@[reducible]
+def draft.Moment.Insts.CoreCmpPartialEqMoment : core.cmp.PartialEq draft.Moment
+  draft.Moment := {
+  eq := draft.Moment.Insts.CoreCmpPartialEqMoment.eq
+}
+
+/-- Trait implementation: [model::draft::{impl core::cmp::Eq for model::draft::Moment}]
+    Source: 'crates/model/src/draft.rs', lines 22:40-22:42 -/
+@[reducible]
+impl_def draft.Moment.Insts.CoreCmpEq : core.cmp.Eq draft.Moment := {
+  partialEqInst := draft.Moment.Insts.CoreCmpPartialEqMoment
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    draft.Moment.Insts.CoreCmpEq
+}
+
+/-- [model::draft::{impl core::clone::Clone for model::draft::Step}::clone]:
+    Source: 'crates/model/src/draft.rs', lines 34:9-34:14
+    Visibility: public -/
+def draft.Step.Insts.CoreCloneClone.clone
+  (self : draft.Step) : Result draft.Step := do
+  ok self
+
+/-- Trait implementation: [model::draft::{impl core::clone::Clone for model::draft::Step}]
+    Source: 'crates/model/src/draft.rs', lines 34:9-34:14 -/
+@[reducible]
+def draft.Step.Insts.CoreCloneClone : core.clone.Clone draft.Step := {
+  clone := draft.Step.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::draft::{impl core::marker::Copy for model::draft::Step}]
+    Source: 'crates/model/src/draft.rs', lines 34:16-34:20 -/
+@[reducible]
+def draft.Step.Insts.CoreMarkerCopy : core.marker.Copy draft.Step := {
+  cloneInst := draft.Step.Insts.CoreCloneClone
+}
+
+/-- [model::draft::{impl core::fmt::Debug for model::draft::Step}::fmt]:
+    Source: 'crates/model/src/draft.rs', lines 34:22-34:27
+    Visibility: public -/
+def draft.Step.Insts.CoreFmtDebug.fmt
+  (self : draft.Step) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | draft.Step.Wait => core.fmt.Formatter.write_str f (toStr "Wait")
+  | draft.Step.Save => core.fmt.Formatter.write_str f (toStr "Save")
+  | draft.Step.Drop => core.fmt.Formatter.write_str f (toStr "Drop")
+
+/-- Trait implementation: [model::draft::{impl core::fmt::Debug for model::draft::Step}]
+    Source: 'crates/model/src/draft.rs', lines 34:22-34:27 -/
+@[reducible]
+def draft.Step.Insts.CoreFmtDebug : core.fmt.Debug draft.Step := {
+  fmt := draft.Step.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::draft::{impl core::marker::StructuralPartialEq for model::draft::Step}]
+    Source: 'crates/model/src/draft.rs', lines 34:29-34:38 -/
+@[reducible]
+def draft.Step.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq draft.Step := {
+}
+
+/-- [model::draft::{impl core::cmp::PartialEq<model::draft::Step> for model::draft::Step}::eq]:
+    Source: 'crates/model/src/draft.rs', lines 34:29-34:38
+    Visibility: public -/
+def draft.Step.Insts.CoreCmpPartialEqStep.eq
+  (self : draft.Step) (other : draft.Step) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::draft::{impl core::cmp::PartialEq<model::draft::Step> for model::draft::Step}]
+    Source: 'crates/model/src/draft.rs', lines 34:29-34:38 -/
+@[reducible]
+def draft.Step.Insts.CoreCmpPartialEqStep : core.cmp.PartialEq draft.Step
+  draft.Step := {
+  eq := draft.Step.Insts.CoreCmpPartialEqStep.eq
+}
+
+/-- Trait implementation: [model::draft::{impl core::cmp::Eq for model::draft::Step}]
+    Source: 'crates/model/src/draft.rs', lines 34:40-34:42 -/
+@[reducible]
+impl_def draft.Step.Insts.CoreCmpEq : core.cmp.Eq draft.Step := {
+  partialEqInst := draft.Step.Insts.CoreCmpPartialEqStep
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    draft.Step.Insts.CoreCmpEq
+}
+
+/-- [model::draft::step]:
+    Source: 'crates/model/src/draft.rs', lines 50:0-77:1
+    Visibility: public -/
+def draft.step
+  (it : draft.Draft) (moment : draft.Moment) : Result draft.Step := do
+  if it.gone
+  then
+    match moment with
+    | draft.Moment.Closed => ok draft.Step.Wait
+    | draft.Moment.Synced => ok draft.Step.Wait
+    | draft.Moment.Left => ok draft.Step.Drop
+  else
+    if it.written
+    then ok draft.Step.Save
+    else
+      match moment with
+      | draft.Moment.Closed => ok draft.Step.Wait
+      | draft.Moment.Synced =>
+        if it.new
+        then ok draft.Step.Save
+        else ok draft.Step.Wait
+      | draft.Moment.Left =>
+        if it.new
+        then ok draft.Step.Save
+        else ok draft.Step.Drop
+
+/-- [model::draft::saved]:
+    Source: 'crates/model/src/draft.rs', lines 80:0-86:1
+    Visibility: public -/
+def draft.saved (it : draft.Draft) : Result draft.Draft := do
+  ok { it with written := false, new := false }
+
+/-- [model::draft::is_put_aside]:
+    Source: 'crates/model/src/draft.rs', lines 90:0-92:1
+    Visibility: public -/
+def draft.is_put_aside (it : draft.Draft) : Result Bool := do
+  if it.written
+  then ok (¬ it.gone)
+  else ok false
+
 /-- [model::listing::fate::{impl core::clone::Clone for model::listing::fate::Fate}::clone]:
     Source: 'crates/model/src/listing/fate.rs', lines 12:9-12:14
     Visibility: public -/

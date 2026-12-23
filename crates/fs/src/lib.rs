@@ -11,6 +11,7 @@
 
 mod acl;
 mod attrs;
+mod disk;
 mod error;
 mod folder;
 mod index;
@@ -25,6 +26,7 @@ mod watch;
 pub use watch::watch;
 
 pub use acl::native_acl;
+pub use disk::{Disk, record};
 pub use error::{Error, Result};
 pub use folder::Folder;
 /// Resolve a sender's account names to IDs on this machine for comparison.

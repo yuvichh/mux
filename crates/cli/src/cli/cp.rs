@@ -596,10 +596,11 @@ pub(super) enum Listing {
     Resuming,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     Mount,
-    /// To be read as long as `mux serve` runs. The place is then listed
-    /// `again` and again, and what was said the first time is not repeated.
-    #[cfg(feature = "web")]
-    Serve {
+    /// To be read as long as `mux serve` or `mux mount --write` runs. The
+    /// place is then listed `again` and again, and what was said the first
+    /// time is not repeated.
+    #[cfg(any(feature = "web", unix))]
+    Kept {
         again: bool,
     },
 }
@@ -608,8 +609,8 @@ impl Listing {
     pub(super) fn refuses(self, skipped: usize, unfinished: usize) -> bool {
         match self {
             Self::Available => false,
-            #[cfg(feature = "web")]
-            Self::Serve { .. } => false,
+            #[cfg(any(feature = "web", unix))]
+            Self::Kept { .. } => false,
             Self::Complete => skipped > 0,
             _ => skipped > unfinished,
         }
@@ -618,8 +619,8 @@ impl Listing {
     /// Whether the place is looked at again and again.
     #[cfg(any(feature = "ssh", feature = "cloud"))]
     fn is_kept_up(self) -> bool {
-        #[cfg(feature = "web")]
-        if let Self::Serve { .. } = self {
+        #[cfg(any(feature = "web", unix))]
+        if let Self::Kept { .. } = self {
             return true;
         }
         false
@@ -627,8 +628,8 @@ impl Listing {
 
     /// Says how many things were left out, and `why`.
     pub(super) fn note(self, left_out: usize, why: &str) {
-        #[cfg(feature = "web")]
-        if self == (Self::Serve { again: true }) {
+        #[cfg(any(feature = "web", unix))]
+        if self == (Self::Kept { again: true }) {
             return;
         }
         eprintln!(
@@ -843,8 +844,8 @@ async fn in_a_folder(
     if mode == Listing::Mount {
         return Ok(vec![Arc::new(Folder::for_mount(tree, scanned.root)?)]);
     }
-    #[cfg(feature = "web")]
-    if let Listing::Serve { .. } = mode {
+    #[cfg(any(feature = "web", unix))]
+    if let Listing::Kept { .. } = mode {
         let folder = Folder::for_serving(tree, scanned.root, selection.follow_links)?;
         return Ok(vec![Arc::new(folder)]);
     }
@@ -945,7 +946,7 @@ impl Away {
 
 /// The folder of this machine for files on their way elsewhere: the one
 /// that `MUX_STAGING` names, or else one in the cache of this user.
-#[cfg(any(feature = "cloud", feature = "web"))]
+#[cfg(any(feature = "cloud", feature = "web", unix))]
 pub(super) fn staging() -> PathBuf {
     let named = std::env::var_os("MUX_STAGING").filter(|folder| !folder.is_empty());
     named.map_or_else(

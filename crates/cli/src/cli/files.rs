@@ -6,7 +6,6 @@ use super::{
     filters,
     tell::{self, Line, output_error, report},
     ui,
-    vault::Vault,
 };
 use anyhow::{Context, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -16,7 +15,6 @@ use mux::filter::{Rules, Selection};
 use mux::listing::{depth, summarize, tree_lines};
 use mux::place::{Foreknown, Source};
 use std::io::Write;
-use std::path::Path;
 use std::sync::Arc;
 
 pub(super) struct Opened {
@@ -308,56 +306,4 @@ pub(super) async fn check(
         bail!("The two places differ. Review the paths above before syncing.")
     }
     Ok(())
-}
-
-pub(super) async fn mount(
-    place: &str,
-    folder: &Path,
-    allow_other: bool,
-    json: bool,
-) -> anyhow::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        let target = mux::store::mount::mount_point(folder)?;
-        let (location, _) = Vault::behind(&mux::locate(place)?)?;
-        if let mux::Location::Local(source) = &location
-            && target.starts_with(Path::new(source).canonicalize()?)
-        {
-            return misuse("Choose an empty mount point outside the source folder.");
-        }
-        let Opened { source, tree, .. } =
-            open(place, Listing::Mount, &Rules::default(), false).await?;
-        let ready = || {
-            let path = folder.to_string_lossy();
-            if json {
-                tell::write(
-                    &mut std::io::stdout().lock(),
-                    &Line::Mounted {
-                        place,
-                        path: &path,
-                        read_only: true,
-                        allow_other,
-                    },
-                )
-                .map_err(|e| std::io::Error::other(output_error(&e)))
-            } else {
-                let access = if allow_other {
-                    " for all local users"
-                } else {
-                    ""
-                };
-                writeln!(
-                    std::io::stderr().lock(),
-                    "Mounted {place} at {path} read-only{access}. Press Ctrl-C to unmount."
-                )
-            }
-        };
-        mux::store::mount::serve(tree, source, &target, allow_other, ready).await?;
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (place, folder, allow_other, json);
-        misuse("Mounting requires Linux or macOS. Use mux cp to fetch a folder here.")
-    }
 }

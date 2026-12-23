@@ -5,13 +5,13 @@ use super::{
     cp::Listing,
     exit::misuse,
     files::{self, Opened},
-    filters,
-    keeper::Keeper,
+    filters, keeper,
     tell::{Line, output_error, write},
 };
 use anyhow::Context;
+use mux::keeper::Shown;
 use mux::place::Failure;
-use mux::web::serve::{self, Login, Server, Shown};
+use mux::web::serve::{Login, Server};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -53,7 +53,7 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
                  flags, or name the folder that is to be changed.",
             );
         }
-        Some(Arc::new(Keeper::of(&mux::locate(&place)?)?))
+        Some(keeper::of(&mux::locate(&place)?)?)
     } else {
         None
     };
@@ -61,7 +61,7 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
     let list = move |again| {
         let (place, rules) = (named.clone(), rules.clone());
         async move {
-            let mode = Listing::Serve { again };
+            let mode = Listing::Kept { again };
             let Opened {
                 source,
                 tree,
@@ -98,7 +98,6 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
     });
     let serving = async {
         announce(&server, &place, args.write, json).map_err(|error| output_error(&error))?;
-        let keeper = keeper.map(|keeper| keeper as Arc<dyn serve::Keeper>);
         Err(server.run(shown, relist, keeper).await.into())
     };
     tokio::select! {

@@ -1,15 +1,17 @@
 //! File and folder management commands: `mkdir`, `rmdir`, `touch`, `rm`, `mv`.
 
+#[cfg(any(feature = "ssh", feature = "cloud"))]
+use super::reached;
 use super::{
     cp::{self, Listing, Shown},
     exit::misuse,
-    filters, reached,
+    filters,
     tell::{Line, report},
     ui,
     vault::Vault,
 };
 use anyhow::{Context, bail};
-use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Timestamp, Tree};
+use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, EntryMetadata, Timestamp, Tree};
 use mux::filter::{Rules, Selection};
 use mux::listing::removable;
 use mux::store::{Folder, resolve_local};
@@ -172,10 +174,36 @@ async fn apply(raw: &str, place: &Location, op: SingleOp) -> anyhow::Result<()> 
 }
 
 /// Makes a folder at `place`, and says nothing of it.
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", unix))]
 pub(super) async fn make_folder(place: &Location) -> anyhow::Result<()> {
     let (real, _) = Vault::behind(place)?;
     apply(&place.to_string(), &real, SingleOp::Mkdir).await
+}
+
+/// Removes the folder at `place` if nothing lies in it, and says nothing of
+/// it.
+#[cfg(any(feature = "web", unix))]
+pub(super) async fn remove_folder(place: &Location) -> anyhow::Result<()> {
+    let (real, _) = Vault::behind(place)?;
+    apply(&place.to_string(), &real, SingleOp::Rmdir).await
+}
+
+/// Gives what is at `place` this mode and time, as far as the place keeps
+/// either.
+#[cfg(any(feature = "web", unix))]
+pub(super) async fn record(place: &Location, metadata: EntryMetadata) -> anyhow::Result<()> {
+    let (real, _) = Vault::behind(place)?;
+    match &real {
+        Location::Local(path) => mux::store::record(Path::new(path), metadata)?,
+        #[cfg(feature = "ssh")]
+        Location::Remote(remote) => {
+            let machine = reached::machine(remote).await?;
+            machine.record(&remote.path, metadata).await?;
+        }
+        // An object keeps neither once it is there.
+        _ => {}
+    }
+    Ok(())
 }
 
 fn apply_local(raw: &str, path: &str, op: SingleOp) -> anyhow::Result<()> {
@@ -269,7 +297,7 @@ pub(super) async fn rm(args: &RmArgs, json: bool) -> anyhow::Result<()> {
 /// Removes what is at `place` with all that lies in it, and says nothing of
 /// it. Gives how many things were left there, because they are not
 /// encrypted with the password that the place is.
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", unix))]
 pub(super) async fn remove_quietly(place: &Location) -> anyhow::Result<usize> {
     let raw = place.to_string();
     let (real, vault) = &Vault::behind(place)?;
@@ -311,7 +339,7 @@ enum Say {
     Of {
         json: bool,
     },
-    #[cfg(feature = "web")]
+    #[cfg(any(feature = "web", unix))]
     Nothing,
 }
 
@@ -341,7 +369,7 @@ impl Removal<'_> {
 
     /// Says that the entry at `path` in the place is removed.
     fn say(&self, path: &str) -> anyhow::Result<()> {
-        #[cfg_attr(not(feature = "web"), expect(irrefutable_let_patterns))]
+        #[cfg_attr(not(any(feature = "web", unix)), expect(irrefutable_let_patterns))]
         let Say::Of { json } = self.say else {
             return Ok(());
         };
@@ -576,7 +604,7 @@ pub(super) async fn mv(args: &MvArgs, json: bool) -> anyhow::Result<()> {
 
 /// Moves what is at `from` to `to`, which is in the same place, and says
 /// nothing of it.
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", unix))]
 pub(super) async fn rename(from: &Location, to: &Location) -> anyhow::Result<()> {
     let (from, _) = &Vault::behind(from)?;
     let (to, _) = &Vault::behind(to)?;
