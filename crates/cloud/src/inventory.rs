@@ -69,6 +69,9 @@ pub struct Inventory {
     store: Store,
     root: String,
     versions: HashMap<String, Version>,
+    /// The folders of a bucket that were made there: each is an object of
+    /// its own. The others are only part of the names of what is in them.
+    made: HashSet<String>,
     tree: Option<Tree>,
 }
 
@@ -124,6 +127,7 @@ impl Store {
             store: self.clone(),
             root: root.to_owned(),
             versions: HashMap::new(),
+            made: HashSet::new(),
             tree: None,
         };
         if self.dav.is_some() {
@@ -170,40 +174,9 @@ impl Store {
                 )?;
                 return Ok(inventory);
             }
-            for entry in children {
-                let path = entry
-                    .path()
-                    .strip_prefix(&below)
-                    .ok_or_else(unsafe_listing)?;
-                if path.is_empty() || mirror::in_trash(path) {
-                    continue;
-                }
-                if selection.skip_key(path.trim_end_matches('/'), entry.metadata().is_dir()) {
-                    exists = true;
-                    continue;
-                }
-                if !entry.metadata().is_file() {
-                    if entry.metadata().is_dir() {
-                        continue;
-                    }
-                    return Err(unsafe_listing());
-                }
-                let meta = self.stat(entry.path()).await?.ok_or_else(unsafe_listing)?;
-                let modified = mtime(&meta);
-                let age_time = modified.or_else(|| meta.last_modified().map(crate::objects::time));
-                if selection.skip_file(path, meta.content_length(), age_time) {
-                    exists = true;
-                    continue;
-                }
-                inventory
-                    .versions
-                    .insert(path.to_owned(), Version::bucket(&meta, self));
-                listed.push(Listed {
-                    path: path.to_owned(),
-                    size: meta.content_length(),
-                    modified,
-                });
-            }
+            exists |= inventory
+                .list_bucket(children, &mut listed, selection)
+                .await?;
         }
         if exists || !listed.is_empty() {
             inventory.folder(name, &listed)?;
@@ -221,6 +194,67 @@ impl Inventory {
         self.tree =
             Some(Tree::new(name, DEFAULT_CHUNK_SIZE, made.entries).map_err(|_| unsafe_listing())?);
         Ok(())
+    }
+
+    /// Lists what is in a folder of a bucket. Gives whether the folder is
+    /// there even if nothing is `listed`.
+    async fn list_bucket(
+        &mut self,
+        children: Vec<opendal::Entry>,
+        listed: &mut Vec<Listed>,
+        selection: &mut Selection,
+    ) -> Result<bool, Failure> {
+        let below = prefix(&self.root);
+        let mut exists = false;
+        for entry in children {
+            let path = entry
+                .path()
+                .strip_prefix(&below)
+                .ok_or_else(unsafe_listing)?;
+            if path.is_empty() {
+                self.made.insert(String::new());
+                exists = true;
+                continue;
+            }
+            if mirror::in_trash(path) {
+                continue;
+            }
+            if selection.skip_key(path.trim_end_matches('/'), entry.metadata().is_dir()) {
+                exists = true;
+                continue;
+            }
+            if entry.metadata().is_dir() {
+                self.made.insert(path.trim_end_matches('/').to_owned());
+                listed.push(Listed {
+                    path: path.to_owned(),
+                    size: 0,
+                    modified: None,
+                });
+                continue;
+            }
+            if !entry.metadata().is_file() {
+                return Err(unsafe_listing());
+            }
+            let meta = self
+                .store
+                .stat(entry.path())
+                .await?
+                .ok_or_else(unsafe_listing)?;
+            let modified = mtime(&meta);
+            let age_time = modified.or_else(|| meta.last_modified().map(crate::objects::time));
+            if selection.skip_file(path, meta.content_length(), age_time) {
+                exists = true;
+                continue;
+            }
+            self.versions
+                .insert(path.to_owned(), Version::bucket(&meta, &self.store));
+            listed.push(Listed {
+                path: path.to_owned(),
+                size: meta.content_length(),
+                modified,
+            });
+        }
+        Ok(exists)
     }
 
     async fn list_dav(&mut self, name: &str, selection: &mut Selection) -> Result<(), Failure> {
@@ -363,6 +397,12 @@ impl Inventory {
         self.store.native.is_some() || self.store.dav.is_some()
     }
 
+    /// Whether something is at `path` that can be removed: not in a bucket,
+    /// if it is a folder that nobody made there.
+    pub fn holds(&self, path: &str) -> bool {
+        self.directories() || self.made.contains(path) || self.versions.contains_key(path)
+    }
+
     /// How finely the store keeps the time of a file.
     pub fn precision(&self) -> Precision {
         match &self.store.native {
@@ -462,7 +502,8 @@ impl Inventory {
         Ok(())
     }
 
-    /// Removes just the listed object, or an empty folder of a drive.
+    /// Removes just the listed object, or an empty folder. Nothing is done
+    /// about a folder of a bucket that nobody made there.
     ///
     /// # Errors
     ///
@@ -480,7 +521,7 @@ impl Inventory {
                 .await;
         }
         if directory && self.store.native.is_none() {
-            return Ok(());
+            return self.remove_made(path).await;
         }
         if let Some(native) = &self.store.native {
             let (item, key) = (self.item(path)?, join(&self.root, path));
@@ -523,9 +564,17 @@ impl Inventory {
         if self.directories() {
             return self.store.rmdir(&self.root).await;
         }
-        let marker = prefix(&self.root);
-        let _ = self.store.operator.delete(&marker).await;
-        Ok(())
+        self.remove_made("").await
+    }
+
+    /// Removes a folder of a bucket, if it was made there.
+    async fn remove_made(&self, path: &str) -> Result<(), Failure> {
+        if !self.made.contains(path) {
+            return Ok(());
+        }
+        let key = prefix(&join(&self.root, path));
+        let removed = self.store.operator.delete(&key).await;
+        removed.map_err(|e| failure(&e, &self.store.named(&key), "removed", self.store.refused))
     }
 }
 

@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Move and remove the folders that were made in a bucket. `mux rm -r` and
+  `mux mv` said that nothing was at `s3://bucket/dir` after `mux mkdir` had
+  made it, and left such folders behind when files lay beside them (#242).
 - Send files to S3 and Google Cloud Storage while they arrive. They are no
   longer made whole on this machine first, so a copy needs no room on its
   disk: from one 40 MB/s link to another it takes 3.8 seconds for 128 MiB

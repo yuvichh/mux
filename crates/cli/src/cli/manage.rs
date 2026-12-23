@@ -437,13 +437,8 @@ async fn remove_cloud(removal: &Removal<'_>, cloud: &mux::Cloud) -> anyhow::Resu
     }
     for idx in removable(tree, &selection.excluded, true) {
         let entry = &tree.entries()[idx];
-        if !inventory.directories() && idx > 0 && entry.kind == EntryKind::Directory {
-            continue;
-        }
-        if !inventory.directories() && idx == 0 && !tree.is_file() {
-            if !removal.dry_run {
-                inventory.remove_root(false).await?;
-            }
+        // A folder of a bucket may be there only in the names of its files.
+        if !inventory.holds(&entry.path) {
             continue;
         }
         removal.say(&entry.path)?;
@@ -1008,7 +1003,7 @@ async fn remove_moved_source(
                 .await?;
             for idx in removable(tree, protected, true) {
                 let entry = &tree.entries()[idx];
-                if !inventory.directories() && idx > 0 && entry.kind == EntryKind::Directory {
+                if !inventory.holds(&entry.path) {
                     continue;
                 }
                 if idx == 0 {
