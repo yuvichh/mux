@@ -8,6 +8,7 @@
 use bytes::{Buf, Bytes};
 use http_body::{Body, Frame, SizeHint};
 use model::place::{Arrived, Failure};
+use reqwest::header::CONTENT_LENGTH;
 use reqwest::{Client, IntoUrl, Method, Request, RequestBuilder, Response};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -109,10 +110,13 @@ impl Sender {
         sent: Option<&Arc<Arrived>>,
     ) -> Result<Response, Unsent> {
         let moved = Arc::<Moved>::default();
+        let length = request.headers().get(CONTENT_LENGTH);
+        let length = length.and_then(|length| length.to_str().ok()?.parse().ok());
         match request.body_mut().take() {
             Some(body) if !body.is_end_stream() => {
                 let leaving = Leaving {
                     body,
+                    length,
                     next: Bytes::new(),
                     moved: Arc::clone(&moved),
                     sent: sent.cloned(),
@@ -166,6 +170,8 @@ impl Moved {
 /// What a request carries, counted as it leaves.
 struct Leaving {
     body: reqwest::Body,
+    /// How many bytes the request says it carries, if it does.
+    length: Option<u64>,
     /// What was read of `body` and has not left.
     next: Bytes,
     moved: Arc<Moved>,
@@ -197,8 +203,10 @@ impl Body for Leaving {
             sent.add(piece);
         }
         let piece = self.next.split_to(piece);
-        if self.is_end_stream() {
-            // Whoever knows the length does not ask again.
+        // Whoever knows the length does not ask again, and a body that is
+        // made as it leaves does not know that it is over.
+        let is_all = self.length == Some(self.moved.bytes.so_far());
+        if is_all || self.is_end_stream() {
             self.moved.all.store(true, Ordering::Relaxed);
         }
         Poll::Ready(Some(Ok(Frame::data(piece))))
@@ -222,6 +230,7 @@ impl Body for Leaving {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::Body;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
 
@@ -281,6 +290,30 @@ mod tests {
         stream.write_all(answer).await.unwrap();
         assert_eq!(asking.await.unwrap().unwrap().status(), 201);
         assert!(began.elapsed() > Duration::from_millis(1400));
+    }
+
+    /// Also what is sent piece by piece, with its length said beforehand, has
+    /// all left at some time. The answer is then waited for as it is of any
+    /// other.
+    #[tokio::test]
+    async fn an_answer_is_waited_for_once_every_piece_has_left() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/f", listener.local_addr().unwrap());
+        let (_, sender) = hasty();
+        let pieces = ["01234", "56789"].map(Ok::<_, std::io::Error>);
+        let request = sender
+            .request(Method::PUT, url)
+            .header(CONTENT_LENGTH, 10)
+            .body(Body::wrap_stream(futures_util::stream::iter(pieces)));
+        let asking = tokio::spawn(async move { sender.send(request, None).await });
+        let (mut stream, _) = head(&listener).await;
+        let mut taken = [0; 10];
+        stream.read_exact(&mut taken).await.unwrap();
+        assert_eq!(&taken, b"0123456789");
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        let answer = b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n";
+        stream.write_all(answer).await.unwrap();
+        assert_eq!(asking.await.unwrap().unwrap().status(), 201);
     }
 
     /// One that has stopped is given up: soon if there is more to send, and
