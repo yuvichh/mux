@@ -195,15 +195,28 @@ impl Dav {
         let meta = stat(&store.operator, from)
             .await?
             .ok_or_else(|| absent(from))?;
-        if model::mirror::overlap(from, to) || stat(&store.operator, to).await?.is_some() {
+        if model::mirror::overlap(from, to) {
             return Err(Failure::Fatal(format!(
                 "Choose a new WebDAV path outside webdav://{from}."
             )));
         }
+        let there = stat(&store.operator, to).await?;
+        // A file takes the place of a file, as it does wherever mux moves
+        // one. Nothing takes the place of a folder.
+        let over = match &there {
+            Some(there) if meta.is_file() && there.is_file() => "T",
+            Some(_) => {
+                return Err(Failure::Fatal(format!(
+                    "webdav://{to} already exists and cannot be replaced by a folder move."
+                )));
+            }
+            None => "F",
+        };
         if dry_run {
             return Ok(());
         }
-        self.transfer(store, "MOVE", from, to, meta.etag()).await
+        self.bring(store, "MOVE", [from, to], meta.etag(), over)
+            .await
     }
 
     pub(crate) async fn transfer(
@@ -214,12 +227,25 @@ impl Dav {
         to: &str,
         tag: Option<&str>,
     ) -> Result<(), Failure> {
+        self.bring(store, method, [from, to], tag, "F").await
+    }
+
+    /// Has the server move or copy something. `over` is `T` if a file that
+    /// is there already is replaced, and `F` if nothing may be there.
+    async fn bring(
+        &self,
+        store: &Store,
+        method: &str,
+        [from, to]: [&str; 2],
+        tag: Option<&str>,
+        over: &str,
+    ) -> Result<(), Failure> {
         check_path(to)?;
         parent(store, to).await?;
         let request = self
             .request(method, from, tag)?
             .header("Destination", self.url(to))
-            .header("Overwrite", "F");
+            .header("Overwrite", over);
         self.send(request, from, None).await
     }
 

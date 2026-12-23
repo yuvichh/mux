@@ -6,11 +6,12 @@ use super::{
     exit::misuse,
     files::{self, Opened},
     filters,
+    keeper::Keeper,
     tell::{Line, output_error, write},
 };
 use anyhow::Context;
 use mux::place::Failure;
-use mux::web::serve::{Login, Server, Shown};
+use mux::web::serve::{self, Login, Server, Shown};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -25,6 +26,9 @@ pub(super) struct Args {
     /// The port, address or both to answer at: `8080` for this machine alone, `:8080` for all
     #[arg(long, value_name = "ADDRESS", default_value = "8080")]
     address: String,
+    /// Let clients save, move and remove files and folders too
+    #[arg(long, conflicts_with = "copy_links")]
+    write: bool,
     /// Follow symbolic links on local and SSH sources
     #[arg(short = 'L', long)]
     copy_links: bool,
@@ -42,6 +46,17 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
     };
     let rules = Arc::new(args.filters.read()?);
     let place: Arc<str> = args.place.into();
+    let keeper = if args.write {
+        if !rules.is_empty() {
+            return misuse(
+                "With --write a client could save what a filter then hides. Remove the filter \
+                 flags, or name the folder that is to be changed.",
+            );
+        }
+        Some(Arc::new(Keeper::of(&mux::locate(&place)?)?))
+    } else {
+        None
+    };
     let named = place.clone();
     let list = move |again| {
         let (place, rules) = (named.clone(), rules.clone());
@@ -61,7 +76,18 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
     };
     // A place that cannot be read is said to be so before anything listens.
     let shown = list(false).await?;
+    if args.write && shown.tree.is_file() {
+        return misuse(format!(
+            "{place} is a file. Name the folder it is in to have it changed, or remove --write."
+        ));
+    }
     let server = Server::bind(&args.address, login).await?;
+    if args.write && server.is_open() && !server.asks_for_login() {
+        return misuse(format!(
+            "Anyone who can reach this machine could change {place}. Set {LOGIN}=name:password to \
+             let in only those who know them, or answer this machine alone with --address 8080."
+        ));
+    }
     let relist = Box::new(move || -> mux::place::Pending<'static, Shown> {
         let listed = list(true);
         Box::pin(async move {
@@ -71,8 +97,9 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
         })
     });
     let serving = async {
-        announce(&server, &place, json).map_err(|error| output_error(&error))?;
-        Err(server.run(shown, relist).await.into())
+        announce(&server, &place, args.write, json).map_err(|error| output_error(&error))?;
+        let keeper = keeper.map(|keeper| keeper as Arc<dyn serve::Keeper>);
+        Err(server.run(shown, relist, keeper).await.into())
     };
     tokio::select! {
         // Ctrl-C is listened for before anyone is told that it ends this.
@@ -82,7 +109,7 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
     }
 }
 
-fn announce(server: &Server, place: &str, json: bool) -> std::io::Result<()> {
+fn announce(server: &Server, place: &str, writes: bool, json: bool) -> std::io::Result<()> {
     let (url, login, open) = (server.url(), server.asks_for_login(), server.is_open());
     if json {
         return write(
@@ -92,14 +119,17 @@ fn announce(server: &Server, place: &str, json: bool) -> std::io::Result<()> {
                 url: &url,
                 login,
                 open,
+                write: writes,
             },
         );
     }
     let mut out = std::io::stderr().lock();
-    writeln!(
-        out,
-        "Serving {place} at {url} read-only. Press Ctrl-C to stop."
-    )?;
+    let how = if writes {
+        "for reading and writing"
+    } else {
+        "read-only"
+    };
+    writeln!(out, "Serving {place} at {url} {how}. Press Ctrl-C to stop.")?;
     match (open, login) {
         (true, false) => writeln!(
             out,

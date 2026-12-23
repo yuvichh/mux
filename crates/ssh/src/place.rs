@@ -17,6 +17,7 @@ use crate::session::{Asked, Session};
 use crate::wire::{self, Attrs, Kind, Reply, Request, status};
 use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Timestamp, Tree, is_safe_component};
 use model::assembly::Assembly;
+use model::filter::Selection;
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
     Precision, Reader, Said, Sink, Source,
@@ -67,6 +68,26 @@ impl Machine {
             session,
             host: host.to_owned(),
         }
+    }
+
+    /// Whether the connection is still there, as far as is known.
+    pub fn is_connected(&self) -> bool {
+        self.session.goes_on()
+    }
+
+    /// Looks at what is at `path` there, to read it over this connection,
+    /// as [`crate::Remote::find_filtered`] does over one of its own.
+    ///
+    /// # Errors
+    ///
+    /// As for that.
+    pub async fn find(
+        &self,
+        path: &str,
+        selection: &mut Selection,
+    ) -> Result<crate::Remote, Failure> {
+        let session = self.session.clone();
+        crate::Remote::over_filtered(session, &self.host, path, selection).await
     }
 
     /// Whether a folder is at `path` there. `None` if nothing is. A path

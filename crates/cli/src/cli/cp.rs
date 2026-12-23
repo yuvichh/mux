@@ -615,6 +615,16 @@ impl Listing {
         }
     }
 
+    /// Whether the place is looked at again and again.
+    #[cfg(any(feature = "ssh", feature = "cloud"))]
+    fn is_kept_up(self) -> bool {
+        #[cfg(feature = "web")]
+        if let Self::Serve { .. } = self {
+            return true;
+        }
+        false
+    }
+
     /// Says how many things were left out, and `why`.
     pub(super) fn note(self, left_out: usize, why: &str) {
         #[cfg(feature = "web")]
@@ -719,10 +729,13 @@ async fn on_another_machine(
     mode: Listing,
     selection: &mut Selection,
 ) -> anyhow::Result<Vec<Arc<dyn Source>>> {
-    let how = how_to_reach();
-    let found =
-        mux::ssh::Remote::find_filtered(&remote.host, remote.port, &remote.path, &how, selection)
-            .await?;
+    let found = if mode.is_kept_up() {
+        let machine = super::reached::machine(remote).await?;
+        machine.find(&remote.path, selection).await?
+    } else {
+        let (host, port, how) = (&remote.host, remote.port, how_to_reach());
+        mux::ssh::Remote::find_filtered(host, port, &remote.path, &how, selection).await?
+    };
     if found.skipped() > 0 {
         if mode.refuses(found.skipped(), found.unfinished()) {
             return misuse(
@@ -749,7 +762,11 @@ async fn in_a_store(
             "--mirror is for a source on the web, and {place} is not"
         ));
     }
-    let found = mux::cloud::Objects::find_filtered(place, digest, selection).await?;
+    let reached = super::reached::already(place).await;
+    let found = match reached.filter(|_| mode.is_kept_up()) {
+        Some(store) => store.find(place, selection).await?,
+        None => mux::cloud::Objects::find_filtered(place, digest, selection).await?,
+    };
     if found.left_out() > 0 {
         if mode.refuses(found.left_out(), 0) {
             return misuse(
@@ -883,7 +900,7 @@ impl Away {
                 "--seed offers what was copied to this machine, and this copy goes to cloud storage",
             );
         }
-        let store = mux::cloud::Store::reach(place).await?;
+        let store = super::reached::store(place).await?;
         Ok(Self {
             store,
             staging: staging_for(place),
@@ -926,22 +943,27 @@ impl Away {
     }
 }
 
-/// The folder of this machine where the files that go to `place` are made
-/// whole on their way: one for each place, so that a copy that was cut off
-/// finds what it left. It is in the folder `MUX_STAGING` names, or else
-/// in the cache of this user.
-#[cfg(feature = "cloud")]
-pub(super) fn staging_for(place: &mux::Cloud) -> PathBuf {
+/// The folder of this machine for files on their way elsewhere: the one
+/// that `MUX_STAGING` names, or else one in the cache of this user.
+#[cfg(any(feature = "cloud", feature = "web"))]
+pub(super) fn staging() -> PathBuf {
     let named = std::env::var_os("MUX_STAGING").filter(|folder| !folder.is_empty());
-    let within = named.map_or_else(
+    named.map_or_else(
         || {
             let cache = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
             cache.join("mux").join("staging")
         },
         PathBuf::from,
-    );
+    )
+}
+
+/// The folder of this machine where the files that go to `place` are made
+/// whole on their way: one for each place, so that a copy that was cut off
+/// finds what it left.
+#[cfg(feature = "cloud")]
+pub(super) fn staging_for(place: &mux::Cloud) -> PathBuf {
     let of_the_place = mux::artifact::Hash::of(place.to_string().as_bytes()).to_string();
-    within.join(&of_the_place[..16])
+    staging().join(&of_the_place[..16])
 }
 
 /// A machine reached by SSH to copy to, and where on it.
@@ -960,7 +982,7 @@ impl There {
                 "--seed offers what was copied to this machine, and this copy goes to another",
             );
         }
-        let machine = mux::ssh::Machine::reach(&remote.host, remote.port, &how_to_reach()).await?;
+        let machine = super::reached::machine(remote).await?;
         Ok(Self {
             machine,
             remote: remote.clone(),

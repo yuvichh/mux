@@ -23,15 +23,16 @@ const LARGEST_PIECE: u32 = 1024 * 1024;
 /// How many pieces are read ahead of what has been sent.
 const AHEAD: usize = 2;
 
-/// The most that is read of what comes with a request. It is only ever a
-/// few lines that say which properties are wanted.
+/// The most that is read of what comes with a request, other than a file. It
+/// is only ever a few lines that say which properties are wanted, or a lock.
 const MOST_ASKED: usize = 64 * 1024;
 
 /// An answer that is being put together.
 #[derive(Debug)]
 pub(super) struct Reply {
     status: StatusCode,
-    headers: HeaderMap,
+    /// Apart, so that an answer is small to hand on.
+    headers: Box<HeaderMap>,
     /// How many bytes the body has, which is said also where it is left out.
     len: Option<u64>,
     body: Body,
@@ -39,7 +40,7 @@ pub(super) struct Reply {
 
 impl Reply {
     pub(super) fn new(status: StatusCode) -> Self {
-        let mut headers = HeaderMap::new();
+        let mut headers = Box::<HeaderMap>::default();
         // A file is what it is said to be, and never run as something else.
         headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
         Self {
@@ -98,15 +99,33 @@ impl Reply {
         .with(WWW_AUTHENTICATE, asks)
     }
 
-    /// The methods there are. `DAV: 1` is what a file manager looks for, and
-    /// says by leaving out the `2` that there are no locks, so that it opens
-    /// the place to be read only.
-    pub(super) fn what_is_possible(status: StatusCode) -> Self {
+    /// The methods there are. `DAV` is what a file manager looks for. A `2`
+    /// in it says that there are locks, and without one it opens the place
+    /// to be read only.
+    pub(super) fn what_is_possible(status: StatusCode, writes: bool) -> Self {
         let is = HeaderValue::from_static;
+        let (methods, class) = if writes {
+            let all = "OPTIONS, GET, HEAD, PROPFIND, PUT, DELETE, MKCOL, MOVE, COPY, LOCK, \
+                       UNLOCK, PROPPATCH";
+            (all, "1, 2")
+        } else {
+            ("OPTIONS, GET, HEAD, PROPFIND", "1")
+        };
         Self::new(status)
-            .with(ALLOW, is("OPTIONS, GET, HEAD, PROPFIND"))
-            .with(HeaderName::from_static("dav"), is("1"))
+            .with(ALLOW, is(methods))
+            .with(HeaderName::from_static("dav"), is(class))
             .with(HeaderName::from_static("ms-author-via"), is("DAV"))
+    }
+
+    /// Says that somebody else holds a lock on what was to be changed.
+    pub(super) fn locked() -> Self {
+        Self::written(
+            StatusCode::LOCKED,
+            "application/xml; charset=utf-8",
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+             <D:error xmlns:D=\"DAV:\"><D:lock-token-submitted/></D:error>\n"
+                .to_owned(),
+        )
     }
 
     /// Says that a file could not be read. What went wrong is for whoever
@@ -133,7 +152,7 @@ impl Reply {
     pub(super) fn finish(self, head: bool) -> Response {
         let mut response = Response::new(if head { Body::Rest(None) } else { self.body });
         *response.status_mut() = self.status;
-        *response.headers_mut() = self.headers;
+        *response.headers_mut() = *self.headers;
         if let Some(len) = self.len {
             response.headers_mut().insert(CONTENT_LENGTH, len.into());
         }
@@ -259,15 +278,20 @@ impl HttpBody for Body {
 /// Reads what came with a request and does nothing with it, so that the
 /// connection can carry the next one. Returns whether it was no more than a
 /// request may bring.
-pub(super) async fn read_past(mut body: Incoming) -> bool {
-    let mut left = MOST_ASKED;
+pub(super) async fn read_past(body: Incoming) -> bool {
+    read_all(body).await.is_some()
+}
+
+/// Reads what came with a request. `None` if it is more than one may bring.
+pub(super) async fn read_all(mut body: Incoming) -> Option<Vec<u8>> {
+    let mut all = Vec::new();
     let mut next = async || std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;
     while let Some(Ok(frame)) = next().await {
-        let len = frame.data_ref().map_or(0, Bytes::len);
-        let Some(rest) = left.checked_sub(len) else {
-            return false;
-        };
-        left = rest;
+        let piece = frame.data_ref().map_or(&[][..], |piece| piece);
+        if all.len() + piece.len() > MOST_ASKED {
+            return None;
+        }
+        all.extend_from_slice(piece);
     }
-    true
+    Some(all)
 }

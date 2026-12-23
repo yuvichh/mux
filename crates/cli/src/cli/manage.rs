@@ -3,7 +3,7 @@
 use super::{
     cp::{self, Listing, Shown},
     exit::misuse,
-    filters,
+    filters, reached,
     tell::{Line, report},
     ui,
     vault::Vault,
@@ -124,37 +124,7 @@ async fn apply_each(places: &[String], op: SingleOp, json: bool) -> anyhow::Resu
             }
             vault.fits().await?;
         }
-        match loc {
-            Location::Local(path) => apply_local(raw, path, op)?,
-            #[cfg(feature = "ssh")]
-            Location::Remote(remote) => {
-                let machine =
-                    mux::ssh::Machine::reach(&remote.host, remote.port, &cp::how_to_reach())
-                        .await?;
-                match op {
-                    SingleOp::Mkdir => machine.mkdir(&remote.path).await?,
-                    SingleOp::Rmdir => machine.rmdir(&remote.path).await?,
-                    SingleOp::Touch(at) => machine.touch(&remote.path, at).await?,
-                }
-            }
-            #[cfg(feature = "cloud")]
-            Location::Cloud(cloud) => {
-                let store = mux::cloud::Store::reach(cloud).await?;
-                match op {
-                    SingleOp::Mkdir => store.mkdir(&cloud.path).await?,
-                    SingleOp::Rmdir => store.rmdir(&cloud.path).await?,
-                    SingleOp::Touch(at) => store.touch(&cloud.path, at).await?,
-                }
-            }
-            _ => {
-                let verb = match op {
-                    SingleOp::Mkdir => "`mkdir` cannot create",
-                    SingleOp::Rmdir => "`rmdir` cannot remove",
-                    SingleOp::Touch(_) => "`touch` cannot update",
-                };
-                return misuse(format!("{verb} {raw}. Choose a local, SSH or cloud path."));
-            }
-        }
+        apply(raw, loc, op).await?;
         let line = match op {
             SingleOp::Mkdir => Line::Created { place: raw },
             SingleOp::Rmdir => Line::Removed {
@@ -166,6 +136,46 @@ async fn apply_each(places: &[String], op: SingleOp, json: bool) -> anyhow::Resu
         report(json, &line, format_args!("{raw}"))?;
     }
     Ok(())
+}
+
+async fn apply(raw: &str, place: &Location, op: SingleOp) -> anyhow::Result<()> {
+    match place {
+        Location::Local(path) => apply_local(raw, path, op)?,
+        #[cfg(feature = "ssh")]
+        Location::Remote(remote) => {
+            let machine = reached::machine(remote).await?;
+            match op {
+                SingleOp::Mkdir => machine.mkdir(&remote.path).await?,
+                SingleOp::Rmdir => machine.rmdir(&remote.path).await?,
+                SingleOp::Touch(at) => machine.touch(&remote.path, at).await?,
+            }
+        }
+        #[cfg(feature = "cloud")]
+        Location::Cloud(cloud) => {
+            let store = reached::store(cloud).await?;
+            match op {
+                SingleOp::Mkdir => store.mkdir(&cloud.path).await?,
+                SingleOp::Rmdir => store.rmdir(&cloud.path).await?,
+                SingleOp::Touch(at) => store.touch(&cloud.path, at).await?,
+            }
+        }
+        _ => {
+            let verb = match op {
+                SingleOp::Mkdir => "`mkdir` cannot create",
+                SingleOp::Rmdir => "`rmdir` cannot remove",
+                SingleOp::Touch(_) => "`touch` cannot update",
+            };
+            return misuse(format!("{verb} {raw}. Choose a local, SSH or cloud path."));
+        }
+    }
+    Ok(())
+}
+
+/// Makes a folder at `place`, and says nothing of it.
+#[cfg(feature = "web")]
+pub(super) async fn make_folder(place: &Location) -> anyhow::Result<()> {
+    let (real, _) = Vault::behind(place)?;
+    apply(&place.to_string(), &real, SingleOp::Mkdir).await
 }
 
 fn apply_local(raw: &str, path: &str, op: SingleOp) -> anyhow::Result<()> {
@@ -234,45 +244,75 @@ pub(super) async fn rm(args: &RmArgs, json: bool) -> anyhow::Result<()> {
         .iter()
         .map(|p| mux::locate(p))
         .collect::<Result<_, _>>()?;
-    for (raw, loc) in args.places.iter().zip(&located) {
-        remove_location(raw, loc, args.recursive, args.dry_run, &rules, json).await?;
+    for (raw, place) in args.places.iter().zip(&located) {
+        let (place, vault) = &Vault::behind(place)?;
+        let vault = vault.as_ref();
+        let mut rules = rules.clone();
+        if let Some(vault) = vault {
+            vault.fits().await?;
+            rules = vault.rules(&rules);
+        }
+        let removal = Removal {
+            raw,
+            vault,
+            recursive: args.recursive,
+            dry_run: args.dry_run,
+            rules: &rules,
+            say: Say::Of { json },
+        };
+        let left = remove_from(&removal, place).await?;
+        say_left(vault, raw, &left);
     }
     Ok(())
 }
 
-async fn remove_location(
-    raw: &str,
-    loc: &Location,
-    recursive: bool,
-    dry_run: bool,
-    rules: &Rules,
-    json: bool,
-) -> anyhow::Result<()> {
-    let (loc, vault) = &Vault::behind(loc)?;
-    let vault = vault.as_ref();
-    let mut rules = rules.clone();
-    if let Some(vault) = vault {
-        vault.fits().await?;
-        rules = vault.rules(&rules);
-    }
-    let removal = Removal {
-        raw,
-        vault,
-        recursive,
-        dry_run,
-        rules: &rules,
-        json,
+/// Removes what is at `place` with all that lies in it, and says nothing of
+/// it. Gives how many things were left there, because they are not
+/// encrypted with the password that the place is.
+#[cfg(feature = "web")]
+pub(super) async fn remove_quietly(place: &Location) -> anyhow::Result<usize> {
+    let raw = place.to_string();
+    let (real, vault) = &Vault::behind(place)?;
+    let rules = Rules::default();
+    let rules = match vault {
+        Some(vault) => vault.rules(&rules),
+        None => rules,
     };
-    match loc {
-        Location::Local(path) => remove_local(&removal, path).await,
+    let removal = Removal {
+        raw: &raw,
+        vault: vault.as_ref(),
+        recursive: true,
+        dry_run: false,
+        rules: &rules,
+        say: Say::Nothing,
+    };
+    Ok(remove_from(&removal, real).await?.len())
+}
+
+/// Removes what is at `place`, and gives what was left there because the
+/// rules leave it out.
+async fn remove_from(removal: &Removal<'_>, place: &Location) -> anyhow::Result<BTreeSet<String>> {
+    let raw = removal.raw;
+    match place {
+        Location::Local(path) => remove_local(removal, path).await,
         #[cfg(feature = "ssh")]
-        Location::Remote(remote) => remove_ssh(&removal, remote).await,
+        Location::Remote(remote) => remove_ssh(removal, remote).await,
         #[cfg(feature = "cloud")]
-        Location::Cloud(cloud) => remove_cloud(&removal, cloud).await,
+        Location::Cloud(cloud) => remove_cloud(removal, cloud).await,
         _ => misuse(format!(
             "`rm` cannot remove {raw}. Choose a local, SSH or cloud path."
         )),
     }
+}
+
+/// What is said of each thing that is removed.
+#[derive(Clone, Copy)]
+enum Say {
+    Of {
+        json: bool,
+    },
+    #[cfg(feature = "web")]
+    Nothing,
 }
 
 /// One place to remove, as the command line has it.
@@ -283,7 +323,7 @@ struct Removal<'a> {
     recursive: bool,
     dry_run: bool,
     rules: &'a Rules,
-    json: bool,
+    say: Say,
 }
 
 impl Removal<'_> {
@@ -301,9 +341,13 @@ impl Removal<'_> {
 
     /// Says that the entry at `path` in the place is removed.
     fn say(&self, path: &str) -> anyhow::Result<()> {
+        #[cfg_attr(not(feature = "web"), expect(irrefutable_let_patterns))]
+        let Say::Of { json } = self.say else {
+            return Ok(());
+        };
         let shown = self.shown(path);
         report(
-            self.json,
+            json,
             &Line::Removed {
                 path: &shown,
                 dry_run: self.dry_run,
@@ -340,7 +384,7 @@ fn say_left(vault: Option<&Vault>, raw: &str, excluded: &BTreeSet<String>) {
     }
 }
 
-async fn remove_local(removal: &Removal<'_>, path: &str) -> anyhow::Result<()> {
+async fn remove_local(removal: &Removal<'_>, path: &str) -> anyhow::Result<BTreeSet<String>> {
     let raw = removal.raw;
     let target = check_local_target(path)?;
     let meta =
@@ -350,7 +394,7 @@ async fn remove_local(removal: &Removal<'_>, path: &str) -> anyhow::Result<()> {
         if !removal.dry_run {
             std::fs::remove_file(&target).with_context(|| format!("Cannot remove {raw}"))?;
         }
-        return Ok(());
+        return Ok(BTreeSet::new());
     }
     removal.check_folder()?;
     let rules = removal.rules.clone();
@@ -380,17 +424,19 @@ async fn remove_local(removal: &Removal<'_>, path: &str) -> anyhow::Result<()> {
             }
         }
     }
-    say_left(removal.vault, removal.raw, &selection.excluded);
-    Ok(())
+    Ok(selection.excluded)
 }
 
 #[cfg(feature = "ssh")]
-async fn remove_ssh(removal: &Removal<'_>, remote: &mux::Remote) -> anyhow::Result<()> {
+async fn remove_ssh(
+    removal: &Removal<'_>,
+    remote: &mux::Remote,
+) -> anyhow::Result<BTreeSet<String>> {
     let trimmed = remote.path.trim_end_matches('/');
     if trimmed.is_empty() {
         return misuse("Refusing to remove the SSH home or root directory. Give a named path.");
     }
-    let machine = mux::ssh::Machine::reach(&remote.host, remote.port, &cp::how_to_reach()).await?;
+    let machine = reached::machine(remote).await?;
     let mut selection = Selection::new(removal.rules);
     let inventory = machine.inventory_filtered(trimmed, &mut selection).await?;
     let Some(tree) = inventory.tree() else {
@@ -410,12 +456,14 @@ async fn remove_ssh(removal: &Removal<'_>, remote: &mux::Remote) -> anyhow::Resu
             }
         }
     }
-    say_left(removal.vault, removal.raw, &selection.excluded);
-    Ok(())
+    Ok(selection.excluded)
 }
 
 #[cfg(feature = "cloud")]
-async fn remove_cloud(removal: &Removal<'_>, cloud: &mux::Cloud) -> anyhow::Result<()> {
+async fn remove_cloud(
+    removal: &Removal<'_>,
+    cloud: &mux::Cloud,
+) -> anyhow::Result<BTreeSet<String>> {
     let raw = removal.raw;
     let trimmed = cloud.path.trim_matches('/');
     if trimmed.is_empty() {
@@ -423,7 +471,7 @@ async fn remove_cloud(removal: &Removal<'_>, cloud: &mux::Cloud) -> anyhow::Resu
             "Refusing to remove the root of {raw}. Give a specific path inside the store."
         ));
     }
-    let store = mux::cloud::Store::reach(cloud).await?;
+    let store = reached::store(cloud).await?;
     let mut selection = Selection::new(removal.rules);
     let name = trimmed.rsplit('/').next().unwrap_or("root");
     let inventory = store
@@ -452,8 +500,7 @@ async fn remove_cloud(removal: &Removal<'_>, cloud: &mux::Cloud) -> anyhow::Resu
             }
         }
     }
-    say_left(removal.vault, removal.raw, &selection.excluded);
-    Ok(())
+    Ok(selection.excluded)
 }
 
 pub(super) async fn mv(args: &MvArgs, json: bool) -> anyhow::Result<()> {
@@ -523,6 +570,31 @@ pub(super) async fn mv(args: &MvArgs, json: bool) -> anyhow::Result<()> {
             continue;
         }
         move_across(&moving, src, &to, args, &rules).await?;
+    }
+    Ok(())
+}
+
+/// Moves what is at `from` to `to`, which is in the same place, and says
+/// nothing of it.
+#[cfg(feature = "web")]
+pub(super) async fn rename(from: &Location, to: &Location) -> anyhow::Result<()> {
+    let (from, _) = &Vault::behind(from)?;
+    let (to, _) = &Vault::behind(to)?;
+    match (from, to) {
+        (Location::Local(from), Location::Local(to)) => {
+            std::fs::rename(from, to).with_context(|| format!("Cannot move {from} to {to}"))?;
+        }
+        #[cfg(feature = "ssh")]
+        (Location::Remote(a), Location::Remote(b)) => {
+            let machine = reached::machine(a).await?;
+            machine.rename(&a.path, &b.path).await?;
+        }
+        #[cfg(feature = "cloud")]
+        (Location::Cloud(a), Location::Cloud(b)) => {
+            let store = reached::store(a).await?;
+            store.move_path(&a.path, &b.path, false).await?;
+        }
+        _ => return misuse(format!("{from} cannot be moved.")),
     }
     Ok(())
 }
@@ -650,7 +722,7 @@ async fn move_ssh_same(
     b: &mux::Remote,
 ) -> anyhow::Result<()> {
     let from_raw = moving.from_raw;
-    let machine = mux::ssh::Machine::reach(&a.host, a.port, &cp::how_to_reach()).await?;
+    let machine = reached::machine(a).await?;
     let src_path = a.path.trim_end_matches('/');
     let src_name = src_path
         .rsplit('/')
@@ -695,7 +767,7 @@ async fn move_cloud_same(
     a: &mux::Cloud,
     b: &mux::Cloud,
 ) -> anyhow::Result<()> {
-    let store = mux::cloud::Store::reach(a).await?;
+    let store = reached::store(a).await?;
     let src_path = a.path.trim_matches('/');
     let src_name = src_path
         .rsplit('/')
@@ -878,8 +950,7 @@ async fn copy_for_move(
         }
         #[cfg(feature = "ssh")]
         Location::Remote(remote) => {
-            let machine =
-                mux::ssh::Machine::reach(&remote.host, remote.port, &cp::how_to_reach()).await?;
+            let machine = reached::machine(remote).await?;
             let path = remote.path.as_str();
             let is_dir = path.is_empty()
                 || path.ends_with('/')
@@ -916,7 +987,7 @@ async fn copy_for_move(
         }
         #[cfg(feature = "cloud")]
         Location::Cloud(cloud) => {
-            let store = mux::cloud::Store::reach(cloud).await?;
+            let store = reached::store(cloud).await?;
             let staging = cp::staging_for(cloud);
             let is_dir = cloud.folder || store.is_folder(&cloud.path).await?;
             let (dir, name) = if is_dir {
@@ -979,8 +1050,7 @@ async fn remove_moved_source(
         }
         #[cfg(feature = "ssh")]
         Location::Remote(remote) => {
-            let machine =
-                mux::ssh::Machine::reach(&remote.host, remote.port, &cp::how_to_reach()).await?;
+            let machine = reached::machine(remote).await?;
             let inventory = machine
                 .inventory_filtered(remote.path.trim_end_matches('/'), &mut Selection::default())
                 .await?;
@@ -995,7 +1065,7 @@ async fn remove_moved_source(
         }
         #[cfg(feature = "cloud")]
         Location::Cloud(cloud) => {
-            let store = mux::cloud::Store::reach(cloud).await?;
+            let store = reached::store(cloud).await?;
             let trimmed = cloud.path.trim_matches('/');
             let name = trimmed.rsplit('/').next().unwrap_or("root");
             let inventory = store

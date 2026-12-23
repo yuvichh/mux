@@ -1,12 +1,13 @@
 //! What is shown at the moment, and how it is kept up to date.
 
 use super::{Lister, Shown};
-use model::artifact::{Entry, EntryKind};
+use model::artifact::{Entry, EntryKind, EntryMetadata, MIN_CHUNK_SIZE, Timestamp, Tree};
+use model::listing::blocks::Blocks;
 use model::listing::nested::{Leads, Nested};
 use model::place::{Failure, Foreknown, Source};
 use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// How long a listing is taken to be right at the least.
 const LASTS: Duration = Duration::from_secs(1);
@@ -33,11 +34,26 @@ pub(super) struct Shelf {
 #[derive(Clone)]
 struct Now {
     listing: Arc<Listing>,
-    /// How many times the place has been listed, or could not be.
+    /// How many times it was begun to list the place.
+    begun: u64,
+    /// How many times it has been listed, or could not be.
     turn: u64,
+    /// What was changed since it was last begun, if that goes on.
+    changes: Vec<Change>,
     at: Instant,
     took: Duration,
     failing: bool,
+}
+
+/// Something that was changed in the place.
+#[derive(Clone, Debug)]
+pub(super) enum Change {
+    /// Nothing is at this path any more.
+    Cut(String),
+    /// This is there now.
+    Put(String, Shown),
+    /// A folder is there now, with nothing in it.
+    Made(String),
 }
 
 impl fmt::Debug for Shelf {
@@ -50,7 +66,9 @@ impl Shelf {
     pub(super) fn new(shown: Shown, list: Lister) -> Result<Arc<Self>, Failure> {
         let now = Now {
             listing: Arc::new(Listing::of(shown)?),
+            begun: 0,
             turn: 0,
+            changes: Vec::new(),
             at: Instant::now(),
             // Not known yet. It is found out when the place is listed again.
             took: Duration::ZERO,
@@ -76,7 +94,7 @@ impl Shelf {
             return now.listing;
         }
         let this = self.clone();
-        let listed = tokio::spawn(async move { this.list_after(now.turn).await });
+        let listed = tokio::spawn(async move { this.list_for(now.turn + 1).await });
         if now.took < QUICK {
             // Should it take longer this time, it goes on by itself.
             let _ = tokio::time::timeout(QUICK * 4, listed).await;
@@ -84,52 +102,85 @@ impl Shelf {
         self.now().listing
     }
 
-    /// Lists the place again, for a request that found it changed.
+    /// Lists the place again, for a request that found it changed. That may
+    /// not be in a listing which is being made already.
     pub(super) async fn again(self: &Arc<Self>) -> Arc<Listing> {
-        let turn = self.now().turn;
+        let next = self.now().begun + 1;
         let this = self.clone();
         // It goes on if the client hangs up, for whoever else waits for it.
-        let _ = tokio::spawn(async move { this.list_after(turn).await }).await;
+        let _ = tokio::spawn(async move { this.list_for(next).await }).await;
         self.now().listing
     }
 
-    /// Lists the place, unless that has been done since `turn`.
-    async fn list_after(&self, turn: u64) {
+    /// Lists the place, unless that has been done `turn` times by now.
+    async fn list_for(&self, turn: u64) {
         let _one_at_a_time = self.listing.lock().await;
-        let mut next = self.now();
-        if next.turn != turn {
-            return;
+        {
+            let mut now = self.now.write().unwrap_or_else(PoisonError::into_inner);
+            if now.turn >= turn {
+                return;
+            }
+            now.begun += 1;
+            now.changes.clear();
         }
         let begun = Instant::now();
         let listed = (self.list)().await.and_then(Listing::of);
-        next.failing = match listed {
-            Ok(listing) => {
-                next.listing = Arc::new(listing);
+        let mut now = self.now.write().unwrap_or_else(PoisonError::into_inner);
+        now.failing = match listed {
+            Ok(mut listing) => {
+                // What was changed meanwhile may not be in what was listed.
+                for change in std::mem::take(&mut now.changes) {
+                    listing.keep_up(change);
+                }
+                now.listing = Arc::new(listing);
                 false
             }
             Err(failure) => {
-                if !next.failing {
+                if !now.failing {
                     tracing::warn!("the place cannot be listed again: {failure}");
                 }
                 true
             }
         };
-        next.turn += 1;
-        next.at = Instant::now();
-        next.took = begun.elapsed();
-        *self.now.write().unwrap_or_else(PoisonError::into_inner) = next;
+        now.turn = now.begun;
+        now.at = Instant::now();
+        now.took = begun.elapsed();
+    }
+
+    /// Keeps the listing up with what was changed in the place.
+    pub(super) fn change(&self, change: Change) {
+        let mut now = self.now.write().unwrap_or_else(PoisonError::into_inner);
+        if now.begun > now.turn {
+            now.changes.push(change.clone());
+        }
+        Arc::make_mut(&mut now.listing).keep_up(change);
     }
 }
 
-/// A place as it was when it was listed.
-#[derive(Debug)]
+/// A place as it was when it was listed, and as it was changed since. A copy
+/// shares with the one it is of whatever is the same in both.
+#[derive(Debug, Clone)]
 pub(super) struct Listing {
     pub(super) nested: Nested,
-    pub(super) source: Arc<dyn Source>,
-    known: Vec<Foreknown>,
+    /// Where the bytes come from: of the entries from this number on, from
+    /// this source, which counts them from zero.
+    sources: Blocks<(usize, Arc<dyn Source>)>,
+    known: Blocks<Foreknown>,
 }
 
-/// What an address leads to, by its place in the listing.
+/// Where something would change.
+#[derive(Debug, Clone)]
+pub(super) struct Target {
+    /// Its path in the place, with every link on the way followed, but not
+    /// one that it is itself.
+    pub(super) path: String,
+    /// What is there: a link is itself.
+    pub(super) own: Option<usize>,
+    /// What is there, or what a link there leads to.
+    pub(super) found: Option<Found>,
+}
+
+/// What an address leads to, by its number in the listing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Found {
     File(usize),
@@ -152,13 +203,118 @@ impl Listing {
         })?;
         Ok(Self {
             nested,
-            source: shown.source,
-            known: shown.known,
+            sources: [(0, shown.source)].into_iter().collect(),
+            known: shown.known.into_iter().collect(),
         })
     }
 
     pub(super) fn entry(&self, entry: usize) -> Option<&Entry> {
-        self.nested.tree().entries().get(entry)
+        self.nested.entry(entry)
+    }
+
+    /// The source of the bytes of `entry`, and which of its files it is.
+    pub(super) fn source(&self, entry: usize) -> Option<(&Arc<dyn Source>, usize)> {
+        let (first, source) = self.sources.last_that_is(|(first, _)| *first <= entry)?;
+        Some((source, entry - first))
+    }
+
+    /// The entry at `path`, whose names are those of the entries on the way:
+    /// no link is followed.
+    pub(super) fn own(&self, path: &str) -> Option<usize> {
+        let mut names = path.split('/').filter(|name| !name.is_empty());
+        names.try_fold(0, |folder, name| self.nested.child(folder, name))
+    }
+
+    fn keep_up(&mut self, change: Change) {
+        match change {
+            Change::Cut(path) => self.cut(&path),
+            Change::Put(path, shown) => self.put(&path, shown),
+            Change::Made(path) => self.put_folder(&path),
+        }
+    }
+
+    /// Takes out what was at `path`, and is not any more.
+    fn cut(&mut self, path: &str) {
+        if let Some(entry) = self.own(path) {
+            self.nested.cut(entry);
+        }
+    }
+
+    /// Puts in what is now at `path`. Nothing is done if the folder it lies
+    /// in is not listed: it is found when the place is listed again.
+    fn put(&mut self, path: &str, shown: Shown) {
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let Some(folder) = self.own(folder) else {
+            return;
+        };
+        if let Some(first) = self.nested.put(folder, name, shown.tree) {
+            self.know_up_to(first);
+            self.known.extend(shown.known);
+            self.sources.push((first, shown.source));
+        }
+    }
+
+    /// Puts in the folder that was made at `path`. Nothing is in it.
+    fn put_folder(&mut self, path: &str) {
+        let made = SystemTime::now().duration_since(UNIX_EPOCH).ok();
+        let modified = made.and_then(|since| {
+            Some(Timestamp {
+                seconds: since.as_secs().try_into().ok()?,
+                nanos: since.subsec_nanos(),
+            })
+        });
+        let root = Entry {
+            path: String::new(),
+            kind: EntryKind::Directory,
+        };
+        let metadata = EntryMetadata {
+            mode: 0o755,
+            modified,
+        };
+        let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if let Ok(tree) = Tree::new(name, MIN_CHUNK_SIZE, vec![(root, metadata)])
+            && let Some(folder) = self.own(folder)
+            // It has no bytes that a source would have to be known for.
+            && let Some(first) = self.nested.put(folder, name, Arc::new(tree))
+        {
+            self.know_up_to(first + 1);
+        }
+    }
+
+    /// Nothing is known of what came in before `entry` and said nothing.
+    fn know_up_to(&mut self, entry: usize) {
+        while self.known.len() < entry {
+            self.known.push(Foreknown::default());
+        }
+    }
+
+    /// What a client that wants to change something means by `path`. `None`
+    /// where there is no folder to put it in.
+    pub(super) fn target(&self, path: &str) -> Option<Target> {
+        if self.only_file().is_some() {
+            return None;
+        }
+        let (holder, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let Some(Found::Folder(folder)) = self.find(holder) else {
+            return None;
+        };
+        if name.is_empty() {
+            return Some(Target {
+                path: String::new(),
+                own: Some(0),
+                found: Some(Found::Folder(0)),
+            });
+        }
+        let mut real = self.entry(folder)?.path.clone();
+        if !real.is_empty() {
+            real.push('/');
+        }
+        real.push_str(name);
+        Some(Target {
+            path: real,
+            own: self.nested.child(folder, name),
+            found: self.led(folder, name),
+        })
     }
 
     pub(super) fn known(&self, entry: usize) -> Option<&Foreknown> {

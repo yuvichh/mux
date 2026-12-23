@@ -219,6 +219,12 @@ impl Session {
         self.greeting
     }
 
+    /// Whether the conversation goes on.
+    pub(crate) fn goes_on(&self) -> bool {
+        let waiting = self.waiting.lock();
+        waiting.unwrap_or_else(PoisonError::into_inner).is_ok()
+    }
+
     /// Asks `request`. It is on its way when this returns.
     pub(crate) fn ask(&self, request: &Request<'_>) -> Asked {
         let id = self.next.fetch_add(1, Ordering::Relaxed);

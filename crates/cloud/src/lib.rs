@@ -158,6 +158,27 @@ impl Objects {
     }
 }
 
+impl Store {
+    /// Looks at what is at `place`, which is in this store, to read it as
+    /// [`Objects::find_filtered`] does. The store is not reached again.
+    ///
+    /// # Errors
+    ///
+    /// As for that.
+    pub async fn find(&self, place: &Cloud, selection: &mut Selection) -> Result<Objects, Failure> {
+        let asked = Asked {
+            digest: None,
+            refused: self.refused,
+        };
+        let operator = self.operator.clone();
+        if let Some(native) = &self.native {
+            return Objects::from_drive(operator, native.clone(), place, asked, selection).await;
+        }
+        let found = Objects::look_filtered(operator, place, asked, selection).await;
+        found.map_err(|stopped| stopped.why)
+    }
+}
+
 fn join(dir: &str, name: &str) -> String {
     if dir.is_empty() {
         name.to_owned()

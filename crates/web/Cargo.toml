@@ -17,6 +17,7 @@ httpdate.workspace = true
 # What `mux serve` answers with.
 hyper.workspace = true
 hyper-util.workspace = true
+quick-xml.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
 ring.workspace = true
 serde.workspace = true

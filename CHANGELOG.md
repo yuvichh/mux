@@ -5,6 +5,14 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Write to a place through `mux serve --write`: a file manager, rclone or
+  `curl` can save, move, copy and remove files in a folder here, over SSH, in
+  a bucket, in a drive or in an encrypted folder. A file is replaced whole or
+  not at all, everyone sees a change at once, and WebDAV locks keep clients
+  from writing over each other. With an address that other machines reach it
+  needs a password (#241).
+- Move a file onto another one on a WebDAV server with `mux mv`, which
+  replaces it as it does everywhere else (#241).
 - Move and remove the folders that were made in a bucket. `mux rm -r` and
   `mux mv` said that nothing was at `s3://bucket/dir` after `mux mkdir` had
   made it, and left such folders behind when files lay beside them (#242).

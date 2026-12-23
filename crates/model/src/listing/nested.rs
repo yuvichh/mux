@@ -1,9 +1,10 @@
 //! A tree as it is walked by name: what lies in each folder, and where a
-//! path or a link leads.
+//! path or a link leads. It can be kept up with what is changed in the
+//! place it is of, without listing that again.
 
 use crate::artifact::path::parent_len;
-use crate::artifact::{EntryKind, Tree};
-use alloc::collections::BTreeMap;
+use crate::artifact::{Entry, EntryKind, EntryMetadata, Tree};
+use crate::listing::blocks::Blocks;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -13,12 +14,20 @@ use alloc::vec::Vec;
 const MOST_LINKS: usize = 40;
 
 /// A tree, and which of its entries lie in which.
+///
+/// An entry is known by a number, which is its place in the tree. What is
+/// put into it later is counted on from there. A number is never used
+/// again, so one that was cut out stands for what it stood for. A copy
+/// shares with the one it is of whatever is the same in both.
 #[derive(Debug, Clone)]
 pub struct Nested {
     tree: Arc<Tree>,
-    children: BTreeMap<usize, Vec<usize>>,
+    /// What was put in since, each under its path in the whole.
+    later: Blocks<(Entry, EntryMetadata)>,
+    /// What lies in each entry, which is nothing but in a folder.
+    children: Blocks<Vec<usize>>,
     /// The folder each entry lies in. The root is said to lie in itself.
-    holder: Vec<usize>,
+    holder: Blocks<usize>,
 }
 
 /// Where a path leads.
@@ -37,7 +46,7 @@ impl Nested {
     /// is listed.
     pub fn of(tree: Arc<Tree>) -> Option<Self> {
         let entries = tree.entries();
-        let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
         let mut holder = vec![0];
         // Most entries lie in the folder that the one before them lies in.
         let mut last = ("", 0);
@@ -49,23 +58,101 @@ impl Nested {
                 last = (folder, at.ok()?);
             }
             holder.push(last.1);
-            children.entry(last.1).or_default().push(index);
+            children.get_mut(last.1)?.push(index);
         }
         Some(Self {
             tree,
-            children,
-            holder,
+            later: Blocks::default(),
+            children: children.into_iter().collect(),
+            holder: holder.into_iter().collect(),
         })
     }
 
-    /// The tree itself.
+    /// The tree as it was listed, without what was changed since.
     pub fn tree(&self) -> &Arc<Tree> {
         &self.tree
     }
 
+    /// The entry of this number.
+    pub fn entry(&self, entry: usize) -> Option<&Entry> {
+        let listed = self.tree.entries();
+        match entry.checked_sub(listed.len()) {
+            None => listed.get(entry),
+            Some(later) => self.later.get(later).map(|(entry, _)| entry),
+        }
+    }
+
+    /// What is recorded about the entry of this number.
+    pub fn metadata(&self, entry: usize) -> Option<EntryMetadata> {
+        match entry.checked_sub(self.tree.entries().len()) {
+            None => self.tree.metadata(entry),
+            Some(later) => self.later.get(later).map(|(_, metadata)| *metadata),
+        }
+    }
+
+    /// Takes `entry` out, with all that lies in it. The root stays.
+    pub fn cut(&mut self, entry: usize) {
+        if let Some(folder) = self.holder(entry)
+            && let Some(children) = self.children.get_mut(folder)
+        {
+            children.retain(|&child| child != entry);
+        }
+    }
+
+    /// Puts what `tree` holds into `folder` under `name`, in the place of
+    /// what is there. Gives the number its root has from then on, and each
+    /// other entry of it follows in the order they have there.
+    ///
+    /// `None`, and nothing is changed, if there is no such folder or if
+    /// something in `tree` lies in a folder that it does not list.
+    pub fn put(&mut self, folder: usize, name: &str, tree: Arc<Tree>) -> Option<usize> {
+        let holder = self.entry(folder)?;
+        if !matches!(holder.kind, EntryKind::Directory) {
+            return None;
+        }
+        let mut root = holder.path.clone();
+        if !root.is_empty() {
+            root.push('/');
+        }
+        root.push_str(name);
+        let new = Self::of(tree)?;
+        let entries = new.tree.entries().iter().enumerate();
+        let later: Option<Vec<_>> = entries
+            .map(|(index, entry)| {
+                let mut path = root.clone();
+                if !entry.path.is_empty() {
+                    path.push('/');
+                    path.push_str(&entry.path);
+                }
+                let kind = entry.kind.clone();
+                Some((Entry { path, kind }, new.tree.metadata(index)?))
+            })
+            .collect();
+        let later = later?;
+        if let Some(old) = self.child(folder, name) {
+            self.cut(old);
+        }
+        let first = self.holder.len();
+        for (index, entry) in later.into_iter().enumerate() {
+            self.later.push(entry);
+            self.holder
+                .push(first + new.holder(index).unwrap_or_default());
+            let children = new.children(index).iter();
+            self.children
+                .push(children.map(|child| first + child).collect());
+        }
+        if let Some(holder) = self.holder.get_mut(first) {
+            *holder = folder;
+        }
+        let siblings = self.children(folder);
+        let at = siblings.partition_point(|&child| self.name(child) < name);
+        self.children.get_mut(folder)?.insert(at, first);
+        Some(first)
+    }
+
     /// What lies in `folder`, in the order of the names.
     pub fn children(&self, folder: usize) -> &[usize] {
-        self.children.get(&folder).map_or(&[], Vec::as_slice)
+        self.children.get(folder).map_or(&[], Vec::as_slice)
     }
 
     /// The folder `entry` lies in. The root lies in itself.
@@ -75,7 +162,7 @@ impl Nested {
 
     /// The last part of the path of `entry`. Empty for the root.
     pub fn name(&self, entry: usize) -> &str {
-        let path = self.tree.entries().get(entry).map_or("", |e| &e.path);
+        let path = self.entry(entry).map_or("", |e| &e.path);
         path.rsplit('/').next().unwrap_or(path)
     }
 
@@ -114,7 +201,7 @@ impl Nested {
             let Some(next) = self.child(here, name) else {
                 return Leads::Nowhere;
             };
-            match self.tree.entries().get(next).map(|entry| &entry.kind) {
+            match self.entry(next).map(|entry| &entry.kind) {
                 Some(EntryKind::Directory) => here = next,
                 Some(EntryKind::File { .. }) => {
                     // Nothing lies in a file.
@@ -236,6 +323,98 @@ mod tests {
         assert_eq!(tree.walk(0, "safe/more"), Leads::Nowhere);
         assert_eq!(tree.walk(0, "leaves"), Leads::Out);
         assert_eq!(tree.walk(0, "loop"), Leads::Out);
+    }
+
+    /// All that can be reached, each with the path it is said to have.
+    fn all_of(nested: &Nested) -> Vec<String> {
+        let mut all = Vec::new();
+        let mut ahead = vec![(0, String::new())];
+        while let Some((folder, path)) = ahead.pop() {
+            for &child in nested.children(folder) {
+                let mut path = path.clone();
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(nested.name(child));
+                assert_eq!(nested.entry(child).expect("it is there").path, path);
+                assert_eq!(nested.holder(child), Some(folder));
+                assert_eq!(nested.child(folder, nested.name(child)), Some(child));
+                ahead.push((child, path.clone()));
+                all.push(path);
+            }
+        }
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn what_is_put_in_is_found_and_what_is_cut_out_is_not() {
+        let mut tree = nested(&[
+            "a/",
+            "a/x",
+            "b/",
+            "b/deep/",
+            "b/deep/y",
+            "c",
+            "way -> b/new",
+        ]);
+        assert_eq!(tree.walk(0, "way"), Leads::Nowhere);
+        let Leads::To(b) = tree.walk(0, "b") else {
+            panic!("it is there")
+        };
+        let more = nested(&["one", "sub/", "sub/up -> ../one", "sub/z"]);
+        let first = tree.put(b, "new", more.tree().clone()).expect("a folder");
+        assert_eq!(tree.walk(0, "way"), Leads::To(first));
+        assert_eq!(tree.name(first), "new");
+        let Leads::To(c) = tree.walk(0, "c") else {
+            panic!("it is there")
+        };
+        assert_eq!(tree.walk(0, "way/sub/up"), tree.walk(first, "one"));
+        assert_eq!(tree.walk(0, "way/sub/../../../c"), Leads::To(c));
+        let all = [
+            "a",
+            "a/x",
+            "b",
+            "b/deep",
+            "b/deep/y",
+            "b/new",
+            "b/new/one",
+            "b/new/sub",
+            "b/new/sub/up",
+            "b/new/sub/z",
+            "c",
+            "way",
+        ];
+        assert_eq!(all_of(&tree), all);
+
+        // In the place of a folder that was put in, and into it.
+        let file = Tree::new("f", MIN_CHUNK_SIZE, {
+            let kind = EntryKind::File { size: 7 };
+            let path = String::new();
+            let at = crate::artifact::Timestamp {
+                seconds: 5,
+                nanos: 0,
+            };
+            vec![(
+                Entry { path, kind },
+                EntryMetadata {
+                    mode: 0o600,
+                    modified: Some(at),
+                },
+            )]
+        });
+        let file = Arc::new(file.expect("a tree"));
+        let again = tree.put(b, "new", file.clone()).expect("a folder");
+        assert_eq!(tree.entry(again).map(Entry::size), Some(7));
+        assert_eq!(tree.metadata(again).map(|m| m.mode), Some(0o600));
+        assert_eq!(tree.walk(0, "b/new/one"), Leads::Nowhere);
+        assert_eq!(tree.put(again, "x", file.clone()), None);
+        assert_eq!(tree.put(99, "x", file.clone()), None);
+        tree.put(0, "aa", file).expect("a folder");
+        tree.cut(b);
+        tree.cut(0);
+        assert_eq!(all_of(&tree), ["a", "a/x", "aa", "c", "way"]);
+        assert_eq!(tree.walk(0, "way"), Leads::Nowhere);
     }
 
     #[test]

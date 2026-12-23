@@ -2171,6 +2171,443 @@ def assembly.Assembly.add
         let v := index_mut_back left
         ok (none, { self with held := b1, missing := v })
 
+/-- [model::change::{impl core::clone::Clone for model::change::There}::clone]:
+    Source: 'crates/model/src/change.rs', lines 14:9-14:14
+    Visibility: public -/
+def change.There.Insts.CoreCloneClone.clone
+  (self : change.There) : Result change.There := do
+  ok self
+
+/-- Trait implementation: [model::change::{impl core::clone::Clone for model::change::There}]
+    Source: 'crates/model/src/change.rs', lines 14:9-14:14 -/
+@[reducible]
+def change.There.Insts.CoreCloneClone : core.clone.Clone change.There := {
+  clone := change.There.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::change::{impl core::marker::Copy for model::change::There}]
+    Source: 'crates/model/src/change.rs', lines 14:16-14:20 -/
+@[reducible]
+def change.There.Insts.CoreMarkerCopy : core.marker.Copy change.There := {
+  cloneInst := change.There.Insts.CoreCloneClone
+}
+
+/-- [model::change::{impl core::fmt::Debug for model::change::There}::fmt]:
+    Source: 'crates/model/src/change.rs', lines 14:22-14:27
+    Visibility: public -/
+def change.There.Insts.CoreFmtDebug.fmt
+  (self : change.There) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | change.There.Nothing => core.fmt.Formatter.write_str f (toStr "Nothing")
+  | change.There.File => core.fmt.Formatter.write_str f (toStr "File")
+  | change.There.Folder => core.fmt.Formatter.write_str f (toStr "Folder")
+
+/-- Trait implementation: [model::change::{impl core::fmt::Debug for model::change::There}]
+    Source: 'crates/model/src/change.rs', lines 14:22-14:27 -/
+@[reducible]
+def change.There.Insts.CoreFmtDebug : core.fmt.Debug change.There := {
+  fmt := change.There.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::change::{impl core::marker::StructuralPartialEq for model::change::There}]
+    Source: 'crates/model/src/change.rs', lines 14:29-14:38 -/
+@[reducible]
+def change.There.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq change.There := {
+}
+
+/-- [model::change::{impl core::cmp::PartialEq<model::change::There> for model::change::There}::eq]:
+    Source: 'crates/model/src/change.rs', lines 14:29-14:38
+    Visibility: public -/
+def change.There.Insts.CoreCmpPartialEqThere.eq
+  (self : change.There) (other : change.There) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::change::{impl core::cmp::PartialEq<model::change::There> for model::change::There}]
+    Source: 'crates/model/src/change.rs', lines 14:29-14:38 -/
+@[reducible]
+def change.There.Insts.CoreCmpPartialEqThere : core.cmp.PartialEq change.There
+  change.There := {
+  eq := change.There.Insts.CoreCmpPartialEqThere.eq
+}
+
+/-- Trait implementation: [model::change::{impl core::cmp::Eq for model::change::There}]
+    Source: 'crates/model/src/change.rs', lines 14:40-14:42 -/
+@[reducible]
+impl_def change.There.Insts.CoreCmpEq : core.cmp.Eq change.There := {
+  partialEqInst := change.There.Insts.CoreCmpPartialEqThere
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    change.There.Insts.CoreCmpEq
+}
+
+/-- [model::change::{impl core::clone::Clone for model::change::Spot}::clone]:
+    Source: 'crates/model/src/change.rs', lines 25:9-25:14
+    Visibility: public -/
+def change.Spot.Insts.CoreCloneClone.clone
+  (self : change.Spot) : Result change.Spot := do
+  ok self
+
+/-- Trait implementation: [model::change::{impl core::clone::Clone for model::change::Spot}]
+    Source: 'crates/model/src/change.rs', lines 25:9-25:14 -/
+@[reducible]
+def change.Spot.Insts.CoreCloneClone : core.clone.Clone change.Spot := {
+  clone := change.Spot.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::change::{impl core::marker::Copy for model::change::Spot}]
+    Source: 'crates/model/src/change.rs', lines 25:16-25:20 -/
+@[reducible]
+def change.Spot.Insts.CoreMarkerCopy : core.marker.Copy change.Spot := {
+  cloneInst := change.Spot.Insts.CoreCloneClone
+}
+
+/-- [model::change::{impl core::fmt::Debug for model::change::Spot}::fmt]:
+    Source: 'crates/model/src/change.rs', lines 25:22-25:27
+    Visibility: public -/
+def change.Spot.Insts.CoreFmtDebug.fmt
+  (self : change.Spot) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ change.There.Insts.CoreFmtDebug self.there
+  let dyn1 := Dyn.mk _ core.fmt.DebugBool self.in_folder
+  let dyn2 := Dyn.mk _ core.fmt.DebugBool self.locked
+  let dyn3 := Dyn.mk _ object.Told.Insts.CoreFmtDebug self.only
+  let dyn4 :=
+    Dyn.mk _ (core.fmt.DebugShared object.Told.Insts.CoreFmtDebug) self.held
+  core.fmt.Formatter.debug_struct_field5_finish f (toStr "Spot") (toStr
+    "there") dyn (toStr "in_folder") dyn1 (toStr "locked") dyn2 (toStr "only")
+    dyn3 (toStr "held") dyn4
+
+/-- Trait implementation: [model::change::{impl core::fmt::Debug for model::change::Spot}]
+    Source: 'crates/model/src/change.rs', lines 25:22-25:27 -/
+@[reducible]
+def change.Spot.Insts.CoreFmtDebug : core.fmt.Debug change.Spot := {
+  fmt := change.Spot.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::change::{impl core::marker::StructuralPartialEq for model::change::Spot}]
+    Source: 'crates/model/src/change.rs', lines 25:29-25:38 -/
+@[reducible]
+def change.Spot.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq change.Spot := {
+}
+
+/-- [model::change::{impl core::cmp::PartialEq<model::change::Spot> for model::change::Spot}::eq]:
+    Source: 'crates/model/src/change.rs', lines 25:29-25:38
+    Visibility: public -/
+def change.Spot.Insts.CoreCmpPartialEqSpot.eq
+  (self : change.Spot) (other : change.Spot) : Result Bool := do
+  if self.in_folder = other.in_folder
+  then
+    if self.locked = other.locked
+    then
+      let b ←
+        change.There.Insts.CoreCmpPartialEqThere.eq self.there other.there
+      if b
+      then
+        let b1 ←
+          object.Told.Insts.CoreCmpPartialEqTold.eq self.only other.only
+        if b1
+        then object.Told.Insts.CoreCmpPartialEqTold.eq self.held other.held
+        else ok false
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [model::change::{impl core::cmp::PartialEq<model::change::Spot> for model::change::Spot}]
+    Source: 'crates/model/src/change.rs', lines 25:29-25:38 -/
+@[reducible]
+def change.Spot.Insts.CoreCmpPartialEqSpot : core.cmp.PartialEq change.Spot
+  change.Spot := {
+  eq := change.Spot.Insts.CoreCmpPartialEqSpot.eq
+}
+
+/-- [model::change::{impl core::cmp::Eq for model::change::Spot}::assert_fields_are_eq]:
+    Source: 'crates/model/src/change.rs', lines 25:40-25:42
+    Visibility: public -/
+def change.Spot.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : change.Spot) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::change::{impl core::cmp::Eq for model::change::Spot}]
+    Source: 'crates/model/src/change.rs', lines 25:40-25:42 -/
+@[reducible]
+def change.Spot.Insts.CoreCmpEq : core.cmp.Eq change.Spot := {
+  partialEqInst := change.Spot.Insts.CoreCmpPartialEqSpot
+  assert_fields_are_eq := change.Spot.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::change::{impl core::clone::Clone for model::change::Verdict}::clone]:
+    Source: 'crates/model/src/change.rs', lines 42:9-42:14
+    Visibility: public -/
+def change.Verdict.Insts.CoreCloneClone.clone
+  (self : change.Verdict) : Result change.Verdict := do
+  ok self
+
+/-- Trait implementation: [model::change::{impl core::clone::Clone for model::change::Verdict}]
+    Source: 'crates/model/src/change.rs', lines 42:9-42:14 -/
+@[reducible]
+def change.Verdict.Insts.CoreCloneClone : core.clone.Clone change.Verdict := {
+  clone := change.Verdict.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::change::{impl core::marker::Copy for model::change::Verdict}]
+    Source: 'crates/model/src/change.rs', lines 42:16-42:20 -/
+@[reducible]
+def change.Verdict.Insts.CoreMarkerCopy : core.marker.Copy change.Verdict := {
+  cloneInst := change.Verdict.Insts.CoreCloneClone
+}
+
+/-- [model::change::{impl core::fmt::Debug for model::change::Verdict}::fmt]:
+    Source: 'crates/model/src/change.rs', lines 42:22-42:27
+    Visibility: public -/
+def change.Verdict.Insts.CoreFmtDebug.fmt
+  (self : change.Verdict) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | change.Verdict.Made => core.fmt.Formatter.write_str f (toStr "Made")
+  | change.Verdict.Done => core.fmt.Formatter.write_str f (toStr "Done")
+  | change.Verdict.Absent => core.fmt.Formatter.write_str f (toStr "Absent")
+  | change.Verdict.NoFolder =>
+    core.fmt.Formatter.write_str f (toStr "NoFolder")
+  | change.Verdict.Taken => core.fmt.Formatter.write_str f (toStr "Taken")
+  | change.Verdict.Itself => core.fmt.Formatter.write_str f (toStr "Itself")
+  | change.Verdict.Locked => core.fmt.Formatter.write_str f (toStr "Locked")
+  | change.Verdict.Refused => core.fmt.Formatter.write_str f (toStr "Refused")
+
+/-- Trait implementation: [model::change::{impl core::fmt::Debug for model::change::Verdict}]
+    Source: 'crates/model/src/change.rs', lines 42:22-42:27 -/
+@[reducible]
+def change.Verdict.Insts.CoreFmtDebug : core.fmt.Debug change.Verdict := {
+  fmt := change.Verdict.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::change::{impl core::marker::StructuralPartialEq for model::change::Verdict}]
+    Source: 'crates/model/src/change.rs', lines 42:29-42:38 -/
+@[reducible]
+def change.Verdict.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq change.Verdict := {
+}
+
+/-- [model::change::{impl core::cmp::PartialEq<model::change::Verdict> for model::change::Verdict}::eq]:
+    Source: 'crates/model/src/change.rs', lines 42:29-42:38
+    Visibility: public -/
+def change.Verdict.Insts.CoreCmpPartialEqVerdict.eq
+  (self : change.Verdict) (other : change.Verdict) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::change::{impl core::cmp::PartialEq<model::change::Verdict> for model::change::Verdict}]
+    Source: 'crates/model/src/change.rs', lines 42:29-42:38 -/
+@[reducible]
+def change.Verdict.Insts.CoreCmpPartialEqVerdict : core.cmp.PartialEq
+  change.Verdict change.Verdict := {
+  eq := change.Verdict.Insts.CoreCmpPartialEqVerdict.eq
+}
+
+/-- Trait implementation: [model::change::{impl core::cmp::Eq for model::change::Verdict}]
+    Source: 'crates/model/src/change.rs', lines 42:40-42:42 -/
+@[reducible]
+impl_def change.Verdict.Insts.CoreCmpEq : core.cmp.Eq change.Verdict := {
+  partialEqInst := change.Verdict.Insts.CoreCmpPartialEqVerdict
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    change.Verdict.Insts.CoreCmpEq
+}
+
+/-- [model::change::unless_kept]:
+    Source: 'crates/model/src/change.rs', lines 66:0-77:1 -/
+def change.unless_kept
+  (spot : change.Spot) (verdict : change.Verdict) : Result change.Verdict := do
+  let b ←
+    match spot.only with
+    | object.Told.Unsaid => ok false
+    | object.Told.Same => ok false
+    | object.Told.Different => ok true
+  if b
+  then ok change.Verdict.Refused
+  else
+    let b1 ←
+      match spot.held with
+      | object.Told.Unsaid => ok false
+      | object.Told.Same => ok true
+      | object.Told.Different => ok false
+    if b1
+    then ok change.Verdict.Refused
+    else if spot.locked
+         then ok change.Verdict.Locked
+         else ok verdict
+
+/-- [model::change::save]:
+    Source: 'crates/model/src/change.rs', lines 81:0-90:1
+    Visibility: public -/
+def change.save (spot : change.Spot) : Result change.Verdict := do
+  if spot.in_folder
+  then
+    match spot.there with
+    | change.There.Nothing => change.unless_kept spot change.Verdict.Made
+    | change.There.File => change.unless_kept spot change.Verdict.Done
+    | change.There.Folder => ok change.Verdict.Taken
+  else ok change.Verdict.NoFolder
+
+/-- [model::change::make_folder]:
+    Source: 'crates/model/src/change.rs', lines 93:0-101:1
+    Visibility: public -/
+def change.make_folder (spot : change.Spot) : Result change.Verdict := do
+  let (t, b) ←
+    match spot.there with
+    | change.There.Nothing => ok (change.There.Nothing, true)
+    | change.There.File => ok (change.There.File, false)
+    | change.There.Folder => ok (change.There.Folder, false)
+  if b
+  then
+    if spot.in_folder
+    then change.unless_kept { spot with there := t } change.Verdict.Made
+    else ok change.Verdict.NoFolder
+  else ok change.Verdict.Taken
+
+/-- [model::change::remove]:
+    Source: 'crates/model/src/change.rs', lines 104:0-109:1
+    Visibility: public -/
+def change.remove (spot : change.Spot) : Result change.Verdict := do
+  let (t, b) ←
+    match spot.there with
+    | change.There.Nothing => ok (change.There.Nothing, true)
+    | change.There.File => ok (change.There.File, false)
+    | change.There.Folder => ok (change.There.Folder, false)
+  if b
+  then ok change.Verdict.Absent
+  else change.unless_kept { spot with there := t } change.Verdict.Done
+
+/-- [model::change::bring]:
+    Source: 'crates/model/src/change.rs', lines 114:0-131:1
+    Visibility: public -/
+def change.bring
+  («from» : change.There) (spot : change.Spot) (apart : Bool) (over : Bool) :
+  Result change.Verdict
+  := do
+  let b ←
+    match «from» with
+    | change.There.Nothing => ok true
+    | change.There.File => ok false
+    | change.There.Folder => ok false
+  if b
+  then ok change.Verdict.Absent
+  else
+    if apart
+    then
+      if spot.in_folder
+      then
+        let (t, b1) ←
+          match spot.there with
+          | change.There.Nothing => ok (change.There.Nothing, true)
+          | change.There.File => ok (change.There.File, false)
+          | change.There.Folder => ok (change.There.Folder, false)
+        if b1
+        then change.unless_kept { spot with there := t } change.Verdict.Made
+        else
+          if over
+          then change.unless_kept { spot with there := t } change.Verdict.Done
+          else ok change.Verdict.Refused
+      else ok change.Verdict.NoFolder
+    else ok change.Verdict.Itself
+
+/-- [model::change::{impl core::clone::Clone for model::change::Lies}::clone]:
+    Source: 'crates/model/src/change.rs', lines 134:9-134:14
+    Visibility: public -/
+def change.Lies.Insts.CoreCloneClone.clone
+  (self : change.Lies) : Result change.Lies := do
+  ok self
+
+/-- Trait implementation: [model::change::{impl core::clone::Clone for model::change::Lies}]
+    Source: 'crates/model/src/change.rs', lines 134:9-134:14 -/
+@[reducible]
+def change.Lies.Insts.CoreCloneClone : core.clone.Clone change.Lies := {
+  clone := change.Lies.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::change::{impl core::marker::Copy for model::change::Lies}]
+    Source: 'crates/model/src/change.rs', lines 134:16-134:20 -/
+@[reducible]
+def change.Lies.Insts.CoreMarkerCopy : core.marker.Copy change.Lies := {
+  cloneInst := change.Lies.Insts.CoreCloneClone
+}
+
+/-- [model::change::{impl core::fmt::Debug for model::change::Lies}::fmt]:
+    Source: 'crates/model/src/change.rs', lines 134:22-134:27
+    Visibility: public -/
+def change.Lies.Insts.CoreFmtDebug.fmt
+  (self : change.Lies) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | change.Lies.Apart => core.fmt.Formatter.write_str f (toStr "Apart")
+  | change.Lies.Here => core.fmt.Formatter.write_str f (toStr "Here")
+  | change.Lies.Holds => core.fmt.Formatter.write_str f (toStr "Holds")
+  | change.Lies.Above => core.fmt.Formatter.write_str f (toStr "Above")
+  | change.Lies.Below => core.fmt.Formatter.write_str f (toStr "Below")
+
+/-- Trait implementation: [model::change::{impl core::fmt::Debug for model::change::Lies}]
+    Source: 'crates/model/src/change.rs', lines 134:22-134:27 -/
+@[reducible]
+def change.Lies.Insts.CoreFmtDebug : core.fmt.Debug change.Lies := {
+  fmt := change.Lies.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::change::{impl core::marker::StructuralPartialEq for model::change::Lies}]
+    Source: 'crates/model/src/change.rs', lines 134:29-134:38 -/
+@[reducible]
+def change.Lies.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq change.Lies := {
+}
+
+/-- [model::change::{impl core::cmp::PartialEq<model::change::Lies> for model::change::Lies}::eq]:
+    Source: 'crates/model/src/change.rs', lines 134:29-134:38
+    Visibility: public -/
+def change.Lies.Insts.CoreCmpPartialEqLies.eq
+  (self : change.Lies) (other : change.Lies) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::change::{impl core::cmp::PartialEq<model::change::Lies> for model::change::Lies}]
+    Source: 'crates/model/src/change.rs', lines 134:29-134:38 -/
+@[reducible]
+def change.Lies.Insts.CoreCmpPartialEqLies : core.cmp.PartialEq change.Lies
+  change.Lies := {
+  eq := change.Lies.Insts.CoreCmpPartialEqLies.eq
+}
+
+/-- Trait implementation: [model::change::{impl core::cmp::Eq for model::change::Lies}]
+    Source: 'crates/model/src/change.rs', lines 134:40-134:42 -/
+@[reducible]
+impl_def change.Lies.Insts.CoreCmpEq : core.cmp.Eq change.Lies := {
+  partialEqInst := change.Lies.Insts.CoreCmpPartialEqLies
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    change.Lies.Insts.CoreCmpEq
+}
+
+/-- [model::change::bars]:
+    Source: 'crates/model/src/change.rs', lines 153:0-161:1
+    Visibility: public -/
+def change.bars
+  (lies : change.Lies) (deep : Bool) (adds : Bool) (whole : Bool) :
+  Result Bool
+  := do
+  match lies with
+  | change.Lies.Apart => ok false
+  | change.Lies.Here => ok true
+  | change.Lies.Holds => if deep
+                         then ok true
+                         else ok adds
+  | change.Lies.Above => ok deep
+  | change.Lies.Below => ok whole
+
 /-- [model::listing::fate::{impl core::clone::Clone for model::listing::fate::Fate}::clone]:
     Source: 'crates/model/src/listing/fate.rs', lines 12:9-12:14
     Visibility: public -/

@@ -232,6 +232,11 @@ pub(crate) async fn reach(
         "-oClearAllForwardings=yes",
         "-oRemoteCommand=none",
         "-oRequestTTY=no",
+        // A machine that is gone without a word is noticed after two
+        // minutes. Otherwise whoever waits for it waits for a quarter of
+        // an hour.
+        "-oServerAliveInterval=30",
+        "-oServerAliveCountMax=4",
     ]);
     if let Some(port) = port {
         program.arg("-p").arg(port.to_string());

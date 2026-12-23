@@ -20,6 +20,7 @@ pub mod alike;
 pub mod answer;
 pub mod artifact;
 pub mod assembly;
+pub mod change;
 pub mod code;
 mod error;
 pub mod filter;

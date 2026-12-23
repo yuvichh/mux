@@ -206,8 +206,7 @@ impl Vault {
             }
             #[cfg(feature = "ssh")]
             Location::Remote(remote) => {
-                let how = cp::how_to_reach();
-                let machine = mux::ssh::Machine::reach(&remote.host, remote.port, &how).await?;
+                let machine = super::reached::machine(remote).await?;
                 match machine.names(&remote.path).await? {
                     Some(names) => Ok(names),
                     None => self.is_a_file(),
@@ -215,7 +214,7 @@ impl Vault {
             }
             #[cfg(feature = "cloud")]
             Location::Cloud(cloud) => {
-                let store = mux::cloud::Store::reach(cloud).await?;
+                let store = super::reached::store(cloud).await?;
                 Ok(store.some_names(&cloud.path, ENOUGH).await?)
             }
             _ => Ok(Vec::new()),

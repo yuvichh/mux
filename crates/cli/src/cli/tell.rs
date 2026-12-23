@@ -205,6 +205,8 @@ pub(super) enum Line<'a> {
         login: bool,
         /// Other machines may reach it.
         open: bool,
+        /// Whoever may read it may also change it.
+        write: bool,
     },
     Protocol {
         scheme: &'a str,
@@ -560,6 +562,7 @@ mod tests {
                 url: "http://127.0.0.1:8080/",
                 login: false,
                 open: false,
+                write: false,
             },
         ]
     }

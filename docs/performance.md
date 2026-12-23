@@ -616,6 +616,31 @@ read ahead, and is no slower for it than a server that does not. It held 22 MiB
 of memory after all of this. The server adds 0.23 MB to the binary: its HTTP
 library was there already, for the client.
 
+### Writing through it
+
+2026-12-23, the same machine. `mux serve --write` next to `rclone serve webdav`
+1.76.1, each over an empty folder on the disk, with `curl` as the client: one
+file of 1 GiB, and 2,000 files of 4 KiB over 16 connections. Five times each
+in turn, the middle value:
+
+| Server | 1 GiB | 2,000 small files |
+| --- | --- | --- |
+| `mux serve --write` | 1.18 s | 0.20 s |
+| `rclone serve webdav` | 3.36 s | 0.16 s |
+
+Listing the 2,000 files, moving 100 of them in their folder and removing them
+takes both about as long. The small files are 20 µs slower each, most of it
+for giving a file its name only once it is whole.
+
+A server knows what is in its place without listing it for every request, so
+each change is noted there too. That must not cost more in a large place. The
+same 2,000 small files into a place that holds 100,000:
+
+| Change | Result |
+| --- | --- |
+| The listing is copied if another request reads it, and changed | First version. 0.57 to 1.21 s. In a profile the copying was the most work after that of the disk. |
+| It lies in blocks of 256 that copies share, and one block is copied | Kept. 0.20 s, as in an empty place. |
+
 ## Links like real ones
 
 Loopback has no distance, no limit of speed and no loss. A real link has
