@@ -728,6 +728,69 @@ async fn files_are_compared_with_a_bucket_by_the_tags_of_its_objects() {
     assert_eq!(trial.reads_of("copy/index.html"), 3);
 }
 
+/// The tag S3 gives an object that was sent in parts of `each` bytes.
+fn md5_of_parts(bytes: &[u8], each: usize) -> String {
+    let kind = mux::artifact::DigestKind::Md5OfParts(each as u64);
+    let mut hasher = mux::engine::digest::Hasher::new(kind);
+    hasher.update(bytes);
+    let digest = hasher.finish().to_string();
+    let (_, md5) = digest.rsplit_once(':').unwrap();
+    format!("{md5}-{}", bytes.len().div_ceil(each))
+}
+
+/// A large object is sent in parts, by mux and by others, and its tag is made
+/// of theirs. The file that is here is read for the same tag, however large the
+/// parts were, and the object is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_objects_are_compared_by_the_tags_of_their_parts() {
+    let trial = Trial::new().await;
+    trial.bucket.tag_with(md5);
+    let folder = trial.path("large");
+    std::fs::create_dir(&folder).unwrap();
+    let bytes: Vec<u8> = (0..11_000_000_u32).map(|n| (n % 253) as u8).collect();
+    std::fs::write(folder.join("film"), &bytes).unwrap();
+    let sync = ["sync", "large", "s3://box/up", "--delete", "--no-trash"];
+    let sent = trial.mux(&sync, &[]).await;
+    assert!(sent.status.success(), "{}", said(&sent));
+    let parts = trial.bucket.asked().into_iter();
+    assert_eq!(
+        parts.filter(|a| a.target.contains("partNumber=")).count(),
+        2
+    );
+
+    let check = ["check", "large", "s3://box/up"];
+    let same = trial.mux(&check, &[]).await;
+    assert!(same.status.success(), "{}", said(&same));
+    std::fs::rename(folder.join("film"), folder.join("the film")).unwrap();
+    let moved = trial.mux(&sync, &[]).await;
+    assert_eq!(moved.stdout, b"move\tthe film\tfrom film\n");
+    assert_eq!(trial.reads_of(""), 0);
+
+    // As rclone cuts it.
+    trial.bucket.tag_with(|bytes| md5_of_parts(bytes, 5 << 20));
+    trial.bucket.put("up/the film", &bytes);
+    let same = trial.mux(&check, &[]).await;
+    assert!(same.status.success(), "{}", said(&same));
+    assert_eq!(trial.reads_of(""), 0);
+
+    // A tag nothing can be made of, and one of other bytes.
+    trial
+        .bucket
+        .tag_with(|bytes| md5_of_parts(bytes, 7_000_000));
+    trial.bucket.put("up/the film", &bytes);
+    let same = trial.mux(&check, &[]).await;
+    assert!(same.status.success(), "{}", said(&same));
+    let reads = trial.reads_of("");
+    assert!(reads > 0);
+    trial.bucket.tag_with(|bytes| md5_of_parts(bytes, 5 << 20));
+    let mut others = bytes;
+    others[10_999_999] ^= 1;
+    trial.bucket.put("up/the film", &others);
+    let differs = trial.mux(&check, &[]).await;
+    assert_eq!(differs.status.code(), Some(1), "{}", said(&differs));
+    assert!(trial.reads_of("") > reads);
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_mount_never_hides_existing_files() {

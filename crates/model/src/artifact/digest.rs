@@ -21,6 +21,10 @@ pub enum DigestKind {
     /// What `OneDrive` has of a file, its quickXorHash. As with MD5, two
     /// files that have the same can be made.
     QuickXor,
+    /// What S3 has of an object that was sent in parts of so many bytes, the
+    /// last perhaps fewer: the MD5 of the MD5s of the parts. Nobody gives it
+    /// as a digest, so it is not read as one.
+    Md5OfParts(u64),
 }
 
 /// Every kind, with how it is written before the colon and how many bytes
@@ -38,6 +42,9 @@ const SHAPE: &str = "A digest is written `blake3:`, `sha256:` or `dropbox:` and 
 
 impl fmt::Display for DigestKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Self::Md5OfParts(bytes) = self {
+            return write!(f, "md5 of parts of {bytes} bytes");
+        }
         let known = KINDS.iter().find(|(kind, ..)| kind == self);
         f.write_str(known.map_or("", |(_, name, _)| name))
     }
@@ -61,6 +68,13 @@ pub enum FileDigest {
     Dropbox([u8; 32]),
     /// See [`DigestKind::QuickXor`].
     QuickXor([u8; 20]),
+    /// See [`DigestKind::Md5OfParts`].
+    Md5OfParts {
+        /// How many bytes a part has.
+        part: u64,
+        /// The MD5 of the MD5s.
+        md5: [u8; 16],
+    },
 }
 
 impl FileDigest {
@@ -73,6 +87,10 @@ impl FileDigest {
             DigestKind::Md5 => Self::Md5(bytes.try_into().ok()?),
             DigestKind::Dropbox => Self::Dropbox(bytes.try_into().ok()?),
             DigestKind::QuickXor => Self::QuickXor(bytes.try_into().ok()?),
+            DigestKind::Md5OfParts(part) => Self::Md5OfParts {
+                part,
+                md5: bytes.try_into().ok()?,
+            },
         })
     }
 
@@ -84,6 +102,7 @@ impl FileDigest {
             Self::Md5(_) => DigestKind::Md5,
             Self::Dropbox(_) => DigestKind::Dropbox,
             Self::QuickXor(_) => DigestKind::QuickXor,
+            Self::Md5OfParts { part, .. } => DigestKind::Md5OfParts(*part),
         }
     }
 
@@ -92,7 +111,7 @@ impl FileDigest {
         match self {
             Self::Blake3(hash) => hash.as_bytes(),
             Self::Sha256(bytes) | Self::Dropbox(bytes) => bytes,
-            Self::Md5(bytes) => bytes,
+            Self::Md5(md5) | Self::Md5OfParts { md5, .. } => md5,
             Self::QuickXor(bytes) => bytes,
         }
     }

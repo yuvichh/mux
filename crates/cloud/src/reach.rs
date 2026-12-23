@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::{StreamExt, TryStreamExt};
 use model::artifact::{DigestKind, FileDigest};
 use model::location::Cloud;
+use model::parts;
 use model::place::{Arrived, Failure};
 use opendal::services::{Azblob, Gcs, S3};
 use opendal::{HttpTransporter, Metadata, OperationContext, Operator};
@@ -48,17 +49,26 @@ pub struct Store {
 /// `before` is how the store is written. Google Cloud Storage gives the MD5
 /// as what it is. In S3 it is the `ETag` of an object that was sent whole
 /// and is not encrypted with a key of its own, and nothing tells such an
-/// object from others. The MD5 of a blob in Azure is what its sender said,
-/// and nobody checked.
+/// object from others. If it was sent in parts, the `ETag` is the MD5 of
+/// their MD5s, and says how many there were. The MD5 of a blob in Azure is
+/// what its sender said, and nobody checked.
 pub(crate) fn hint(before: &str, said: &Metadata) -> Option<FileDigest> {
-    let md5 = if before.starts_with("gs:") {
-        STANDARD.decode(said.content_md5()?).ok()?
-    } else if before.starts_with("s3:") {
-        model::hex::decode(said.etag()?.trim_matches('"'))?
-    } else {
+    if before.starts_with("gs:") {
+        let md5 = STANDARD.decode(said.content_md5()?).ok()?;
+        return FileDigest::of(DigestKind::Md5, &md5);
+    }
+    if !before.starts_with("s3:") {
         return None;
+    }
+    let tag = said.etag()?.trim_matches('"');
+    let (md5, kind) = match tag.split_once('-') {
+        None => (tag, DigestKind::Md5),
+        Some((md5, count)) => {
+            let part = parts::sent_in(said.content_length(), count.parse().ok()?)?;
+            (md5, DigestKind::Md5OfParts(part))
+        }
     };
-    FileDigest::of(DigestKind::Md5, &md5)
+    FileDigest::of(kind, &model::hex::decode(md5)?)
 }
 
 /// Whether anything is below `prefix`. One request tells: a limit is how

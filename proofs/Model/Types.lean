@@ -29,7 +29,7 @@ structure ahead.Stretch where
   till : Std.U64
 
 /-- [model::artifact::digest::DigestKind]
-    Source: 'crates/model/src/artifact/digest.rs', lines 10:0-24:1
+    Source: 'crates/model/src/artifact/digest.rs', lines 10:0-28:1
     Visibility: public -/
 @[discriminant isize]
 inductive artifact.digest.DigestKind where
@@ -38,6 +38,7 @@ inductive artifact.digest.DigestKind where
 | Md5 : artifact.digest.DigestKind
 | Dropbox : artifact.digest.DigestKind
 | QuickXor : artifact.digest.DigestKind
+| Md5OfParts : Std.U64 → artifact.digest.DigestKind
 
 /-- [model::alike::Said]
     Source: 'crates/model/src/alike.rs', lines 16:0-24:1
@@ -364,7 +365,7 @@ structure parts.Cut where
   each : Std.U64
 
 /-- [model::parts::Way]
-    Source: 'crates/model/src/parts.rs', lines 93:0-101:1
+    Source: 'crates/model/src/parts.rs', lines 149:0-157:1
     Visibility: public -/
 @[discriminant isize]
 inductive parts.Way where

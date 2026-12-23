@@ -654,6 +654,21 @@ itself, three times each, the middle value:
 Reading 16 files at a time takes memory: `mux check` of 16 files of 48 MiB
 against a bucket held 41 MiB at most, where it held 11.
 
+### Large objects compared
+
+2026-12-23, an Apple M4. The tag of an object that was sent in parts is made of
+the MD5s of the parts, and it was not used: the object was fetched. Now the
+same is worked out from the file that is here. 1 GiB that was sent in parts of
+8 MiB, three times each, the middle value. The bucket is a stand-in that
+answers after 20 ms and sends 80 MB a second, and `rclone` is 1.76.1:
+
+| | time | bytes fetched |
+| --- | --- | --- |
+| `mux check`, the object is fetched | 13.5 s | 1 GiB |
+| `mux check`, by its tag | 1.3 s | none |
+| `rclone check`, which says that the hash "could not be checked" | 0.4 s | none |
+| `rclone check --download` | 13.6 s | 1 GiB |
+
 ### Files that were moved
 
 2026-12-23, the same machine. A folder with one file of 256 MiB and 300 small

@@ -88,6 +88,62 @@ impl Cut {
     }
 }
 
+/// A MiB, of which tools give every part of an object a whole number.
+const MIB: u64 = 1_048_576;
+
+/// How large the parts are that tools send if nobody tells them otherwise, the
+/// commonest first: `aws` and mux, rclone, the AWS console, `s3cmd`, and then
+/// others. If two of them make as many parts, the first is taken, and an
+/// object that was sent in the other is read.
+const USUAL: [u64; 10] = [
+    8 * MIB,
+    5 * MIB,
+    16 * MIB,
+    15 * MIB,
+    10 * MIB,
+    50 * MIB,
+    64 * MIB,
+    100 * MIB,
+    128 * MIB,
+    32 * MIB,
+];
+
+/// Whether an object of `size` bytes is sent in `count` parts if each has
+/// `part` bytes, except the last, which may have fewer.
+fn is_cut(size: u64, count: u64, part: u64) -> bool {
+    size > 0 && part > 0 && (size - 1) / part + 1 == count
+}
+
+/// How many bytes each part may have had, except the last, of an object of
+/// `size` bytes that was sent in `count` parts: what is usual, or else the
+/// fewest MiB. `None` if no whole number of MiB makes so many parts.
+pub fn sent_in(size: u64, count: u64) -> Option<u64> {
+    if size == 0 || count == 0 {
+        return None;
+    }
+    let mut usual = 0;
+    let mut next = 0;
+    while next < USUAL.len() {
+        if usual == 0 && is_cut(size, count, USUAL[next]) {
+            usual = USUAL[next];
+        }
+        next += 1;
+    }
+    if usual > 0 {
+        return Some(usual);
+    }
+    let least = (size - 1) / count;
+    if least > u64::MAX - MIB {
+        return None;
+    }
+    let part = (least / MIB + 1) * MIB;
+    if is_cut(size, count, part) {
+        Some(part)
+    } else {
+        None
+    }
+}
+
 /// Which way a file goes to a store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Way {
@@ -237,6 +293,31 @@ mod tests {
                 assert_eq!(next, chunks);
                 assert_eq!(cut.chunks_of(cut.count()), (chunks, chunks));
             }
+        }
+    }
+
+    #[test]
+    fn the_size_of_the_parts_is_found_from_how_many_there_are() {
+        for (size, count, part) in [
+            (9 * MIB, 2, Some(8 * MIB)),
+            (1024 * MIB, 128, Some(8 * MIB)),
+            (1024 * MIB, 205, Some(5 * MIB)),
+            (1024 * MIB + 1, 69, Some(15 * MIB)),
+            (1024 * MIB, 21, Some(50 * MIB)),
+            (1024 * MIB, 11, Some(100 * MIB)),
+            // As mux cuts 1 TiB, and rclone a file of 60 GiB.
+            (1024 * 1024 * MIB, 9987, Some(105 * MIB)),
+            (60 * 1024 * MIB, 8778, Some(7 * MIB)),
+            // In one part, which may have been larger than the object.
+            (3, 1, Some(8 * MIB)),
+            (700 * MIB, 1, Some(700 * MIB)),
+            (u64::MAX, 1, None),
+            // Parts of a MB, and none at all.
+            (1_000_000_000, 1000, None),
+            (0, 1, None),
+            (5, 0, None),
+        ] {
+            assert_eq!(sent_in(size, count), part, "{size} in {count}");
         }
     }
 
