@@ -290,4 +290,19 @@ structure schedule.Schedule where
   chunks : alloc.vec.Vec schedule.ChunkState
   remaining : Std.U64
 
+/-- [model::sealed::Run]
+    Source: 'crates/model/src/sealed.rs', lines 35:0-42:1
+    Visibility: public -/
+structure sealed.Run where
+  first : Std.U64
+  count : Std.U64
+  skip : Std.U64
+
+/-- [model::sealed::Range]
+    Source: 'crates/model/src/sealed.rs', lines 46:0-51:1
+    Visibility: public -/
+structure sealed.Range where
+  offset : Std.U64
+  len : Std.U64
+
 end model

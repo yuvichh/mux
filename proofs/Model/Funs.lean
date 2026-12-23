@@ -4364,4 +4364,295 @@ def schedule.Schedule.settle
     else ok (false, self)
   else ok (false, self)
 
+/-- [model::sealed::HEADER]
+    Source: 'crates/model/src/sealed.rs', lines 16:0-16:27
+    Visibility: public -/
+@[global_simps, irreducible] def sealed.HEADER : Std.U64 := 32#u64
+
+/-- [model::sealed::BLOCK]
+    Source: 'crates/model/src/sealed.rs', lines 19:0-19:30
+    Visibility: public -/
+@[global_simps, irreducible] def sealed.BLOCK : Std.U64 := 65536#u64
+
+/-- [model::sealed::TAG]
+    Source: 'crates/model/src/sealed.rs', lines 22:0-22:24
+    Visibility: public -/
+@[global_simps, irreducible] def sealed.TAG : Std.U64 := 16#u64
+
+/-- [model::sealed::SEALED_BLOCK]
+    Source: 'crates/model/src/sealed.rs', lines 26:0-26:37
+    Visibility: public -/
+@[global_simps, irreducible] def sealed.SEALED_BLOCK : Std.U64 := 65552#u64
+
+/-- [model::sealed::LARGEST]
+    Source: 'crates/model/src/sealed.rs', lines 30:0-30:51
+    Visibility: public -/
+@[global_simps, irreducible]
+def sealed.LARGEST : Std.U64 := 4611686018427387904#u64
+
+/-- [model::sealed::{impl core::clone::Clone for model::sealed::Run}::clone]:
+    Source: 'crates/model/src/sealed.rs', lines 34:9-34:14
+    Visibility: public -/
+def sealed.Run.Insts.CoreCloneClone.clone
+  (self : sealed.Run) : Result sealed.Run := do
+  ok self
+
+/-- Trait implementation: [model::sealed::{impl core::clone::Clone for model::sealed::Run}]
+    Source: 'crates/model/src/sealed.rs', lines 34:9-34:14 -/
+@[reducible]
+def sealed.Run.Insts.CoreCloneClone : core.clone.Clone sealed.Run := {
+  clone := sealed.Run.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::sealed::{impl core::marker::Copy for model::sealed::Run}]
+    Source: 'crates/model/src/sealed.rs', lines 34:16-34:20 -/
+@[reducible]
+def sealed.Run.Insts.CoreMarkerCopy : core.marker.Copy sealed.Run := {
+  cloneInst := sealed.Run.Insts.CoreCloneClone
+}
+
+/-- [model::sealed::{impl core::fmt::Debug for model::sealed::Run}::fmt]:
+    Source: 'crates/model/src/sealed.rs', lines 34:22-34:27
+    Visibility: public -/
+def sealed.Run.Insts.CoreFmtDebug.fmt
+  (self : sealed.Run) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU64 self.first
+  let dyn1 := Dyn.mk _ core.fmt.DebugU64 self.count
+  let dyn2 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self.skip
+  core.fmt.Formatter.debug_struct_field3_finish f (toStr "Run") (toStr "first")
+    dyn (toStr "count") dyn1 (toStr "skip") dyn2
+
+/-- Trait implementation: [model::sealed::{impl core::fmt::Debug for model::sealed::Run}]
+    Source: 'crates/model/src/sealed.rs', lines 34:22-34:27 -/
+@[reducible]
+def sealed.Run.Insts.CoreFmtDebug : core.fmt.Debug sealed.Run := {
+  fmt := sealed.Run.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::sealed::{impl core::marker::StructuralPartialEq for model::sealed::Run}]
+    Source: 'crates/model/src/sealed.rs', lines 34:29-34:38 -/
+@[reducible]
+def sealed.Run.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq sealed.Run := {
+}
+
+/-- [model::sealed::{impl core::cmp::PartialEq<model::sealed::Run> for model::sealed::Run}::eq]:
+    Source: 'crates/model/src/sealed.rs', lines 34:29-34:38
+    Visibility: public -/
+def sealed.Run.Insts.CoreCmpPartialEqRun.eq
+  (self : sealed.Run) (other : sealed.Run) : Result Bool := do
+  if self.first = other.first
+  then
+    if self.count = other.count
+    then ok (self.skip = other.skip)
+    else ok false
+  else ok false
+
+/-- Trait implementation: [model::sealed::{impl core::cmp::PartialEq<model::sealed::Run> for model::sealed::Run}]
+    Source: 'crates/model/src/sealed.rs', lines 34:29-34:38 -/
+@[reducible]
+def sealed.Run.Insts.CoreCmpPartialEqRun : core.cmp.PartialEq sealed.Run
+  sealed.Run := {
+  eq := sealed.Run.Insts.CoreCmpPartialEqRun.eq
+}
+
+/-- [model::sealed::{impl core::cmp::Eq for model::sealed::Run}::assert_fields_are_eq]:
+    Source: 'crates/model/src/sealed.rs', lines 34:40-34:42
+    Visibility: public -/
+def sealed.Run.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : sealed.Run) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::sealed::{impl core::cmp::Eq for model::sealed::Run}]
+    Source: 'crates/model/src/sealed.rs', lines 34:40-34:42 -/
+@[reducible]
+def sealed.Run.Insts.CoreCmpEq : core.cmp.Eq sealed.Run := {
+  partialEqInst := sealed.Run.Insts.CoreCmpPartialEqRun
+  assert_fields_are_eq := sealed.Run.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::sealed::{impl core::clone::Clone for model::sealed::Range}::clone]:
+    Source: 'crates/model/src/sealed.rs', lines 45:9-45:14
+    Visibility: public -/
+def sealed.Range.Insts.CoreCloneClone.clone
+  (self : sealed.Range) : Result sealed.Range := do
+  ok self
+
+/-- Trait implementation: [model::sealed::{impl core::clone::Clone for model::sealed::Range}]
+    Source: 'crates/model/src/sealed.rs', lines 45:9-45:14 -/
+@[reducible]
+def sealed.Range.Insts.CoreCloneClone : core.clone.Clone sealed.Range := {
+  clone := sealed.Range.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::sealed::{impl core::marker::Copy for model::sealed::Range}]
+    Source: 'crates/model/src/sealed.rs', lines 45:16-45:20 -/
+@[reducible]
+def sealed.Range.Insts.CoreMarkerCopy : core.marker.Copy sealed.Range := {
+  cloneInst := sealed.Range.Insts.CoreCloneClone
+}
+
+/-- [model::sealed::{impl core::fmt::Debug for model::sealed::Range}::fmt]:
+    Source: 'crates/model/src/sealed.rs', lines 45:22-45:27
+    Visibility: public -/
+def sealed.Range.Insts.CoreFmtDebug.fmt
+  (self : sealed.Range) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU64 self.offset
+  let dyn1 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self.len
+  core.fmt.Formatter.debug_struct_field2_finish f (toStr "Range") (toStr
+    "offset") dyn (toStr "len") dyn1
+
+/-- Trait implementation: [model::sealed::{impl core::fmt::Debug for model::sealed::Range}]
+    Source: 'crates/model/src/sealed.rs', lines 45:22-45:27 -/
+@[reducible]
+def sealed.Range.Insts.CoreFmtDebug : core.fmt.Debug sealed.Range := {
+  fmt := sealed.Range.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::sealed::{impl core::marker::StructuralPartialEq for model::sealed::Range}]
+    Source: 'crates/model/src/sealed.rs', lines 45:29-45:38 -/
+@[reducible]
+def sealed.Range.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq sealed.Range := {
+}
+
+/-- [model::sealed::{impl core::cmp::PartialEq<model::sealed::Range> for model::sealed::Range}::eq]:
+    Source: 'crates/model/src/sealed.rs', lines 45:29-45:38
+    Visibility: public -/
+def sealed.Range.Insts.CoreCmpPartialEqRange.eq
+  (self : sealed.Range) (other : sealed.Range) : Result Bool := do
+  if self.offset = other.offset
+  then ok (self.len = other.len)
+  else ok false
+
+/-- Trait implementation: [model::sealed::{impl core::cmp::PartialEq<model::sealed::Range> for model::sealed::Range}]
+    Source: 'crates/model/src/sealed.rs', lines 45:29-45:38 -/
+@[reducible]
+def sealed.Range.Insts.CoreCmpPartialEqRange : core.cmp.PartialEq sealed.Range
+  sealed.Range := {
+  eq := sealed.Range.Insts.CoreCmpPartialEqRange.eq
+}
+
+/-- [model::sealed::{impl core::cmp::Eq for model::sealed::Range}::assert_fields_are_eq]:
+    Source: 'crates/model/src/sealed.rs', lines 45:40-45:42
+    Visibility: public -/
+def sealed.Range.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : sealed.Range) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::sealed::{impl core::cmp::Eq for model::sealed::Range}]
+    Source: 'crates/model/src/sealed.rs', lines 45:40-45:42 -/
+@[reducible]
+def sealed.Range.Insts.CoreCmpEq : core.cmp.Eq sealed.Range := {
+  partialEqInst := sealed.Range.Insts.CoreCmpPartialEqRange
+  assert_fields_are_eq := sealed.Range.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::sealed::sealed_size]:
+    Source: 'crates/model/src/sealed.rs', lines 55:0-66:1
+    Visibility: public -/
+def sealed.sealed_size (size : Std.U64) : Result (Option Std.U64) := do
+  if size > sealed.LARGEST
+  then ok none
+  else
+    let i ← size / sealed.BLOCK
+    let blocks ← i * sealed.SEALED_BLOCK
+    let rest ← size % sealed.BLOCK
+    if rest = 0#u64
+    then let i1 ← sealed.HEADER + blocks
+         ok (some i1)
+    else
+      let i1 ← sealed.HEADER + blocks
+      let i2 ← i1 + rest
+      let i3 ← i2 + sealed.TAG
+      ok (some i3)
+
+/-- [model::sealed::opened_size]:
+    Source: 'crates/model/src/sealed.rs', lines 70:0-85:1
+    Visibility: public -/
+def sealed.opened_size (encrypted : Std.U64) : Result (Option Std.U64) := do
+  if encrypted < sealed.HEADER
+  then ok none
+  else
+    let blocks ← encrypted - sealed.HEADER
+    let whole ← blocks / sealed.SEALED_BLOCK
+    let rest ← blocks % sealed.SEALED_BLOCK
+    if rest = 0#u64
+    then
+      let size ← whole * sealed.BLOCK
+      if size > sealed.LARGEST
+      then ok none
+      else ok (some size)
+    else
+      if rest <= sealed.TAG
+      then ok none
+      else
+        let i ← whole * sealed.BLOCK
+        let i1 ← rest - sealed.TAG
+        let size ← i + i1
+        if size > sealed.LARGEST
+        then ok none
+        else ok (some size)
+
+/-- [model::sealed::run_of]:
+    Source: 'crates/model/src/sealed.rs', lines 89:0-97:1 -/
+def sealed.run_of
+  (range : sealed.Range) (block : Std.U64) : Result sealed.Run := do
+  let first ← range.offset / block
+  let i ← range.len - 1#u64
+  let i1 ← range.offset + i
+  let last ← i1 / block
+  let i2 ← last - first
+  let i3 ← i2 + 1#u64
+  let i4 ← range.offset % block
+  ok { first, count := i3, skip := i4 }
+
+/-- [model::sealed::blocks_of]:
+    Source: 'crates/model/src/sealed.rs', lines 100:0-102:1
+    Visibility: public -/
+def sealed.blocks_of (range : sealed.Range) : Result sealed.Run := do
+  sealed.run_of range sealed.BLOCK
+
+/-- [model::sealed::blocks_of_sealed]:
+    Source: 'crates/model/src/sealed.rs', lines 106:0-108:1
+    Visibility: public -/
+def sealed.blocks_of_sealed (range : sealed.Range) : Result sealed.Run := do
+  sealed.run_of range sealed.SEALED_BLOCK
+
+/-- [model::sealed::range_of]:
+    Source: 'crates/model/src/sealed.rs', lines 112:0-126:1 -/
+def sealed.range_of
+  (run : sealed.Run) (block : Std.U64) («end» : Std.U64) :
+  Result sealed.Range
+  := do
+  let offset ← run.first * block
+  let i ← run.first + run.count
+  let after ← i * block
+  if after < «end»
+  then let i1 ← after - offset
+       ok { offset, len := i1 }
+  else let i1 ← «end» - offset
+       ok { offset, len := i1 }
+
+/-- [model::sealed::held_by]:
+    Source: 'crates/model/src/sealed.rs', lines 130:0-132:1
+    Visibility: public -/
+def sealed.held_by
+  (run : sealed.Run) (size : Std.U64) : Result sealed.Range := do
+  sealed.range_of run sealed.BLOCK size
+
+/-- [model::sealed::sealed_in]:
+    Source: 'crates/model/src/sealed.rs', lines 136:0-142:1
+    Visibility: public -/
+def sealed.sealed_in
+  (run : sealed.Run) (encrypted : Std.U64) : Result sealed.Range := do
+  let i ← encrypted - sealed.HEADER
+  let blocks ← sealed.range_of run sealed.SEALED_BLOCK i
+  let i1 ← sealed.HEADER + blocks.offset
+  ok { blocks with offset := i1 }
+
 end model

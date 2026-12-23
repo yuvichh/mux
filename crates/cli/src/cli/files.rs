@@ -6,6 +6,7 @@ use super::{
     filters,
     tell::{self, Line, output_error, report},
     ui,
+    vault::Vault,
 };
 use anyhow::{Context, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -310,7 +311,7 @@ pub(super) async fn mount(
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         let target = mux::store::mount::mount_point(folder)?;
-        let location = mux::locate(place)?;
+        let (location, _) = Vault::behind(&mux::locate(place)?)?;
         if let mux::Location::Local(source) = &location
             && target.starts_with(Path::new(source).canonicalize()?)
         {

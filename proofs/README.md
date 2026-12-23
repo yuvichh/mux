@@ -38,6 +38,13 @@ file has, a part never reaches past the end, and a client that wants the
 rest of a version that is gone is never sent a part of another. Reading
 the headers and comparing the versions they name is tested.
 
+`Model/Sealed.lean` proves where the bytes of a file are in its encrypted
+form. Two sizes never have encrypted forms of one size, so a file whose end
+is missing anywhere but between two blocks is found out by its size. The
+blocks read for a range of either form are blocks the file has, and hold all
+of the range. That the encryption itself is that of rclone is tested against
+what rclone wrote.
+
 `Model/HardLink.lean` proves exactly when each row of the version 2
 hard-link table is accepted. Both entry indices are in bounds, the target
 is earlier and is not the root, and the alias follows the previous alias.

@@ -7,6 +7,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::fmt;
 use core::str::FromStr;
 
 /// A pattern for one entry, relative to the folder that was named.
@@ -187,12 +188,26 @@ impl Constraints {
     }
 }
 
+/// What the entries of a listing are called by the person who wrote the
+/// rules, where that is not what the listing calls them: in an encrypted
+/// place, every name and size is another one there.
+pub trait Names: fmt::Debug + Send + Sync {
+    /// What a person calls `path`. `None` for what is not theirs, which is
+    /// then left out of the listing whatever the rules are.
+    fn path(&self, path: &str, directory: bool) -> Option<String>;
+
+    /// The size a person knows a file of `size` bytes by. `None` if it can
+    /// not be told, and then no rule about sizes leaves the file out.
+    fn size(&self, size: u64) -> Option<u64>;
+}
+
 #[derive(Clone, Debug, Default)]
 struct RuleSet {
     patterns: Vec<(Action, Pattern)>,
     bounds: Constraints,
     ancestors: BTreeSet<String>,
     protected: BTreeSet<String>,
+    names: Option<Arc<dyn Names>>,
 }
 
 /// Rules in command-line order, plus optional size, age and file-list
@@ -225,7 +240,17 @@ impl Rules {
             bounds: constraints,
             ancestors,
             protected: BTreeSet::new(),
+            names: None,
         })))
+    }
+
+    /// These rules for a listing that calls things by other names than the
+    /// rules do.
+    #[must_use]
+    pub fn through(self, names: Arc<dyn Names>) -> Self {
+        let mut set = self.0.map_or_else(RuleSet::default, Arc::unwrap_or_clone);
+        set.names = Some(names);
+        Self(Some(Arc::new(set)))
     }
 
     /// Whether this walk is completely unfiltered.
@@ -248,6 +273,17 @@ impl Rules {
     pub fn excludes(&self, path: &str, directory: bool) -> bool {
         let Some(set) = &self.0 else {
             return false;
+        };
+        let known_as;
+        let path = match &set.names {
+            None => path,
+            Some(names) => match names.path(path, directory) {
+                None => return true,
+                Some(other) => {
+                    known_as = other;
+                    &known_as
+                }
+            },
         };
         if !set.protected.is_empty() && set.protected.contains(&path.to_lowercase()) {
             return true;
@@ -274,13 +310,18 @@ impl Rules {
 
     /// Check size and modification-time bounds for a regular file.
     pub fn excludes_file(&self, size: u64, modified: Option<Timestamp>) -> bool {
-        let Some(set) = self.0.as_ref().map(|rules| &rules.bounds) else {
+        let Some(rules) = &self.0 else {
             return false;
         };
-        if set.min_size.is_some_and(|min| size < min) {
-            return true;
-        }
-        if set.max_size.is_some_and(|max| size > max) {
+        let set = &rules.bounds;
+        let size = match &rules.names {
+            Some(names) => names.size(size),
+            None => Some(size),
+        };
+        if let Some(size) = size
+            && (set.min_size.is_some_and(|min| size < min)
+                || set.max_size.is_some_and(|max| size > max))
+        {
             return true;
         }
         if let Some(after) = set.modified_after

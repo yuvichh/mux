@@ -128,6 +128,17 @@ mux serve gdrive://Films
 MUX_SERVE_LOGIN=ann:secret mux serve ./photos --address :8080
 ```
 
+[Encrypt a folder](docs/commands.md#encrypted-places) before it leaves this
+machine, wherever it is kept. The format is that of `rclone crypt`, so each
+reads what the other wrote.
+
+```sh
+export MUX_CRYPT_PASSWORD='a long sentence only you know'
+mux cp ./photos crypt:gdrive://Backup
+mux ls crypt:gdrive://Backup
+mux cp crypt:gdrive://Backup//photos/2026 ./restored/
+```
+
 ## Copy from and to cloud storage in 0.5.0
 
 Amazon S3 and the stores that speak as it does, Google Cloud Storage and

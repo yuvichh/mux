@@ -9,7 +9,7 @@ use libfuzzer_sys::fuzz_target;
 use model::location::{Location, Protocol};
 
 /// A build with every protocol the model has a rule for.
-const EVERY: [Protocol; 15] = [
+const EVERY: [Protocol; 16] = [
     protocol("file", true, true),
     protocol("http", true, false),
     protocol("https", true, false),
@@ -25,6 +25,7 @@ const EVERY: [Protocol; 15] = [
     protocol("webdav", true, true),
     protocol("hf", true, false),
     protocol("oci", true, false),
+    protocol("crypt", true, true),
 ];
 
 const fn protocol(scheme: &'static str, reads: bool, writes: bool) -> Protocol {

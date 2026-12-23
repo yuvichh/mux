@@ -8,6 +8,7 @@ use super::cp::{self, Shown};
 use super::exit::misuse;
 use super::tell::{self, Line};
 use super::ui;
+use super::vault::Vault;
 use anyhow::{Context, bail};
 use mux::Location;
 use mux::artifact::Tree;
@@ -16,9 +17,12 @@ use mux::filter::{Rules, Selection};
 use mux::mirror::Step;
 use mux::mirror::pair::Policy;
 use mux::mirror::reconcile::Conflict;
+use mux::place::Source;
 use mux::sync::{Input, Looked, Options};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How `--two-way` handles a conflicting edit or delete-vs-edit.
@@ -112,6 +116,10 @@ pub(super) struct Args {
 
     #[command(flatten)]
     links: super::Links,
+
+    /// What encrypts the destination, if it is an encrypted place.
+    #[arg(skip)]
+    vault: Option<Vault>,
 }
 
 #[derive(clap::Args, Clone)]
@@ -187,6 +195,11 @@ pub(super) async fn run(args: &Args, json: bool, key: Option<&Path>) -> anyhow::
         .canonicalize()
         .with_context(|| format!("Cannot watch {path}. Check the source path and permissions."))?;
     let destination = mux::locate(&args.destination)?;
+    if matches!(destination, Location::Crypt(_)) {
+        return misuse(
+            "Remove --watch to sync to an encrypted place, and run the sync again after changes.",
+        );
+    }
     let mut watched = args.clone();
     // Edits in the same second can have the same length and timestamp.
     if !watched.compare.size_only {
@@ -245,30 +258,22 @@ async fn from_source(
         );
     }
     let destination = mux::locate(&args.destination)?;
+    if matches!(destination, Location::Crypt(_)) || args.pair.two_way {
+        refused_by_a_vault(args, &source, &destination)?;
+    }
+    let (destination, vault) = Vault::behind(&destination)?;
+    let args = &Args {
+        vault,
+        ..args.clone()
+    };
     if !args.links.preserve.is_empty()
-        && (!matches!(destination, Location::Local(_))
+        && (args.vault.is_some()
+            || !matches!(destination, Location::Local(_))
             || !matches!(source, Location::Local(_) | Location::Ticket(_)))
     {
         return misuse("Use --preserve with a local folder or ticket and a local destination.");
     }
-    if let Some(raw) = &args.care.backup_dir {
-        mux::sync::check_backup(&source, &destination, raw)?;
-    }
-    if let (Location::Cloud(from), Location::Cloud(to)) = (&source, &destination)
-        && from.scheme == to.scheme
-        && from.bucket == to.bucket
-        && mux::mirror::overlap(&from.path, &to.path)
-    {
-        return misuse(
-            "Cloud sync requires separate source and destination paths. Choose a non-overlapping folder.",
-        );
-    }
-    if let (Location::Remote(from), Location::Remote(to)) = (&source, &destination)
-        && from.host == to.host
-        && from.port == to.port
-    {
-        return misuse("For sync on a single SSH host, run mux there with two local paths.");
-    }
+    check_apart(args, &Vault::behind(&source)?.0, &destination)?;
     if args.pair.two_way {
         if args.compare.size_only || args.compare.update || args.compare.ignore_existing {
             return misuse(
@@ -309,14 +314,27 @@ async fn from_source(
         cp::Listing::Available
     };
     let mut selection = args.links.selection(&rules)?;
-    let sources = cp::sync_filtered(&source, inside.as_deref(), listing, &mut selection, json)
+    // The other side is looked at meanwhile: it can be far away.
+    let fits = args
+        .vault
+        .clone()
+        .map(|vault| tokio::spawn(async move { vault.fits().await }));
+    let mut sources = cp::sync_filtered(&source, inside.as_deref(), listing, &mut selection, json)
         .await
         .with_context(|| format!("cannot look at {source}"))?;
-    let protected = if args.care.delete_excluded {
+    let mut protected = if args.care.delete_excluded {
         Rules::default()
     } else {
         selection.destination_rules()
     };
+    if let Some(fits) = fits {
+        fits.await
+            .context("looking at the encrypted folder was cut short")??;
+    }
+    if let Some(vault) = &args.vault {
+        sources = sealed(args, vault, sources).await?;
+        protected = vault.rules(&protected);
+    }
     direction(
         args,
         json,
@@ -326,6 +344,96 @@ async fn from_source(
     )
     .await?;
     Ok(())
+}
+
+/// Refuses what a sync with an encrypted place has no way to do.
+fn refused_by_a_vault(
+    args: &Args,
+    source: &Location,
+    destination: &Location,
+) -> anyhow::Result<()> {
+    if args.pair.two_way {
+        if !matches!(
+            (source, destination),
+            (Location::Crypt(_), _) | (_, Location::Crypt(_))
+        ) {
+            return Ok(());
+        }
+        return misuse(
+            "Remove --two-way. An encrypted place is synced in one direction: run one sync from \
+             it, or one to it.",
+        );
+    }
+    if matches!(source, Location::Ticket(_)) {
+        return misuse(
+            "Copy what the ticket names to a folder on this machine, and sync that to the \
+             encrypted place.",
+        );
+    }
+    if args.compare.checksum {
+        return misuse(if matches!(source, Location::Hub(_) | Location::Image(_)) {
+            "Add --size-only. This source does not say when a file was changed, and the encrypted \
+             files have other bytes than it has."
+        } else {
+            "Remove --checksum. The encrypted files have other bytes than the source, so files \
+             are compared by size and time."
+        });
+    }
+    if args.care.backup_dir.is_some() || args.care.suffix.is_some() {
+        return misuse(
+            "Remove --backup-dir and --suffix. What a sync replaces or removes in an encrypted \
+             place is kept in its `.mux-trash`, encrypted.",
+        );
+    }
+    Ok(())
+}
+
+/// Refuses places that overlap. For an encrypted one that is where it is
+/// on disk, on another machine or in a store.
+fn check_apart(args: &Args, source: &Location, destination: &Location) -> anyhow::Result<()> {
+    if let Some(raw) = &args.care.backup_dir {
+        mux::sync::check_backup(source, destination, raw)?;
+    }
+    if let (Location::Cloud(from), Location::Cloud(to)) = (source, destination)
+        && from.scheme == to.scheme
+        && from.bucket == to.bucket
+        && mux::mirror::overlap(&from.path, &to.path)
+    {
+        return misuse(
+            "Cloud sync requires separate source and destination paths. Choose a non-overlapping folder.",
+        );
+    }
+    if let (Location::Remote(from), Location::Remote(to)) = (source, destination)
+        && from.host == to.host
+        && from.port == to.port
+    {
+        return misuse("For sync on a single SSH host, run mux there with two local paths.");
+    }
+    Ok(())
+}
+
+/// `sources`, encrypted for the place in `vault` that is synced to.
+async fn sealed(
+    args: &Args,
+    vault: &Vault,
+    sources: Vec<Arc<dyn Source>>,
+) -> anyhow::Result<Vec<Arc<dyn Source>>> {
+    let sources = vault.seal(sources, args.delete).await?;
+    let described = match sources.first() {
+        Some(source) => source.describe().await?.entries,
+        None => Vec::new(),
+    };
+    let is_a_file = matches!(described.first(), Some((root, _)) if root.is_file());
+    // A file takes the place of what the destination names, and an
+    // encrypted folder is not to be replaced by one.
+    if vault.is_all_of_it() && is_a_file {
+        return misuse(format!(
+            "The source is a file. Name the file in the encrypted folder to sync it with, as \
+             `{}//NAME`, or use `mux cp`.",
+            args.destination.trim_end_matches('/')
+        ));
+    }
+    Ok(sources)
 }
 
 async fn direction(
@@ -454,6 +562,7 @@ async fn run_from(
     let options = options(args);
     let folder = to.parent().unwrap_or(Path::new("."));
     let showing = Shown::new(json, &args.source, &args.destination, folder);
+    showing.through(args.vault.as_ref());
     let synced = input
         .sync(to, &options, showing.observer(), |tree| {
             showing.copying(tree);
@@ -490,6 +599,7 @@ async fn to_remote(
     input: Input<'_>,
 ) -> anyhow::Result<BTreeMap<String, Vec<u8>>> {
     let showing = Shown::exact(json, &args.source, &args.destination);
+    showing.through(args.vault.as_ref());
     let result = input
         .to_remote(
             to,
@@ -513,7 +623,11 @@ async fn to_remote(
 }
 
 fn report(args: &Args, json: bool, synced: &mux::sync::Synced) -> anyhow::Result<()> {
-    let trash = synced.trash.as_deref().map(Path::to_string_lossy);
+    // What is in the trash of an encrypted place is encrypted, and can be
+    // read as one.
+    let before = if args.vault.is_some() { "crypt:" } else { "" };
+    let trash = synced.trash.as_deref();
+    let trash = trash.map(|trash| format!("{before}{}", trash.display()));
     let trash = trash.as_deref();
     let (fetched, kept) = synced
         .copied
@@ -562,8 +676,9 @@ fn path_of(tree: Option<&Tree>, entry: Option<usize>) -> Option<&str> {
     Some(tree?.entries().get(entry?)?.path.as_str())
 }
 
-fn say_steps(json: bool, looked: &Looked) {
+fn say_steps(vault: Option<&Vault>, json: bool, looked: &Looked) {
     let (plan, wanted, was) = (&looked.plan, &looked.wanted, looked.was.as_ref());
+    let mut steps = Vec::new();
     for planned in &plan.steps {
         if planned.step == Step::Keep {
             continue;
@@ -575,22 +690,51 @@ fn say_steps(json: bool, looked: &Looked) {
             None | Some("") => ".",
             Some(path) => path,
         };
-        let step = word(planned.step);
+        let known_as = vault.and_then(|vault| vault.plain(path));
+        let path = known_as.map_or(Cow::Borrowed(path), Cow::Owned);
+        steps.push((path, word(planned.step)));
+    }
+    if vault.is_some() {
+        // They are in the order of the encrypted names.
+        steps.sort();
+    }
+    for (path, step) in steps {
         if json {
-            tell::say(&Line::Step { step, path });
+            tell::say(&Line::Step { step, path: &path });
         } else {
             println!("{step}\t{path}");
         }
     }
 }
 
+/// Says what of the destination the rules leave alone, and what in an
+/// encrypted one is left as it is, since it cannot be read.
+fn say_excluded(args: &Args, json: bool, looked: &Looked) {
+    let Some(vault) = &args.vault else {
+        return super::filters::report(json, &args.destination, &looked.excluded);
+    };
+    let left_out = vault.sort(&looked.excluded);
+    super::filters::report(json, &args.destination, &left_out.by_the_rules);
+    let mut paths = left_out
+        .strange
+        .iter()
+        .filter(|path| !path.starts_with('.'));
+    let Some(first) = paths.next() else {
+        return;
+    };
+    eprintln!(
+        "note: left {} there as before, {first} for one: not encrypted with this password",
+        ui::plural(paths.count() + 1, "thing"),
+    );
+}
+
 /// Says what there was to do: a line for each path where there was
 /// something, and then how much of each.
 fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
     if !args.pair.two_way {
-        super::filters::report(json, &args.destination, &looked.excluded);
+        say_excluded(args, json, looked);
     }
-    say_steps(json, looked);
+    say_steps(args.vault.as_ref(), json, looked);
     let (plan, wanted) = (&looked.plan, &looked.wanted);
     let count = |step| plan.count(step);
     let bytes = plan.bytes(wanted);

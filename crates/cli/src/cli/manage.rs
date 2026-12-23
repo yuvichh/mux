@@ -6,6 +6,7 @@ use super::{
     filters,
     tell::{Line, report},
     ui,
+    vault::Vault,
 };
 use anyhow::{Context, bail};
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Timestamp, Tree};
@@ -113,6 +114,16 @@ async fn apply_each(places: &[String], op: SingleOp, json: bool) -> anyhow::Resu
         .map(|p| mux::locate(p))
         .collect::<Result<_, _>>()?;
     for (raw, loc) in places.iter().zip(&located) {
+        let (loc, vault) = &Vault::behind(loc)?;
+        if let Some(vault) = vault {
+            if matches!(op, SingleOp::Touch(_)) {
+                return misuse(format!(
+                    "`touch` cannot update {raw}: an encrypted file is never empty. `mux cp - \
+                     {raw}` writes what it is given."
+                ));
+            }
+            vault.fits().await?;
+        }
         match loc {
             Location::Local(path) => apply_local(raw, path, op)?,
             #[cfg(feature = "ssh")]
@@ -237,46 +248,112 @@ async fn remove_location(
     rules: &Rules,
     json: bool,
 ) -> anyhow::Result<()> {
+    let (loc, vault) = &Vault::behind(loc)?;
+    let vault = vault.as_ref();
+    let mut rules = rules.clone();
+    if let Some(vault) = vault {
+        vault.fits().await?;
+        rules = vault.rules(&rules);
+    }
+    let removal = Removal {
+        raw,
+        vault,
+        recursive,
+        dry_run,
+        rules: &rules,
+        json,
+    };
     match loc {
-        Location::Local(path) => remove_local(raw, path, recursive, dry_run, rules, json).await,
+        Location::Local(path) => remove_local(&removal, path).await,
         #[cfg(feature = "ssh")]
-        Location::Remote(remote) => remove_ssh(raw, remote, recursive, dry_run, rules, json).await,
+        Location::Remote(remote) => remove_ssh(&removal, remote).await,
         #[cfg(feature = "cloud")]
-        Location::Cloud(cloud) => remove_cloud(raw, cloud, recursive, dry_run, rules, json).await,
+        Location::Cloud(cloud) => remove_cloud(&removal, cloud).await,
         _ => misuse(format!(
             "`rm` cannot remove {raw}. Choose a local, SSH or cloud path."
         )),
     }
 }
 
-async fn remove_local(
-    raw: &str,
-    path: &str,
+/// One place to remove, as the command line has it.
+struct Removal<'a> {
+    raw: &'a str,
+    /// What the place is encrypted with, if it is.
+    vault: Option<&'a Vault>,
     recursive: bool,
     dry_run: bool,
-    rules: &Rules,
+    rules: &'a Rules,
     json: bool,
-) -> anyhow::Result<()> {
+}
+
+impl Removal<'_> {
+    /// Refuses a folder that is not to be removed with what is in it.
+    fn check_folder(&self) -> anyhow::Result<()> {
+        if self.recursive {
+            return Ok(());
+        }
+        misuse(format!(
+            "{} is a folder. Pass -r to remove it and its contents, or use `mux rmdir` for an \
+             empty folder.",
+            self.raw
+        ))
+    }
+
+    /// Says that the entry at `path` in the place is removed.
+    fn say(&self, path: &str) -> anyhow::Result<()> {
+        let shown = self.shown(path);
+        report(
+            self.json,
+            &Line::Removed {
+                path: &shown,
+                dry_run: self.dry_run,
+            },
+            format_args!("remove\t{shown}"),
+        )?;
+        Ok(())
+    }
+
+    /// The entry at `path` in the place, as it is written.
+    fn shown(&self, path: &str) -> String {
+        let base = self.raw.trim_end_matches(['/', std::path::MAIN_SEPARATOR]);
+        match self.vault {
+            _ if path.is_empty() => base.to_owned(),
+            Some(vault) => vault.below(path),
+            None => format!("{base}/{path}"),
+        }
+    }
+}
+
+/// Says what in the encrypted folder `raw` was left there, and so the
+/// folder.
+fn say_left(vault: Option<&Vault>, raw: &str, excluded: &BTreeSet<String>) {
+    let Some(vault) = vault else { return };
+    let left_out = vault.sort(excluded);
+    for (paths, why) in [
+        (left_out.strange, "not encrypted with this password"),
+        (left_out.unfinished, "a copy that was cut off"),
+    ] {
+        if let Some(first) = paths.first() {
+            let things = ui::plural(paths.len(), "thing");
+            eprintln!("note: left {things} in {raw}, {first} for one: {why}");
+        }
+    }
+}
+
+async fn remove_local(removal: &Removal<'_>, path: &str) -> anyhow::Result<()> {
+    let raw = removal.raw;
     let target = check_local_target(path)?;
     let meta =
         std::fs::symlink_metadata(&target).with_context(|| format!("Nothing is at {raw}"))?;
     if !meta.is_dir() {
-        report(
-            json,
-            &Line::Removed { path: raw, dry_run },
-            format_args!("remove\t{raw}"),
-        )?;
-        if !dry_run {
+        removal.say("")?;
+        if !removal.dry_run {
             std::fs::remove_file(&target).with_context(|| format!("Cannot remove {raw}"))?;
         }
         return Ok(());
     }
-    if !recursive {
-        return misuse(format!(
-            "{raw} is a folder. Pass -r to remove it and its contents, or use `mux rmdir` for an empty folder."
-        ));
-    }
-    let rules = rules.clone();
+    removal.check_folder()?;
+    let rules = removal.rules.clone();
     let scan_path = target.clone();
     let (scanned, selection) = tokio::task::spawn_blocking(move || {
         let mut selection = Selection::new(&rules);
@@ -285,42 +362,13 @@ async fn remove_local(
     })
     .await
     .context("scanning folder was cut short")??;
-    remove_local_tree(
-        raw,
-        &target,
-        &scanned.tree,
-        &selection.excluded,
-        dry_run,
-        json,
-    )
-}
-
-fn remove_local_tree(
-    raw: &str,
-    root: &Path,
-    tree: &Tree,
-    excluded: &BTreeSet<String>,
-    dry_run: bool,
-    json: bool,
-) -> anyhow::Result<()> {
-    let base = raw.trim_end_matches(['/', std::path::MAIN_SEPARATOR]);
-    for idx in removable(tree, excluded, true) {
+    let tree = &scanned.tree;
+    for idx in removable(tree, &selection.excluded, true) {
         let entry = &tree.entries()[idx];
-        let shown = if entry.path.is_empty() {
-            base.to_owned()
-        } else {
-            format!("{base}/{}", entry.path)
-        };
-        report(
-            json,
-            &Line::Removed {
-                path: &shown,
-                dry_run,
-            },
-            format_args!("remove\t{shown}"),
-        )?;
-        if !dry_run {
-            let mut on_disk = root.to_owned();
+        removal.say(&entry.path)?;
+        if !removal.dry_run {
+            let shown = removal.shown(&entry.path);
+            let mut on_disk = target.clone();
             if !entry.path.is_empty() {
                 on_disk.extend(entry.path.split('/'));
             }
@@ -332,50 +380,29 @@ fn remove_local_tree(
             }
         }
     }
+    say_left(removal.vault, removal.raw, &selection.excluded);
     Ok(())
 }
 
 #[cfg(feature = "ssh")]
-async fn remove_ssh(
-    raw: &str,
-    remote: &mux::Remote,
-    recursive: bool,
-    dry_run: bool,
-    rules: &Rules,
-    json: bool,
-) -> anyhow::Result<()> {
+async fn remove_ssh(removal: &Removal<'_>, remote: &mux::Remote) -> anyhow::Result<()> {
     let trimmed = remote.path.trim_end_matches('/');
     if trimmed.is_empty() {
         return misuse("Refusing to remove the SSH home or root directory. Give a named path.");
     }
     let machine = mux::ssh::Machine::reach(&remote.host, remote.port, &cp::how_to_reach()).await?;
-    let mut selection = Selection::new(rules);
+    let mut selection = Selection::new(removal.rules);
     let inventory = machine.inventory_filtered(trimmed, &mut selection).await?;
     let Some(tree) = inventory.tree() else {
-        bail!("Nothing is at {raw}.");
+        bail!("Nothing is at {}.", removal.raw);
     };
-    if !tree.is_file() && !recursive {
-        return misuse(format!(
-            "{raw} is a folder. Pass -r to remove it and its contents, or use `mux rmdir` for an empty folder."
-        ));
+    if !tree.is_file() {
+        removal.check_folder()?;
     }
-    let base = raw.trim_end_matches('/');
     for idx in removable(tree, &selection.excluded, true) {
         let entry = &tree.entries()[idx];
-        let shown = if entry.path.is_empty() {
-            base.to_owned()
-        } else {
-            format!("{base}/{}", entry.path)
-        };
-        report(
-            json,
-            &Line::Removed {
-                path: &shown,
-                dry_run,
-            },
-            format_args!("remove\t{shown}"),
-        )?;
-        if !dry_run {
+        removal.say(&entry.path)?;
+        if !removal.dry_run {
             if idx == 0 {
                 inventory.remove_root().await?;
             } else {
@@ -383,18 +410,13 @@ async fn remove_ssh(
             }
         }
     }
+    say_left(removal.vault, removal.raw, &selection.excluded);
     Ok(())
 }
 
 #[cfg(feature = "cloud")]
-async fn remove_cloud(
-    raw: &str,
-    cloud: &mux::Cloud,
-    recursive: bool,
-    dry_run: bool,
-    rules: &Rules,
-    json: bool,
-) -> anyhow::Result<()> {
+async fn remove_cloud(removal: &Removal<'_>, cloud: &mux::Cloud) -> anyhow::Result<()> {
+    let raw = removal.raw;
     let trimmed = cloud.path.trim_matches('/');
     if trimmed.is_empty() {
         return misuse(format!(
@@ -402,7 +424,7 @@ async fn remove_cloud(
         ));
     }
     let store = mux::cloud::Store::reach(cloud).await?;
-    let mut selection = Selection::new(rules);
+    let mut selection = Selection::new(removal.rules);
     let name = trimmed.rsplit('/').next().unwrap_or("root");
     let inventory = store
         .inventory_filtered(trimmed, name, &mut selection)
@@ -410,37 +432,22 @@ async fn remove_cloud(
     let Some(tree) = inventory.tree() else {
         bail!("Nothing is at {raw}.");
     };
-    if !tree.is_file() && !recursive {
-        return misuse(format!(
-            "{raw} is a folder. Pass -r to remove it and its contents, or use `mux rmdir` for an empty folder."
-        ));
+    if !tree.is_file() {
+        removal.check_folder()?;
     }
-    let base = raw.trim_end_matches('/');
     for idx in removable(tree, &selection.excluded, true) {
         let entry = &tree.entries()[idx];
         if !inventory.directories() && idx > 0 && entry.kind == EntryKind::Directory {
             continue;
         }
         if !inventory.directories() && idx == 0 && !tree.is_file() {
-            if !dry_run {
+            if !removal.dry_run {
                 inventory.remove_root(false).await?;
             }
             continue;
         }
-        let shown = if entry.path.is_empty() {
-            base.to_owned()
-        } else {
-            format!("{base}/{}", entry.path)
-        };
-        report(
-            json,
-            &Line::Removed {
-                path: &shown,
-                dry_run,
-            },
-            format_args!("remove\t{shown}"),
-        )?;
-        if !dry_run {
+        removal.say(&entry.path)?;
+        if !removal.dry_run {
             if idx == 0 {
                 inventory.remove_root(false).await?;
             } else {
@@ -450,6 +457,7 @@ async fn remove_cloud(
             }
         }
     }
+    say_left(removal.vault, removal.raw, &selection.excluded);
     Ok(())
 }
 
@@ -460,11 +468,11 @@ pub(super) async fn mv(args: &MvArgs, json: bool) -> anyhow::Result<()> {
     if from_raws.is_empty() {
         return misuse("Say what to move, and then where to move it.");
     }
-    let rules = args.filters.read()?;
+    let mut rules = args.filters.read()?;
     let to = mux::locate(to_raw)?;
     if !matches!(
         to,
-        Location::Local(_) | Location::Remote(_) | Location::Cloud(_)
+        Location::Local(_) | Location::Remote(_) | Location::Cloud(_) | Location::Crypt(_)
     ) {
         return misuse(format!(
             "`mv` cannot move into {to_raw}. Choose a local, SSH or cloud destination."
@@ -477,47 +485,105 @@ pub(super) async fn mv(args: &MvArgs, json: bool) -> anyhow::Result<()> {
     for (raw, src) in from_raws.iter().zip(&sources) {
         if !matches!(
             src,
-            Location::Local(_) | Location::Remote(_) | Location::Cloud(_)
+            Location::Local(_) | Location::Remote(_) | Location::Cloud(_) | Location::Crypt(_)
         ) {
             return misuse(format!(
                 "`mv` cannot move from {raw}. Choose a local, SSH or cloud source."
             ));
         }
+        if matches!(src, Location::Crypt(_)) != matches!(to, Location::Crypt(_)) {
+            return misuse(format!(
+                "`mv` does not encrypt or decrypt. Copy with `mux cp {raw} {to_raw}`, and then \
+                 remove {raw} with `mux rm`."
+            ));
+        }
+    }
+    // Both places have one password, so what is encrypted is moved as it is.
+    let (to, vault) = Vault::behind(&to)?;
+    let plain = rules.is_empty();
+    if let Some(vault) = &vault {
+        vault.fits().await?;
+        rules = vault.rules(&rules);
     }
     for (from_raw, src) in from_raws.iter().zip(&sources) {
-        if rules.is_empty()
-            && try_same_place_move(from_raw, src, to_raw, &to, args.dry_run, json).await?
-        {
+        let (src, from) = &Vault::behind(src)?;
+        if let Some(from) = from {
+            if from.is_all_of_it() {
+                return misuse(format!(
+                    "{from_raw} is all of an encrypted folder, whose own name is not encrypted. \
+                     Name something in it, or move the folder itself without `crypt:`."
+                ));
+            }
+            from.fits().await?;
+        }
+        let moving = Moving {
+            from_raw,
+            to_raw,
+            from: from.as_ref(),
+            vault: vault.as_ref(),
+            dry_run: args.dry_run,
+            json,
+        };
+        if plain && try_same_place_move(&moving, src, &to).await? {
             continue;
         }
-        move_across(from_raw, src, to_raw, &to, args, &rules, json).await?;
+        move_across(&moving, src, &to, args, &rules).await?;
     }
     Ok(())
 }
 
-async fn try_same_place_move(
-    from_raw: &str,
-    src: &Location,
-    to_raw: &str,
-    to: &Location,
+/// One thing to move, as the command line has it.
+struct Moving<'a> {
+    from_raw: &'a str,
+    to_raw: &'a str,
+    /// The encrypted places it is moved from and to, if they are encrypted.
+    from: Option<&'a Vault>,
+    vault: Option<&'a Vault>,
     dry_run: bool,
     json: bool,
+}
+
+impl Moving<'_> {
+    /// The place `real`, as the command line would name it.
+    fn shown(&self, real: &str) -> String {
+        self.vault
+            .map_or_else(|| real.to_owned(), |vault| vault.shown(real))
+    }
+
+    /// Says that `source` is moved, and is now at `destination`.
+    fn say(&self, source: &str, destination: &str) -> anyhow::Result<()> {
+        report(
+            self.json,
+            &Line::Moved {
+                source,
+                destination,
+                dry_run: self.dry_run,
+            },
+            format_args!("move\t{source}\t{destination}"),
+        )?;
+        Ok(())
+    }
+}
+
+async fn try_same_place_move(
+    moving: &Moving<'_>,
+    src: &Location,
+    to: &Location,
 ) -> anyhow::Result<bool> {
-    let _ = to_raw;
     match (src, to) {
         (Location::Local(src_str), Location::Local(dst_str)) => {
-            move_local_same(from_raw, src_str, dst_str, dry_run, json)
+            move_local_same(moving, src_str, dst_str)
         }
         #[cfg(feature = "ssh")]
         (Location::Remote(a), Location::Remote(b)) if a.host == b.host && a.port == b.port => {
-            move_ssh_same(from_raw, a, b, dry_run, json).await?;
+            move_ssh_same(moving, a, b).await?;
             Ok(true)
         }
         #[cfg(feature = "cloud")]
         (Location::Cloud(a), Location::Cloud(b))
             if a.scheme == b.scheme && a.bucket == b.bucket =>
         {
-            move_cloud_same(a, b, dry_run, json).await?;
+            move_cloud_same(moving, a, b).await?;
             Ok(true)
         }
         _ => Ok(false),
@@ -546,13 +612,8 @@ fn check_local_move_overlap(
     Ok(())
 }
 
-fn move_local_same(
-    from_raw: &str,
-    src_str: &str,
-    dst_str: &str,
-    dry_run: bool,
-    json: bool,
-) -> anyhow::Result<bool> {
+fn move_local_same(moving: &Moving<'_>, src_str: &str, dst_str: &str) -> anyhow::Result<bool> {
+    let from_raw = moving.from_raw;
     let src_path = check_local_target(src_str)?;
     if !src_path.exists() && std::fs::symlink_metadata(&src_path).is_err() {
         bail!("Nothing is at {from_raw}.");
@@ -568,17 +629,9 @@ fn move_local_same(
     };
     let dst_path = folder.join(&final_name);
     check_local_move_overlap(from_raw, &src_path, &dst_path, false)?;
-    let dst_shown = dst_path.to_string_lossy().into_owned();
-    if dry_run {
-        report(
-            json,
-            &Line::Moved {
-                source: from_raw,
-                destination: &dst_shown,
-                dry_run: true,
-            },
-            format_args!("move\t{from_raw}\t{dst_shown}"),
-        )?;
+    let dst_shown = moving.shown(&dst_path.to_string_lossy());
+    if moving.dry_run {
+        moving.say(from_raw, &dst_shown)?;
         return Ok(true);
     }
     if !folder.exists() {
@@ -587,15 +640,7 @@ fn move_local_same(
     }
     match std::fs::rename(&src_path, &dst_path) {
         Ok(()) => {
-            report(
-                json,
-                &Line::Moved {
-                    source: from_raw,
-                    destination: &dst_shown,
-                    dry_run: false,
-                },
-                format_args!("move\t{from_raw}\t{dst_shown}"),
-            )?;
+            moving.say(from_raw, &dst_shown)?;
             Ok(true)
         }
         Err(e) if is_cross_device(&e) => Ok(false),
@@ -605,12 +650,11 @@ fn move_local_same(
 
 #[cfg(feature = "ssh")]
 async fn move_ssh_same(
-    from_raw: &str,
+    moving: &Moving<'_>,
     a: &mux::Remote,
     b: &mux::Remote,
-    dry_run: bool,
-    json: bool,
 ) -> anyhow::Result<()> {
+    let from_raw = moving.from_raw;
     let machine = mux::ssh::Machine::reach(&a.host, a.port, &cp::how_to_reach()).await?;
     let src_path = a.path.trim_end_matches('/');
     let src_name = src_path
@@ -639,7 +683,7 @@ async fn move_ssh_same(
         ..b.clone()
     }
     .to_string();
-    if !dry_run {
+    if !moving.dry_run {
         if let Some((parent, _)) = dst_path.rsplit_once('/')
             && !parent.is_empty()
         {
@@ -647,24 +691,14 @@ async fn move_ssh_same(
         }
         machine.rename(src_path, &dst_path).await?;
     }
-    report(
-        json,
-        &Line::Moved {
-            source: from_raw,
-            destination: &dst_shown,
-            dry_run,
-        },
-        format_args!("move\t{from_raw}\t{dst_shown}"),
-    )?;
-    Ok(())
+    moving.say(from_raw, &moving.shown(&dst_shown))
 }
 
 #[cfg(feature = "cloud")]
 async fn move_cloud_same(
+    moving: &Moving<'_>,
     a: &mux::Cloud,
     b: &mux::Cloud,
-    dry_run: bool,
-    json: bool,
 ) -> anyhow::Result<()> {
     let store = mux::cloud::Store::reach(a).await?;
     let src_path = a.path.trim_matches('/');
@@ -684,17 +718,10 @@ async fn move_cloud_same(
     } else {
         b.path.trim_matches('/').to_owned()
     };
-    let pairs = store.move_path(src_path, &dst_path, dry_run).await?;
-    for (src_shown, dst_shown) in pairs {
-        report(
-            json,
-            &Line::Moved {
-                source: &src_shown,
-                destination: &dst_shown,
-                dry_run,
-            },
-            format_args!("move\t{src_shown}\t{dst_shown}"),
-        )?;
+    let pairs = store.move_path(src_path, &dst_path, moving.dry_run).await?;
+    for (src, dst) in pairs {
+        let src = moving.from.map_or(src.clone(), |vault| vault.shown(&src));
+        moving.say(&src, &moving.shown(&dst))?;
     }
     Ok(())
 }
@@ -762,14 +789,13 @@ fn check_cross_move_overlap(from_raw: &str, src: &Location, to: &Location) -> an
 }
 
 async fn move_across(
-    from_raw: &str,
+    moving: &Moving<'_>,
     src: &Location,
-    to_raw: &str,
     to: &Location,
     args: &MvArgs,
     rules: &Rules,
-    json: bool,
 ) -> anyhow::Result<()> {
+    let from_raw = moving.from_raw;
     check_cross_move_overlap(from_raw, src, to)?;
     let local_to = match to {
         Location::Local(p) => Some(p.as_str()),
@@ -780,17 +806,8 @@ async fn move_across(
         cp::read_sources(src, local_to, None, &[], Listing::Complete, &mut selection).await?;
     let planned = engine::plan(&sources, None, DEFAULT_CHUNK_SIZE).await?;
     let tree = planned.tree;
-    if args.dry_run {
-        report(
-            json,
-            &Line::Moved {
-                source: from_raw,
-                destination: to_raw,
-                dry_run: true,
-            },
-            format_args!("move\t{from_raw}\t{to_raw}"),
-        )?;
-        return Ok(());
+    if moving.dry_run {
+        return moving.say(from_raw, moving.to_raw);
     }
     let limits = engine::Options {
         requests_per_supplier: args.streams.max(1),
@@ -798,9 +815,9 @@ async fn move_across(
         bandwidth_limit: args.bwlimit,
         ..engine::Options::default()
     };
-    let (dst_shown, skipped_links) =
-        copy_for_move(from_raw, to_raw, to, sources, limits, json).await?;
+    let (dst_shown, skipped_links) = copy_for_move(moving, to, sources, limits).await?;
     let mut protected = selection.excluded;
+    say_left(moving.from, from_raw, &protected);
     if skipped_links > 0 {
         for entry in tree.entries() {
             if matches!(entry.kind, EntryKind::Symlink { .. }) {
@@ -813,16 +830,7 @@ async fn move_across(
         );
     }
     remove_moved_source(from_raw, src, &tree, &protected).await?;
-    report(
-        json,
-        &Line::Moved {
-            source: from_raw,
-            destination: &dst_shown,
-            dry_run: false,
-        },
-        format_args!("move\t{from_raw}\t{dst_shown}"),
-    )?;
-    Ok(())
+    moving.say(from_raw, &moving.shown(&dst_shown))
 }
 
 async fn run_move_copy<S, F>(
@@ -855,17 +863,17 @@ where
 }
 
 async fn copy_for_move(
-    from_raw: &str,
-    to_raw: &str,
+    moving: &Moving<'_>,
     to: &Location,
     sources: Vec<Arc<dyn mux::place::Source>>,
     limits: engine::Options,
-    json: bool,
 ) -> anyhow::Result<(String, usize)> {
+    let (from_raw, to_raw, json) = (moving.from_raw, moving.to_raw, moving.json);
     match to {
         Location::Local(dst) => {
             let (folder, name) = cp::destination(dst);
             let showing = Shown::new(json, from_raw, to_raw, &folder);
+            showing.through(moving.vault);
             let (copied, _) = run_move_copy(showing, sources, name, limits, |t| {
                 Folder::inside(t.clone(), &folder)
             })
@@ -891,6 +899,7 @@ async fn copy_for_move(
                 }
             };
             let showing = Shown::exact(json, from_raw, to_raw);
+            showing.through(moving.vault);
             let (copied, made) = run_move_copy(showing, sources, name, limits, |t| {
                 mux::ssh::RemoteFolder::inside(&machine, t.clone(), &dir)
             })
@@ -925,6 +934,7 @@ async fn copy_for_move(
                 (d.to_owned(), Some(n.to_owned()))
             };
             let showing = Shown::exact(json, from_raw, to_raw);
+            showing.through(moving.vault);
             let (copied, made) = run_move_copy(showing, sources, name, limits, |t| {
                 mux::cloud::Stored::inside(&store, t.clone(), &dir, &staging)
             })

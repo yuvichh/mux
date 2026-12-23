@@ -53,6 +53,7 @@ crossbeam-epoch
 crossbeam-utils
 crunchy
 crypto-common
+crypto_secretbox
 ctr
 ctutils
 curve25519-dalek
@@ -217,6 +218,7 @@ pkcs1
 pkcs5
 pkcs8
 plist: x86_64-apple-darwin, aarch64-apple-darwin
+poly1305
 polyval
 portable-atomic
 postcard

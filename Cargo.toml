@@ -21,13 +21,17 @@ engine = { path = "crates/engine", version = "0.5.0" }
 web = { path = "crates/web", version = "0.5.0" }
 cloud = { path = "crates/cloud", version = "0.5.0" }
 ssh = { path = "crates/ssh", version = "0.5.0" }
+crypt = { path = "crates/crypt", version = "0.5.0" }
 peer = { path = "crates/peer", version = "0.5.0", default-features = false }
 
+aes = { version = "0.8", features = ["zeroize"] }
 anyhow = "1"
 base64 = "0.23"
 bytes = "1"
 blake3 = { version = "1.8", default-features = false }
 clap = { version = "4.5", features = ["derive", "env"] }
+crypto_secretbox = { version = "0.1", default-features = false, features = ["alloc", "salsa20"] }
+data-encoding = "2"
 dirs = "6"
 exacl = "0.13"
 futures-core = "0.3"
@@ -58,6 +62,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls-no-p
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-platform-verifier = "0.7"
+scrypt = { version = "0.11", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
 serde_json = "1"
 tempfile = "3"
@@ -66,6 +71,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
 xattr = "1.7"
+zeroize = "1"
 
 # Lints apply to every target of every crate. CI turns warnings into errors, so "warn" here
 # means "must be fixed before merging" while keeping local builds going.
@@ -103,6 +109,11 @@ cast_precision_loss = "allow"
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# Making keys of a password is slow by design. Without this the tests of
+# encrypted places take 25 s in place of 6.
+[profile.dev.package.scrypt]
+opt-level = 3
 
 # The instruction-count benchmarks run under Valgrind, which needs symbols to
 # tell where a benchmark starts and ends.

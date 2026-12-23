@@ -181,6 +181,7 @@ fn protocols_lists_what_this_build_can_use_and_needs_no_key() {
         let drives = ["gdrive", "dropbox", "onedrive", "webdav"];
         expected.extend(drives.map(|scheme| [scheme, "yes", "yes"]));
     }
+    expected.push(["crypt", "yes", "yes"]);
     assert_eq!(rows, expected);
     // Listing protocols is no reason to give this machine a key.
     assert!(!key.exists());

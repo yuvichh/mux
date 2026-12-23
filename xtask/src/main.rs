@@ -44,6 +44,7 @@ const PROVEN_MODULES: &[&str] = &[
     "crate::object",
     "crate::rolling",
     "crate::schedule",
+    "crate::sealed",
 ];
 
 /// The Aeneas release whose `charon` and `aeneas` produce the Lean code. It

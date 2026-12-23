@@ -1213,6 +1213,32 @@ The rolling loop is written in safe Rust. It is the first candidate for a
 version with `unsafe` or SIMD, if a link is fast enough for the scan to
 limit the transfer.
 
+## Encrypted places
+
+One file of 1 GiB that does not compress, copied on a RAM disk of a laptop
+(Apple M4) on 2026-12-23, with a release build and with rclone 1.76.1. Five runs
+of each, one after the other in turn, and every file that came back was
+compared with the first one.
+
+| Copy | Runs, in seconds | Median | CPU seconds |
+| --- | --- | ---: | ---: |
+| `mux cp FILE FOLDER/`, not encrypted | 0.26, 0.26, 0.26, 0.29, 0.41 | 0.26 s | 0.87 |
+| `mux cp FILE crypt:FOLDER` | 0.54, 0.54, 0.54, 0.55, 0.57 | 0.54 s | 3.29 |
+| `rclone copy FILE E:` | 4.60, 4.60, 4.61, 4.61, 4.73 | 4.61 s | 4.66 |
+| `mux cp crypt:FOLDER//FILE FOLDER/` | 0.55, 0.56, 0.59, 0.64, 1.02 | 0.59 s | 3.23 |
+| `rclone copy E:FILE FOLDER/` | 0.69, 0.70, 0.72, 0.79, 0.79 | 0.72 s | 2.16 |
+
+A GiB costs about 2.4 CPU seconds more when it is encrypted. The chunks of a
+copy are encrypted by several cores at once, so it still goes at 1.9 GiB/s,
+which is more than a disk or a network brings. Making the keys of the
+password takes 50 ms at the start of a command.
+
+rclone needs less CPU to decrypt. Its Salsa20 is written for the
+instructions of the processor, and the one here is plain Rust. On one core
+the `salsa20` crate does 1.12 GB/s, and a version that works on four blocks
+at a time did 1.90 GB/s. It was not kept: it is a cipher of our own to look
+after, and with several cores the crate is not what limits a copy.
+
 ## Method notes
 
 - Compare CPU seconds per GiB first. Wall time on a laptop moves with disk

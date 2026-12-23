@@ -3,7 +3,7 @@
 use model::Error;
 use model::access::Secret;
 use model::artifact::Hash;
-use model::location::{Cloud, Location, Protocol, Remote};
+use model::location::{Cloud, Crypt, Location, Protocol, Remote};
 use model::ticket::{NodeId, Ticket, TicketPeer, Whereabouts};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -11,7 +11,7 @@ use std::fmt::Write;
 use std::net::IpAddr;
 
 /// A build with every protocol the model has a rule for.
-const EVERY: [Protocol; 15] = [
+const EVERY: [Protocol; 16] = [
     protocol("hf", true, false),
     protocol("oci", true, false),
     protocol("file", true, true),
@@ -27,6 +27,7 @@ const EVERY: [Protocol; 15] = [
     protocol("dropbox", true, true),
     protocol("onedrive", true, true),
     protocol("webdav", true, true),
+    protocol("crypt", true, true),
 ];
 
 const fn protocol(scheme: &'static str, reads: bool, writes: bool) -> Protocol {
@@ -148,6 +149,30 @@ fn in_a_store() -> impl Strategy<Value = (String, Location)> {
     })
 }
 
+/// An encrypted folder of each kind there can be, with and without
+/// something in it.
+fn encrypted() -> impl Strategy<Value = (String, Location)> {
+    let folder = prop_oneof![
+        remote().prop_map(|(_, place)| place),
+        path().prop_map(Location::Local),
+        in_a_store().prop_map(|(_, place)| place),
+    ];
+    let folder = folder.prop_filter("a `//` ends the folder", |place| {
+        let text = place.to_string();
+        let start = text.find("://").map_or(0, |at| at + "://".len());
+        !text[start..].contains("//") && !text.ends_with('/') && !text.starts_with("~/")
+    });
+    let name = "[a-zA-Z0-9 _+=,-][a-zA-Z0-9 ._+=,-]{0,8}";
+    (folder, vec(name, 0..4), any::<bool>()).prop_map(|(root, names, as_folder)| {
+        let place = Location::Crypt(Crypt {
+            root: Box::new(root),
+            path: names.join("/"),
+            folder: as_folder || names.is_empty(),
+        });
+        (place.to_string(), place)
+    })
+}
+
 /// A `file:` URL, with the path it holds.
 fn file_url() -> impl Strategy<Value = (String, String)> {
     let authority = prop_oneof![Just("//"), Just("//localhost"), Just("")];
@@ -252,6 +277,7 @@ fn written() -> impl Strategy<Value = (String, Location)> {
         web_address().prop_map(|(url, kept)| (url, Location::Web(kept))),
         ticket().prop_map(|ticket| (ticket.to_string(), Location::Ticket(ticket))),
         in_a_store(),
+        encrypted(),
         "hf://(datasets/|spaces/)?owner/repo(@[a-z0-9]{1,6})?/[a-z]{1,7}".prop_map(|s| {
             let hub = parse(&s).unwrap();
             (s, hub)
@@ -278,6 +304,10 @@ fn near_location() -> impl Strategy<Value = String> {
         Just("mux://"),
         Just("peer:"),
         Just("s3://"),
+        Just("crypt:"),
+        Just("crypt:s3://"),
+        Just("crypt:host:"),
+        Just("crypt:file://"),
         Just("C:"),
         Just("host:"),
         Just("user@host:"),
@@ -286,6 +316,22 @@ fn near_location() -> impl Strategy<Value = String> {
         Just(""),
     ];
     (start, "[ -~%é\\x00]{0,60}").prop_map(|(start, tail)| format!("{start}{tail}"))
+}
+
+/// The scheme of the protocol that `place` belongs to.
+fn scheme(place: &Location) -> &str {
+    match place {
+        Location::Local(_) | Location::Pipe => "file",
+        Location::Web(url) if url.starts_with("https:") => "https",
+        Location::Web(_) => "http",
+        Location::Hub(_) => "hf",
+        Location::Image(_) => "oci",
+        Location::Ticket(_) => "mux",
+        Location::Remote(_) => "ssh",
+        Location::Cloud(place) => &place.scheme,
+        Location::Serve => "peer",
+        Location::Crypt(_) => "crypt",
+    }
 }
 
 proptest! {
@@ -338,26 +384,13 @@ proptest! {
     #[test]
     fn a_build_reads_only_what_it_lists((text, _) in written(), keep in vec(any::<bool>(), EVERY.len())) {
         let listed: Vec<Protocol> = EVERY.iter().zip(&keep).filter(|(_, keep)| **keep).map(|(p, _)| *p).collect();
-        let scheme = match parse(&text).unwrap() {
-            Location::Local(_) | Location::Pipe => "file",
-            Location::Web(url) if url.starts_with("https:") => "https",
-            Location::Web(_) => "http",
-            Location::Hub(_) => "hf",
-            Location::Image(_) => "oci",
-            Location::Ticket(_) => "mux",
-            Location::Remote(_) => "ssh",
-            Location::Cloud(place) => match place.scheme.as_str() {
-                "s3" => "s3",
-                "gs" => "gs",
-                "az" => "az",
-                "webdav" => "webdav",
-                "dropbox" => "dropbox",
-                "onedrive" => "onedrive",
-                _ => "gdrive",
-            },
-            Location::Serve => "peer",
+        let place = parse(&text).unwrap();
+        // An encrypted folder is in a place of some other kind.
+        let within = match &place {
+            Location::Crypt(place) => scheme(&place.root),
+            _ => scheme(&place),
         };
-        let has = listed.iter().any(|protocol| protocol.scheme == scheme);
-        prop_assert_eq!(Location::parse(&text, &listed).is_ok(), has);
+        let has = |scheme| listed.iter().any(|protocol| protocol.scheme == scheme);
+        prop_assert_eq!(Location::parse(&text, &listed).is_ok(), has(scheme(&place)) && has(within));
     }
 }

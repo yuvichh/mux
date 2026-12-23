@@ -318,6 +318,20 @@ pub(crate) async fn stat(operator: &Operator, key: &str) -> Result<Option<Metada
     }
 }
 
+/// The names of what is right in the folder `dir`. None if there is no such
+/// folder.
+pub(crate) async fn names(operator: &Operator, dir: &str) -> Result<Vec<String>, Failure> {
+    if !stat(operator, dir).await?.is_some_and(|meta| meta.is_dir()) {
+        return Ok(Vec::new());
+    }
+    let listed = children(operator, dir).await?;
+    let name = |entry: &opendal::Entry| {
+        let key = entry.path().trim_end_matches('/');
+        key.rsplit('/').next().unwrap_or(key).to_owned()
+    };
+    Ok(listed.iter().map(name).collect())
+}
+
 async fn children(operator: &Operator, dir: &str) -> Result<Vec<opendal::Entry>, Failure> {
     let prefix = crate::prefix(dir);
     let entries = operator

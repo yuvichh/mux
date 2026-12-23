@@ -25,6 +25,7 @@ pub(super) fn validate(args: &Args, from: &[Location], to: &Location) -> anyhow:
             | Location::Remote(_)
             | Location::Cloud(_)
             | Location::Web(_)
+            | Location::Crypt(_)
             | Location::Pipe
     ) {
         return misuse("Copy standard input to a file, SSH path or cloud object first.");

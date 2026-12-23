@@ -5,6 +5,7 @@
 
 use super::exit::misuse;
 use super::tell::{self, Line};
+use super::vault::{self, Vault};
 use super::{Reach, Sharing, seed, ui};
 use anyhow::Context;
 use mux::artifact::{DEFAULT_CHUNK_SIZE, FileDigest, Tree};
@@ -208,6 +209,13 @@ async fn copy_places(
     let mut fetched: Vec<Report> = Vec::new();
     let mut saved: Vec<Saved> = Vec::new();
     let mut outcome = Ok(());
+    // Where the encrypted names go, if the copy is to an encrypted place.
+    let written = to.to_string();
+    let (to, vault) = &Vault::behind(to)?;
+    // The other side is reached meanwhile: it can be far away.
+    let fits = vault
+        .clone()
+        .map(|vault| tokio::spawn(async move { vault.fits().await }));
     // A machine to copy to is reached once, for every source.
     #[cfg(feature = "ssh")]
     let there = match to {
@@ -220,7 +228,10 @@ async fn copy_places(
         Location::Cloud(place) => Some(Away::reach(place, args).await?),
         _ => None,
     };
-    let written = to.to_string();
+    if let Some(fits) = fits {
+        fits.await
+            .context("looking at the encrypted folder was cut short")??;
+    }
     for source in sources {
         let to: &str = match to {
             Location::Local(to) => to,
@@ -242,6 +253,8 @@ async fn copy_places(
             rules,
             from: &from,
             to,
+            written: &written,
+            vault: vault.as_ref(),
             args,
             json,
             #[cfg(feature = "ssh")]
@@ -362,6 +375,30 @@ fn say_fetched(report: &Report, origins: &[Origin]) {
     }
 }
 
+/// What cannot be asked of a copy to an encrypted place. The bytes there
+/// are others than the source has, and others again for each copy.
+fn refused_by_a_vault(args: &Args, sources: &[Location]) -> Option<&'static str> {
+    if args.compare.checksum {
+        return Some(
+            "Remove --checksum. The encrypted files have other bytes than the source, so files are compared by size and time.",
+        );
+    }
+    if args.hash.is_some() || !args.mirror.is_empty() {
+        return Some(
+            "Use --hash and --mirror to copy the file to this machine, and copy it to the encrypted place from there.",
+        );
+    }
+    if args.seed {
+        return Some("Remove --seed. What an encrypted place holds cannot be offered.");
+    }
+    sources
+        .iter()
+        .any(|source| matches!(source, Location::Ticket(_)))
+        .then_some(
+            "Copy what the ticket names to a folder on this machine, and copy that to the encrypted place.",
+        )
+}
+
 /// Check source and sharing options before connecting to any destination.
 fn options_refused(
     args: &Args,
@@ -369,6 +406,11 @@ fn options_refused(
     to: &Location,
     rules: &Rules,
 ) -> Option<&'static str> {
+    if matches!(to, Location::Crypt(_))
+        && let Some(why) = refused_by_a_vault(args, sources)
+    {
+        return Some(why);
+    }
     if !args.links.preserve.is_empty()
         && (!matches!(to, Location::Local(_))
             || sources
@@ -376,7 +418,7 @@ fn options_refused(
                 .any(|s| !matches!(s, Location::Local(_) | Location::Ticket(_))))
     {
         return Some(
-            "Use --preserve with local folders or a peer offer. SFTP and cloud storage cannot report this metadata.",
+            "Use --preserve with local folders or a peer offer. SFTP, cloud storage and encrypted places cannot report this metadata.",
         );
     }
     if !args.links.preserve.is_empty()
@@ -563,7 +605,7 @@ pub(super) enum Listing {
 }
 
 impl Listing {
-    fn refuses(self, skipped: usize, unfinished: usize) -> bool {
+    pub(super) fn refuses(self, skipped: usize, unfinished: usize) -> bool {
         match self {
             Self::Available => false,
             #[cfg(feature = "web")]
@@ -574,7 +616,7 @@ impl Listing {
     }
 
     /// Says how many things were left out, and `why`.
-    fn note(self, left_out: usize, why: &str) {
+    pub(super) fn note(self, left_out: usize, why: &str) {
         #[cfg(feature = "web")]
         if self == (Self::Serve { again: true }) {
             return;
@@ -656,6 +698,7 @@ pub(super) async fn read_sources(
         Location::Remote(remote) => on_another_machine(remote, mode, selection).await,
         #[cfg(feature = "cloud")]
         Location::Cloud(place) => in_a_store(place, hash, mirrors, mode, selection).await,
+        Location::Crypt(_) => vault::read(location, to, hash, mirrors, mode, selection).await,
         Location::Ticket(_) => {
             misuse("a ticket cannot be read here yet. `mux cp TICKET FOLDER` copies what it names.")
         }
@@ -805,7 +848,12 @@ pub(super) fn checked(verification: Option<Verification>) -> &'static str {
 struct Copy<'a> {
     rules: &'a Rules,
     from: &'a str,
+    /// Where the copy goes.
     to: &'a str,
+    /// What the command line calls that.
+    written: &'a str,
+    /// What encrypts the copy, if that is an encrypted place.
+    vault: Option<&'a Vault>,
     args: &'a Args,
     json: bool,
     /// The machine the copy goes to, if it is not this one.
@@ -1008,7 +1056,8 @@ impl Copy<'_> {
         let args = self.args;
         if source == &Location::Pipe {
             let (_stage, source) = pipe::input().await?;
-            return self.copy(vec![source], engine::CopyMode::Replacing).await;
+            let sources = self.sealed(vec![source]).await?;
+            return self.copy(sources, engine::CopyMode::Replacing).await;
         }
         let mut selection = args.links.selection(self.rules)?;
         let sources = read_sources(
@@ -1021,6 +1070,7 @@ impl Copy<'_> {
         )
         .await?;
         super::filters::report(self.json, self.from, &selection.excluded);
+        let sources = self.sealed(sources).await?;
         if args.dry_run {
             self.plan(&sources).await?;
             Ok(None)
@@ -1031,6 +1081,20 @@ impl Copy<'_> {
             )
             .await
         }
+    }
+
+    /// `sources`, encrypted if the copy is to an encrypted place.
+    async fn sealed(&self, sources: Vec<Arc<dyn Source>>) -> anyhow::Result<Vec<Arc<dyn Source>>> {
+        match self.vault {
+            Some(vault) => vault.seal(sources, false).await,
+            None => Ok(sources),
+        }
+    }
+
+    /// The place `real`, as the command line would name it.
+    fn shown(&self, real: &str) -> String {
+        self.vault
+            .map_or_else(|| real.to_owned(), |vault| vault.shown(real))
     }
 
     /// The folder to put what a ticket names in, if the command line allows
@@ -1235,20 +1299,20 @@ impl Copy<'_> {
 
     /// Says what a copy would bring to `path`, as a dry run says it.
     fn say_plan(&self, path: &Path, bytes: u64, files: u64, checked: &str) {
+        let path = self.shown(&path.to_string_lossy());
         if self.json {
             tell::say(&Line::Plan {
                 source: self.from,
-                destination: self.to,
-                path: &path.to_string_lossy(),
+                destination: self.written,
+                path: &path,
                 bytes,
                 files,
                 checked,
             });
         } else {
-            println!("{}\t{bytes}\t{checked}", path.display());
+            println!("{path}\t{bytes}\t{checked}");
             eprintln!(
-                "would copy  {}  ({}, {}, {checked})",
-                path.display(),
+                "would copy  {path}  ({}, {}, {checked})",
                 ui::bytes(bytes),
                 ui::plural(files, "file"),
             );
@@ -1340,7 +1404,8 @@ impl Copy<'_> {
             };
             let (dir, name) = there.destination().await?;
             let before = there.before(&dir);
-            let showing = Shown::there(self.json, self.from, self.to, &before);
+            let showing = Shown::there(self.json, self.from, self.written, &before);
+            showing.through(self.vault);
             let made = OnceLock::new();
             let copied = engine::copy_with(
                 sources,
@@ -1377,7 +1442,8 @@ impl Copy<'_> {
             };
             let (dir, name) = away.destination().await?;
             let before = away.before(&dir);
-            let showing = Shown::there(self.json, self.from, self.to, &before);
+            let showing = Shown::there(self.json, self.from, self.written, &before);
+            showing.through(self.vault);
             let made = OnceLock::new();
             let copied = engine::copy_with(
                 sources,
@@ -1405,7 +1471,8 @@ impl Copy<'_> {
             return Ok(None);
         }
         let (folder, name) = destination(self.to);
-        let showing = Shown::new(self.json, self.from, self.to, &folder);
+        let showing = Shown::new(self.json, self.from, self.written, &folder);
+        showing.through(self.vault);
         let copied = engine::copy_with(
             sources,
             name,
@@ -1440,6 +1507,7 @@ impl Copy<'_> {
                 ui::plural(skipped_links, "link")
             );
         }
+        let saved = &self.shown(saved);
         let checked = checked(copied.verification);
         let bytes = copied.tree.total_size();
         if self.json {
@@ -1545,6 +1613,8 @@ pub(super) struct Lines {
     there: Option<String>,
     /// The tree being copied, once it is known.
     tree: OnceLock<Arc<Tree>>,
+    /// What encrypts the copy, if something does.
+    vault: OnceLock<Vault>,
     progress: Mutex<Progress>,
 }
 
@@ -1568,6 +1638,7 @@ impl Shown {
             folder: folder.to_owned(),
             there: None,
             tree: OnceLock::new(),
+            vault: OnceLock::new(),
             progress: Mutex::new(Progress {
                 bytes: 0,
                 of: 0,
@@ -1589,6 +1660,7 @@ impl Shown {
                 folder: PathBuf::new(),
                 there: Some(before.to_owned()),
                 tree: OnceLock::new(),
+                vault: OnceLock::new(),
                 progress: Mutex::new(Progress {
                     bytes: 0,
                     of: 0,
@@ -1602,6 +1674,13 @@ impl Shown {
     #[cfg(any(feature = "cloud", feature = "ssh", feature = "web"))]
     pub(super) fn exact(json: bool, from: &str, to: &str) -> Self {
         Self::there(json, from, to, "")
+    }
+
+    /// Notes what encrypts the copy, to name its files as they were.
+    pub(super) fn through(&self, vault: Option<&Vault>) {
+        if let (Self::Lines(lines), Some(vault)) = (self, vault) {
+            let _ = lines.vault.set(vault.clone());
+        }
     }
 
     /// Notes the tree that is being copied, to name its files by.
@@ -1650,9 +1729,24 @@ impl Lines {
                 let Some(entry) = tree.entries().get(file) else {
                     return;
                 };
+                let vault = self.vault.get();
+                let say = |path: &str| {
+                    let shown = vault.map(|vault| vault.shown(path));
+                    tell::say(&Line::File {
+                        path: shown.as_deref().unwrap_or(path),
+                    });
+                };
                 // On another machine a path is written with `/`, whatever
                 // this one writes its own with.
                 if let Some(before) = &self.there {
+                    if before.is_empty()
+                        && let Some(vault) = vault
+                    {
+                        tell::say(&Line::File {
+                            path: &vault.below(&entry.path),
+                        });
+                        return;
+                    }
                     if before.is_empty() {
                         let slash = if self.destination.ends_with('/') || entry.path.is_empty() {
                             ""
@@ -1666,16 +1760,12 @@ impl Lines {
                     }
                     let parts = [tree.name(), entry.path.as_str()];
                     let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
-                    tell::say(&Line::File {
-                        path: &format!("{before}{}", parts.join("/")),
-                    });
+                    say(&format!("{before}{}", parts.join("/")));
                     return;
                 }
                 let mut path = self.folder.join(tree.name());
                 path.extend(entry.path.split('/').filter(|part| !part.is_empty()));
-                tell::say(&Line::File {
-                    path: &path.to_string_lossy(),
-                });
+                say(&path.to_string_lossy());
             }
             _ => {}
         }

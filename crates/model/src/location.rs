@@ -5,12 +5,14 @@
 //! text names and nothing more. Whether the place exists is for the code
 //! that opens it.
 
+use crate::artifact::is_safe_component;
 use crate::error::{Error, Result};
 use crate::hex;
 use crate::ticket::Ticket;
 use alloc::borrow::ToOwned;
+use alloc::boxed::Box;
 use alloc::format;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
 
@@ -56,7 +58,11 @@ const KNOWN: &[(&str, &str, Option<&str>)] = &[
     ("hf", "Hugging Face repositories", Some("web")),
     ("oci", "container registries", Some("web")),
     ("magnet", "torrents", None),
+    (CRYPT, "encrypted folders", None),
 ];
+
+/// The scheme of an encrypted folder.
+const CRYPT: &str = "crypt";
 
 /// A place data can come from or go to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,6 +85,174 @@ pub enum Location {
     Cloud(Cloud),
     /// This machine, serving what it is given to other machines.
     Serve,
+    /// A file or a folder in an encrypted folder.
+    Crypt(Crypt),
+}
+
+/// A place in an encrypted folder: `crypt:FOLDER`, or `crypt:FOLDER//path`
+/// for something in it. The folder may be on this machine, on one reached by
+/// SSH or in cloud storage. What it is called is not encrypted, and
+/// everything in it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crypt {
+    /// The encrypted folder: a [`Location::Local`], [`Location::Remote`] or
+    /// [`Location::Cloud`].
+    pub root: Box<Location>,
+    /// The path in it, by the names that are encrypted there, with `/`
+    /// between them and none at either end. Empty for all of it.
+    pub path: String,
+    /// Whether it is written as a folder: with a `/` at its end, or with no
+    /// path at all.
+    pub folder: bool,
+}
+
+impl Crypt {
+    /// Reads what follows `crypt:`.
+    fn parse(rest: &str, protocols: &[Protocol]) -> Result<Self> {
+        let (root, inside) = in_and_out(rest);
+        if root.is_empty() {
+            return Err(invalid(format!(
+                "`crypt:` is followed by the folder that is encrypted. {CRYPT_SHAPE}"
+            )));
+        }
+        let inner = scheme_of(root).map(|(scheme, _)| scheme.to_ascii_lowercase());
+        if inner.as_deref() == Some(CRYPT) {
+            return Err(invalid(
+                "a folder is encrypted once. Write `crypt:` one time only.",
+            ));
+        }
+        let mut root = Location::parse(root, protocols)?;
+        if !matches!(
+            root,
+            Location::Local(_) | Location::Remote(_) | Location::Cloud(_)
+        ) {
+            return Err(invalid(format!(
+                "`crypt:` is for a folder on this machine, on one reached by SSH or in cloud storage, and {} is none of these. {CRYPT_SHAPE}",
+                root.in_a_message()
+            )));
+        }
+        if let Location::Local(path) = &root
+            && (path == "~" || path.starts_with("~/"))
+        {
+            return Err(invalid(format!(
+                "a shell puts the home folder in place of `~` at the start of a word only, and {path:?} is a folder named `~`. Write `crypt:$HOME/…`, or `crypt:./~/…` if that is its name."
+            )));
+        }
+        if let Location::Local(path) | Location::Remote(Remote { path, .. }) = &root
+            && path.ends_with('/')
+            && matches!(path.trim_end_matches('/').as_bytes(), [] | [_, b':'])
+        {
+            return Err(invalid(format!(
+                "{root} is a whole disk. Name a folder on it. {CRYPT_SHAPE}"
+            )));
+        }
+        // It is a folder, with a `/` at its end and without one.
+        match &mut root {
+            Location::Local(path) | Location::Remote(Remote { path, .. }) => {
+                path.truncate(path.trim_end_matches('/').len());
+            }
+            Location::Cloud(place) => place.folder = place.path.is_empty(),
+            _ => {}
+        }
+        // Without it, the name of a folder can read as something else, and
+        // is then marked as a path.
+        let root = Location::parse(&root.to_string(), protocols)?;
+        // Escapes in a URL can stand for a `//` that is not in the text.
+        if in_and_out(&root.to_string()).1.is_some() {
+            return Err(invalid(format!(
+                "the path of an encrypted folder has no `//` in it, and {root} has one."
+            )));
+        }
+        let inside = inside.unwrap_or_default();
+        let path = inside.strip_suffix('/').unwrap_or(inside);
+        if let Some(name) = path.split('/').find(|name| !is_safe_component(name))
+            && !path.is_empty()
+        {
+            return Err(invalid(format!(
+                "{name:?} is not a name a file or a folder can have. {CRYPT_SHAPE}"
+            )));
+        }
+        Ok(Self {
+            root: Box::new(root),
+            path: path.to_owned(),
+            folder: path.len() < inside.len() || path.is_empty(),
+        })
+    }
+
+    /// The place where what is stored under `path` is. The names in `path`
+    /// are the encrypted ones.
+    pub fn stored_at(&self, path: &str) -> Location {
+        let folder = self.folder || path.is_empty();
+        let end = if folder && !path.is_empty() { "/" } else { "" };
+        // What the path of the folder ends with, for something to follow.
+        let joined = |root: &str| {
+            let between = if root.is_empty() || root.ends_with('/') {
+                ""
+            } else {
+                "/"
+            };
+            format!("{root}{between}{path}{end}")
+        };
+        match &*self.root {
+            Location::Local(root) => Location::Local(joined(root)),
+            Location::Remote(root) => Location::Remote(Remote {
+                path: joined(&root.path),
+                ..root.clone()
+            }),
+            Location::Cloud(root) => Location::Cloud(Cloud {
+                path: joined(&root.path).trim_end_matches('/').to_owned(),
+                folder,
+                ..root.clone()
+            }),
+            other => other.clone(),
+        }
+    }
+}
+
+const CRYPT_SHAPE: &str = "An encrypted folder is written `crypt:` and then where it is, as in `crypt:s3://bucket/backup`, and what is in it after `//`, as in `crypt:s3://bucket/backup//2026/beach.jpg`.";
+
+/// Splits what a URL begins with, up to its `//`, from the rest of `text`.
+/// Nothing is split from what is not a URL.
+fn start_of_a_url(text: &str) -> (&str, &str) {
+    let start = scheme_of(text)
+        .filter(|(scheme, after)| {
+            let scheme = scheme.to_ascii_lowercase();
+            after.starts_with("//") && KNOWN.iter().any(|(known, _, _)| *known == scheme)
+        })
+        .map_or(0, |(scheme, _)| scheme.len() + "://".len());
+    text.split_at(start)
+}
+
+/// Splits what follows `crypt:` at the first `//` that is not the one of a
+/// URL: into the encrypted folder, and the path in it, if there is a `//`.
+fn in_and_out(text: &str) -> (&str, Option<&str>) {
+    let (start, rest) = start_of_a_url(text);
+    match rest.split_once("//") {
+        Some((folder, inside)) => (&text[..start.len() + folder.len()], Some(inside)),
+        None => (text, None),
+    }
+}
+
+impl fmt::Display for Crypt {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let root = self.root.to_string();
+        if self.path.is_empty() {
+            return write!(f, "{CRYPT}:{root}");
+        }
+        // A `/` at the end of the folder would be one more than the two.
+        let (start, rest) = start_of_a_url(&root);
+        write!(
+            f,
+            "{CRYPT}:{start}{}//{}",
+            rest.trim_end_matches('/'),
+            self.path
+        )?;
+        if self.folder {
+            f.write_str("/")
+        } else {
+            Ok(())
+        }
+    }
 }
 
 /// A place in cloud storage: `s3://bucket/path`, `gs://bucket/path`,
@@ -164,6 +338,7 @@ impl Location {
                 Ok(Self::Cloud(cloud(&scheme, rest)?))
             }
             "mux" => Ok(Self::Ticket(format!("mux:{rest}").parse()?)),
+            CRYPT => Crypt::parse(rest, protocols).map(Self::Crypt),
             "peer" if rest.is_empty() => Ok(Self::Serve),
             "peer" => Err(invalid(format!(
                 "`peer:` means this machine and takes nothing after the colon, but {text:?} has more. Write `peer:`."
@@ -205,6 +380,7 @@ impl fmt::Display for Location {
             Self::Remote(remote) => remote.fmt(f),
             Self::Cloud(place) => place.fmt(f),
             Self::Serve => f.write_str("peer:"),
+            Self::Crypt(place) => place.fmt(f),
             Self::Pipe => f.write_str("-"),
         }
     }
@@ -644,8 +820,15 @@ mod tests {
         }
     }
 
+    const ENCRYPTED: Protocol = Protocol {
+        scheme: CRYPT,
+        reads: true,
+        writes: true,
+        about: "an encrypted folder",
+    };
+
     fn every() -> Vec<Protocol> {
-        [&[FILE][..], &WEB, &SWARM, &[SSH], &CLOUD].concat()
+        [&[FILE][..], &WEB, &SWARM, &[SSH], &CLOUD, &[ENCRYPTED]].concat()
     }
 
     /// A place in a store, written as a folder if `path` ends in `/` or
@@ -793,6 +976,122 @@ mod tests {
         ] {
             let reason = refusal(url);
             assert!(reason.contains(hint), "{url}: {reason}");
+        }
+    }
+
+    #[test]
+    fn an_encrypted_folder_is_a_folder_and_what_is_in_it() {
+        for (text, root, path, folder) in [
+            ("crypt:./v", "./v", "", true),
+            ("CRYPT:./v//", "./v", "", true),
+            ("crypt:./v/", "./v", "", true),
+            ("crypt:s3://bucket/v/", "s3://bucket/v", "", true),
+            ("crypt:file:/v%2F//a", "/v", "a", false),
+            ("crypt:-/", "./-", "", true),
+            ("crypt:./v//a/b.txt", "./v", "a/b.txt", false),
+            ("crypt:./v//a/", "./v", "a", true),
+            ("crypt:/v//a", "/v", "a", false),
+            ("crypt:host:v//a", "host:v", "a", false),
+            ("crypt:host://a", "host:", "a", false),
+            ("crypt:ssh://host:22/v//a", "ssh://host:22/v", "a", false),
+            ("crypt:s3://bucket", "s3://bucket", "", true),
+            ("crypt:s3://bucket//a", "s3://bucket", "a", false),
+            (
+                "crypt:s3://bucket/v//a b/c",
+                "s3://bucket/v",
+                "a b/c",
+                false,
+            ),
+            ("crypt:file:///v//a", "/v", "a", false),
+            ("crypt:gdrive://", "gdrive://", "", true),
+            ("crypt:gdrive:////a", "gdrive://", "a", false),
+        ] {
+            let read = parse(text).unwrap();
+            assert_eq!(parse(&read.to_string()).unwrap(), read, "{text}");
+            let Location::Crypt(place) = read else {
+                panic!("{text} is not an encrypted place");
+            };
+            assert_eq!(*place.root, parse(root).unwrap(), "{text}");
+            // A `/` at the end of the folder makes no other place of it.
+            if !text.ends_with([':', '/']) && path.is_empty() {
+                assert_eq!(
+                    parse(&format!("{text}/")).unwrap(),
+                    Location::Crypt(place.clone())
+                );
+            }
+            assert_eq!(place.path, path, "{text}");
+            assert_eq!(place.folder, folder, "{text}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_an_encrypted_folder_is_refused() {
+        for (text, hint) in [
+            ("crypt:", "followed by the folder"),
+            ("crypt:crypt:./v", "one time only"),
+            ("crypt://bucket/v", "followed by the folder"),
+            ("crypt:https://example.org/v", "none of these"),
+            ("crypt:peer:", "none of these"),
+            ("crypt:-", "none of these"),
+            ("crypt:./v//a//b", "not a name"),
+            ("crypt:./v//../a", "not a name"),
+            ("crypt:file:///a%2F%2Fb", "no `//` in it"),
+            ("crypt:~/v", "crypt:$HOME"),
+            ("crypt:/", "a whole disk"),
+            ("crypt:C:/", "a whole disk"),
+            ("crypt:host:/", "a whole disk"),
+        ] {
+            let reason = refusal(text);
+            assert!(reason.contains(hint), "{text}: {reason}");
+        }
+    }
+
+    /// A folder that is written with a `/` at its end is the same one once
+    /// something in it is named.
+    #[test]
+    fn what_is_in_an_encrypted_folder_is_written_as_it_is_read() {
+        for (folder, inside) in [
+            ("crypt:./v/", "crypt:./v//a"),
+            ("crypt:host:v/", "crypt:host:v//a"),
+            ("crypt:host:", "crypt:host://a"),
+            ("crypt:ssh://host:22", "crypt:ssh://host:22//a"),
+            ("crypt:s3://bucket/", "crypt:s3://bucket//a"),
+            ("crypt:s3://bucket/v/", "crypt:s3://bucket/v//a"),
+            ("crypt:gdrive://", "crypt:gdrive:////a"),
+        ] {
+            let Location::Crypt(place) = parse(folder).unwrap() else {
+                panic!("{folder} is not an encrypted place");
+            };
+            let there = Crypt {
+                path: "a".to_owned(),
+                folder: false,
+                ..place
+            };
+            assert_eq!(there.to_string(), inside);
+            assert!(parse(inside).is_ok(), "{inside}");
+        }
+    }
+
+    /// Where the encrypted names are, in a place of each kind.
+    #[test]
+    fn what_is_encrypted_is_in_the_folder() {
+        for (text, stored, there) in [
+            ("crypt:./v", "", "./v/"),
+            ("crypt:./v/", "", "./v/"),
+            ("crypt:./v//a", "x", "./v/x"),
+            ("crypt:./v//a/", "x", "./v/x/"),
+            ("crypt:host:", "", "host:"),
+            ("crypt:host://a", "x", "host:x"),
+            ("crypt:host:v//a/b", "x/y", "host:v/x/y"),
+            ("crypt:ssh://host:22//a", "x", "ssh://host:22/~/x"),
+            ("crypt:s3://bucket", "", "s3://bucket/"),
+            ("crypt:s3://bucket//a", "x", "s3://bucket/x"),
+            ("crypt:s3://bucket/v//a/", "x", "s3://bucket/v/x/"),
+        ] {
+            let Location::Crypt(place) = parse(text).unwrap() else {
+                panic!("{text} is not an encrypted place");
+            };
+            assert_eq!(place.stored_at(stored), parse(there).unwrap(), "{text}");
         }
     }
 
