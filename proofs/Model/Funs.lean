@@ -25,6 +25,174 @@ noncomputable section
 
 namespace model
 
+/-- [model::ahead::{impl core::clone::Clone for model::ahead::Stretch}::clone]:
+    Source: 'crates/model/src/ahead.rs', lines 11:9-11:14
+    Visibility: public -/
+def ahead.Stretch.Insts.CoreCloneClone.clone
+  (self : ahead.Stretch) : Result ahead.Stretch := do
+  ok self
+
+/-- Trait implementation: [model::ahead::{impl core::clone::Clone for model::ahead::Stretch}]
+    Source: 'crates/model/src/ahead.rs', lines 11:9-11:14 -/
+@[reducible]
+def ahead.Stretch.Insts.CoreCloneClone : core.clone.Clone ahead.Stretch := {
+  clone := ahead.Stretch.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::ahead::{impl core::marker::Copy for model::ahead::Stretch}]
+    Source: 'crates/model/src/ahead.rs', lines 11:16-11:20 -/
+@[reducible]
+def ahead.Stretch.Insts.CoreMarkerCopy : core.marker.Copy ahead.Stretch := {
+  cloneInst := ahead.Stretch.Insts.CoreCloneClone
+}
+
+/-- [model::ahead::{impl core::fmt::Debug for model::ahead::Stretch}::fmt]:
+    Source: 'crates/model/src/ahead.rs', lines 11:22-11:27
+    Visibility: public -/
+def ahead.Stretch.Insts.CoreFmtDebug.fmt
+  (self : ahead.Stretch) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU64 self.start
+  let dyn1 := Dyn.mk _ core.fmt.DebugU64 self.next
+  let dyn2 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) self.till
+  core.fmt.Formatter.debug_struct_field3_finish f (toStr "Stretch") (toStr
+    "start") dyn (toStr "next") dyn1 (toStr "till") dyn2
+
+/-- Trait implementation: [model::ahead::{impl core::fmt::Debug for model::ahead::Stretch}]
+    Source: 'crates/model/src/ahead.rs', lines 11:22-11:27 -/
+@[reducible]
+def ahead.Stretch.Insts.CoreFmtDebug : core.fmt.Debug ahead.Stretch := {
+  fmt := ahead.Stretch.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::ahead::{impl core::marker::StructuralPartialEq for model::ahead::Stretch}]
+    Source: 'crates/model/src/ahead.rs', lines 11:29-11:38 -/
+@[reducible]
+def ahead.Stretch.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq ahead.Stretch := {
+}
+
+/-- [model::ahead::{impl core::cmp::PartialEq<model::ahead::Stretch> for model::ahead::Stretch}::eq]:
+    Source: 'crates/model/src/ahead.rs', lines 11:29-11:38
+    Visibility: public -/
+def ahead.Stretch.Insts.CoreCmpPartialEqStretch.eq
+  (self : ahead.Stretch) (other : ahead.Stretch) : Result Bool := do
+  if self.start = other.start
+  then if self.next = other.next
+       then ok (self.till = other.till)
+       else ok false
+  else ok false
+
+/-- Trait implementation: [model::ahead::{impl core::cmp::PartialEq<model::ahead::Stretch> for model::ahead::Stretch}]
+    Source: 'crates/model/src/ahead.rs', lines 11:29-11:38 -/
+@[reducible]
+def ahead.Stretch.Insts.CoreCmpPartialEqStretch : core.cmp.PartialEq
+  ahead.Stretch ahead.Stretch := {
+  eq := ahead.Stretch.Insts.CoreCmpPartialEqStretch.eq
+}
+
+/-- [model::ahead::{impl core::cmp::Eq for model::ahead::Stretch}::assert_fields_are_eq]:
+    Source: 'crates/model/src/ahead.rs', lines 11:40-11:42
+    Visibility: public -/
+def ahead.Stretch.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : ahead.Stretch) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::ahead::{impl core::cmp::Eq for model::ahead::Stretch}]
+    Source: 'crates/model/src/ahead.rs', lines 11:40-11:42 -/
+@[reducible]
+def ahead.Stretch.Insts.CoreCmpEq : core.cmp.Eq ahead.Stretch := {
+  partialEqInst := ahead.Stretch.Insts.CoreCmpPartialEqStretch
+  assert_fields_are_eq := ahead.Stretch.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::ahead::begin]:
+    Source: 'crates/model/src/ahead.rs', lines 22:0-28:1
+    Visibility: public -/
+def ahead.begin (offset : Std.U64) : Result ahead.Stretch := do
+  ok { start := offset, next := offset, till := offset }
+
+/-- [model::ahead::goes_on]:
+    Source: 'crates/model/src/ahead.rs', lines 33:0-41:1
+    Visibility: public -/
+def ahead.goes_on
+  (it : ahead.Stretch) (offset : Std.U64) (behind : Std.U64) :
+  Result Bool
+  := do
+  if offset > it.till
+  then ok false
+  else
+    if offset >= it.next
+    then ok true
+    else
+      if offset >= it.start
+      then let i ← it.next - offset
+           ok (i <= behind)
+      else ok false
+
+/-- [model::ahead::end_of]:
+    Source: 'crates/model/src/ahead.rs', lines 44:0-52:1 -/
+def ahead.end_of
+  (offset : Std.U64) (len : Std.U64) (size : Std.U64) : Result Std.U64 := do
+  if offset >= size
+  then ok offset
+  else let i ← size - offset
+       if len > i
+       then ok size
+       else offset + len
+
+/-- [model::ahead::larger]:
+    Source: 'crates/model/src/ahead.rs', lines 54:0-56:1 -/
+def ahead.larger (one : Std.U64) (other : Std.U64) : Result Std.U64 := do
+  if one > other
+  then ok one
+  else ok other
+
+/-- [model::ahead::smaller]:
+    Source: 'crates/model/src/ahead.rs', lines 58:0-60:1 -/
+def ahead.smaller (one : Std.U64) (other : Std.U64) : Result Std.U64 := do
+  if one < other
+  then ok one
+  else ok other
+
+/-- [model::ahead::read]:
+    Source: 'crates/model/src/ahead.rs', lines 69:0-84:1
+    Visibility: public -/
+def ahead.read
+  (it : ahead.Stretch) (offset : Std.U64) (len : Std.U64) (size : Std.U64)
+  (limit : Std.U64) :
+  Result ahead.Stretch
+  := do
+  let i ← ahead.end_of offset len size
+  let next ← ahead.larger it.next i
+  let i1 ← it.next - it.start
+  let most ← ahead.smaller i1 limit
+  if it.till >= next
+  then
+    let i2 ← it.till - next
+    let i3 ← most / 2#u64
+    if i2 >= i3
+    then ok { it with next }
+    else
+      let i4 ← ahead.end_of next most size
+      let i5 ← ahead.larger it.till i4
+      ok { it with next, till := i5 }
+  else
+    let i2 ← ahead.end_of next most size
+    let i3 ← ahead.larger it.till i2
+    ok { it with next, till := i3 }
+
+/-- [model::ahead::share]:
+    Source: 'crates/model/src/ahead.rs', lines 88:0-93:1
+    Visibility: public -/
+def ahead.share
+  (readers : Std.U64) (all : Std.U64) (most : Std.U64) : Result Std.U64 := do
+  if readers = 0#u64
+  then ahead.smaller all most
+  else let i ← all / readers
+       ahead.smaller i most
+
 /-- [model::alike::{impl core::clone::Clone for model::alike::Said}::clone]:
     Source: 'crates/model/src/alike.rs', lines 15:9-15:14
     Visibility: public -/

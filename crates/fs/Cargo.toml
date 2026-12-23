@@ -34,6 +34,7 @@ exacl.workspace = true
 [dev-dependencies]
 engine = { workspace = true, features = ["conformance"] }
 proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
