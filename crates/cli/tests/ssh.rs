@@ -486,6 +486,27 @@ fn ssh_sync_refuses_a_trash_link_before_replacing_any_file() {
     assert_eq!(std::fs::read_dir(trial.path("outside")).unwrap().count(), 0);
 }
 
+/// The home folder or `/tmp` may be a link. Only what lies in the destination
+/// may not lead out of it.
+#[test]
+fn ssh_sync_keeps_what_it_replaces_in_a_folder_below_a_link() {
+    let Some(trial) = Trial::new() else { return };
+    for folder in ["from", "real/dest"] {
+        std::fs::create_dir_all(trial.path(folder)).unwrap();
+    }
+    std::os::unix::fs::symlink("real", trial.path("link")).unwrap();
+    std::fs::write(trial.path("from/file"), b"new bytes").unwrap();
+    std::fs::write(trial.path("real/dest/file"), b"old").unwrap();
+    let to = format!("server:{}", trial.path("link/dest").display());
+    let out = trial.mux(&["sync", "from", &to]);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let file = std::fs::read(trial.path("real/dest/file")).unwrap();
+    assert_eq!(file, b"new bytes");
+    let mut kept = std::fs::read_dir(trial.path("real/dest/.mux-trash")).unwrap();
+    let kept = kept.next().unwrap().unwrap().path().join("file");
+    assert_eq!(std::fs::read(kept).unwrap(), b"old");
+}
+
 #[test]
 fn sync_to_ssh_preserves_replacements_and_removes_only_after_copy() {
     let Some(trial) = Trial::new() else {

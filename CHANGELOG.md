@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Sync over SSH to a folder below a link, such as `/tmp` on a Mac. The first
+  sync worked, and the next one that replaced or removed something failed with
+  "SSH trash path is not a directory" (#261).
 - Move what was moved with `mux sync --delete`: a file that is in another
   folder or has another name now is moved at the destination, and not sent
   again and removed there. A renamed folder with a file of 256 MiB and 300
