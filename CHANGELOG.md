@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Read large files through `mux mount` nearly as fast as `mux cp` copies
+  them: whoever reads a file in order is read ahead of. 256 MiB from a bucket
+  with a round trip of 20 ms take 1.1 seconds (#247).
 - Write to a place through `mux mount --write`: any program can save, move and
   remove files in a folder here, over SSH, in a bucket, in a drive or in an
   encrypted folder as if it were on this machine. A file is saved whole when

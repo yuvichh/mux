@@ -5,6 +5,7 @@
 //! What is there and what is done to it is in `files`. Here the requests of
 //! the system are read, and answered.
 
+mod ahead;
 mod files;
 
 use files::{Done, Facts, Files, Kind};

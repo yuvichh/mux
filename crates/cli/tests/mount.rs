@@ -373,6 +373,39 @@ async fn a_bucket_is_read_on_demand_through_a_mount() {
     assert_eq!(bucket.object("site/css/main.css").unwrap(), styles);
 }
 
+/// Whoever reads a whole file is read ahead of, with few requests that ask
+/// for no byte twice.
+#[cfg(feature = "cloud")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_file_of_a_bucket_is_read_ahead_through_a_mount() {
+    if !can_mount() {
+        return;
+    }
+    let bucket = bucket::Bucket::start("box", 1000).await;
+    let film: Vec<u8> = (0..5_000_000_u32).flat_map(u32::to_le_bytes).collect();
+    bucket.put("films/one", &film);
+    let tmp = tempfile::tempdir().unwrap();
+    let mount = Mount::of(tmp.path(), &["s3://box/films"], &reach(&bucket));
+    assert!(fs::read(mount.at("one")).unwrap() == film);
+    let asked = bucket.asked();
+    let ranges = asked.iter().filter(|it| it.method == "GET");
+    let mut ranges: Vec<(u64, u64)> = ranges
+        .filter_map(|it| {
+            let (from, to) = it.range.as_ref()?.strip_prefix("bytes=")?.split_once('-')?;
+            Some((from.parse().ok()?, to.parse().ok()?))
+        })
+        .collect();
+    ranges.sort_unstable();
+    assert!(ranges.len() < 60, "{ranges:?}");
+    assert!(
+        ranges.windows(2).all(|it| it[0].1 + 1 == it[1].0),
+        "{ranges:?}"
+    );
+    assert_eq!(ranges.first().unwrap().0, 0);
+    assert_eq!(ranges.last().unwrap().1 + 1, 20_000_000);
+    mount.unmount();
+}
+
 /// Ctrl-C while a file is being written: whoever writes it can finish, and
 /// it is saved.
 #[test]

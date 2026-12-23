@@ -4,6 +4,7 @@
 //! of it. When it is saved is decided in [`model::draft`], and what is
 //! called what in [`model::listing::numbered`]. Here it is carried out.
 
+use super::ahead::{Ahead, Readers};
 use crate::io as fs_io;
 use fuser::Errno;
 use model::artifact::{EntryKind, EntryMetadata, PERMISSION_BITS, is_safe_component};
@@ -30,6 +31,7 @@ pub(super) struct Files {
     freed: Notify,
     /// What changes the place, if it may be changed.
     keeper: Option<Arc<dyn Keeper>>,
+    readers: Arc<Readers>,
 }
 
 struct Now {
@@ -46,6 +48,8 @@ struct Now {
 struct Held {
     /// Where its bytes come from, and which of the files there it is.
     origin: Option<(Arc<dyn Source>, usize)>,
+    /// What is read of that, as long as it is open.
+    ahead: Option<Arc<Ahead>>,
     draft: Option<Arc<Written>>,
     /// How many times it is open, and how many of these to be written to.
     open: usize,
@@ -99,7 +103,7 @@ impl Drop for Taken<'_> {
     }
 }
 
-fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn locked<T>(it: &Mutex<T>) -> MutexGuard<'_, T> {
     it.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -111,7 +115,14 @@ fn stays(held: &Held) -> bool {
 
 fn hold(source: &Arc<dyn Source>) -> impl FnMut(&mut Held, usize) + use<> {
     let source = source.clone();
-    move |held, entry| held.origin = Some((source.clone(), entry))
+    move |held, entry| held.comes_from(Some((source.clone(), entry)))
+}
+
+impl Held {
+    fn comes_from(&mut self, origin: Option<(Arc<dyn Source>, usize)>) {
+        self.origin = origin;
+        self.ahead = None;
+    }
 }
 
 /// How the system is told of a failure. Why is for whoever runs mux.
@@ -166,6 +177,7 @@ impl Files {
             }),
             freed: Notify::new(),
             keeper,
+            readers: Arc::default(),
         }
     }
 
@@ -301,7 +313,7 @@ impl Files {
     /// The bytes of a file from `offset`: `size` of them, or fewer where it
     /// ends.
     pub(super) async fn read(&self, number: usize, offset: u64, size: u32) -> Done<Vec<u8>> {
-        if self.draft_of(number).is_none() && self.origin(number).is_none() {
+        if self.draft_of(number).is_none() && !self.is_known(number) {
             self.look_again(number).await?;
         }
         if let Some(draft) = self.draft_of(number) {
@@ -328,9 +340,8 @@ impl Files {
         if len == 0 {
             return Ok(Vec::new());
         }
-        let (source, entry) = self.origin(number).ok_or(Errno::EIO)?;
-        let read = source.read(entry, offset, len).await;
-        read.map_err(|failure| {
+        let ahead = self.ahead_of(number, facts.size).ok_or(Errno::EIO)?;
+        ahead.read(offset, len).await.map_err(|failure| {
             let path = self.now().all.path(number).unwrap_or_default();
             told("read", &path, &failure);
             Errno::EIO
@@ -341,8 +352,19 @@ impl Files {
         self.now().all.get(number)?.held.draft.clone()
     }
 
-    fn origin(&self, number: usize) -> Option<(Arc<dyn Source>, usize)> {
-        self.now().all.get(number)?.held.origin.clone()
+    fn is_known(&self, number: usize) -> bool {
+        let now = self.now();
+        let entry = now.all.get(number);
+        entry.is_some_and(|entry| entry.held.origin.is_some())
+    }
+
+    /// Whoever reads a file of `size` bytes, and what is read ahead of them.
+    fn ahead_of(&self, number: usize, size: u64) -> Option<Arc<Ahead>> {
+        let mut now = self.now();
+        let held = &mut now.all.get_mut(number)?.held;
+        let (source, entry) = held.origin.clone()?;
+        let open = || Arc::new(Ahead::of(source, entry, size, self.readers.clone()));
+        Some(held.ahead.get_or_insert_with(open).clone())
     }
 
     /// Finds out what is at an entry now.
@@ -443,6 +465,7 @@ impl Files {
         let draft = Arc::new(draft);
         if let Some(entry) = self.now().all.get_mut(number) {
             entry.held.draft = Some(draft.clone());
+            entry.held.ahead = None;
         }
         Ok(draft)
     }
@@ -566,7 +589,7 @@ impl Files {
         {
             // It is looked at when somebody reads it.
             entry.kind = EntryKind::File { size };
-            entry.held.origin = None;
+            entry.held.comes_from(None);
         }
         // The place took the file itself, and not a copy of it.
         if !Path::new(&room).exists() {
@@ -586,6 +609,9 @@ impl Files {
         };
         entry.held.open = entry.held.open.saturating_sub(1);
         entry.held.writes = entry.held.writes.saturating_sub(usize::from(writes));
+        if entry.held.open == 0 {
+            entry.held.ahead = None;
+        }
         entry.held.open == 0 && (entry.held.draft.is_some() || entry.folder().is_none())
     }
 
@@ -774,7 +800,7 @@ impl Files {
             let Some(entry) = now.all.get_mut(number) else {
                 continue;
             };
-            entry.held.origin = None;
+            entry.held.comes_from(None);
             let draft = entry.held.draft.as_ref();
             if let (Some(draft), Some(path), Some(keeper)) = (draft, path, &self.keeper)
                 && let Ok(beside) = keeper.room(&path)

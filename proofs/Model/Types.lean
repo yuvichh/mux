@@ -20,6 +20,14 @@ set_option maxRecDepth 2048
 
 namespace model
 
+/-- [model::ahead::Stretch]
+    Source: 'crates/model/src/ahead.rs', lines 12:0-19:1
+    Visibility: public -/
+structure ahead.Stretch where
+  start : Std.U64
+  next : Std.U64
+  till : Std.U64
+
 /-- [model::artifact::digest::DigestKind]
     Source: 'crates/model/src/artifact/digest.rs', lines 10:0-24:1
     Visibility: public -/

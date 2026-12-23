@@ -28,6 +28,7 @@ const RELEASE_WORKFLOW: &str = ".github/workflows/release.yml";
 /// Each holds decision logic and nothing else, written in the plain style
 /// the translator accepts: loops and indexing, no iterators or closures.
 const PROVEN_MODULES: &[&str] = &[
+    "crate::ahead",
     "crate::alike",
     "crate::answer",
     "crate::artifact::account",
