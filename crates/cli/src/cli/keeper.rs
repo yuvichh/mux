@@ -13,7 +13,7 @@ use super::{
 };
 use anyhow::{Context, bail};
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryMetadata, Tree};
-use mux::filter::{Rules, Selection};
+use mux::filter::Selection;
 use mux::keeper::{Keeper, Shown};
 use mux::place::{Failure, Pending, Sink, Source};
 use mux::store::{Disk, Folder};
@@ -102,7 +102,7 @@ impl Elsewhere {
             source,
             tree,
             known,
-        } = files::open_place(&place, mode, &Rules::default(), false).await?;
+        } = files::open_place(&place, mode, Selection::default()).await?;
         Ok(Shown {
             tree,
             source,

@@ -11,6 +11,7 @@ use crate::{Asked, Objects, Store, Stored};
 use bucket::{Bucket, Stumble};
 use engine::conformance::{Memory, Sample, check, check_source};
 use model::artifact::{EntryKind, FileDigest, Hash, MIN_CHUNK_SIZE, Tree};
+use model::filter::Selection;
 use model::location::Cloud;
 use model::place::{Failure, Foreknown, Said, Source, Verification};
 use opendal::{MetadataBuilder, Operator};
@@ -363,6 +364,59 @@ async fn a_folder_in_a_bucket_is_known_by_one_request() {
         let before = bucket.asked().len();
         assert_eq!(store.is_folder(path).await, Ok(folder), "{path}");
         assert_eq!(bucket.asked().len() - before, 1, "{path}");
+    }
+}
+
+/// A folder of a bucket is only part of the names of what is in it, or an
+/// object of its own whose name ends in a slash. Either is listed once.
+#[tokio::test]
+async fn a_bucket_is_asked_only_for_what_does_not_lie_too_deep() {
+    let bucket = Bucket::start("box", 2).await;
+    for key in [
+        "in/top",
+        "in/a/one",
+        "in/a/b/two",
+        "in/a/b/c/three",
+        "in/d/",
+        "in/e//odd",
+        "in/e/even",
+    ] {
+        bucket.put(key, b"x");
+    }
+    for n in 0..100 {
+        bucket.put(&format!("in/a/b/c/{n}"), b"x");
+        bucket.put(&format!("in/many/{n}"), b"x");
+    }
+    let naming = naming(&bucket, &[]);
+    let reached = reach::store(&at("in"), &naming, Signing::IfAKeyIsSeen).await;
+    let store = reached.unwrap().operator;
+    let look = async |depth| {
+        let mut selection = Selection {
+            depth,
+            ..Selection::default()
+        };
+        let before = bucket.asked().len();
+        let place = Cloud {
+            folder: true,
+            ..at("in")
+        };
+        let looked =
+            Objects::look_filtered(store.clone(), &place, Asked::default(), &mut selection).await;
+        (paths(&looked.unwrap()).await, bucket.asked().len() - before)
+    };
+    let (all, _) = look(None).await;
+    for depth in 0..6 {
+        let is_shown = |path: &&String| {
+            path.as_str() == "/" || path.trim_end_matches('/').split('/').count() <= depth
+        };
+        let expected: Vec<_> = all.iter().filter(is_shown).cloned().collect();
+        let (mut listed, asked) = look(Some(depth)).await;
+        listed.retain(|path| is_shown(&path));
+        assert_eq!(listed, expected, "{depth} deep");
+        if depth == 1 {
+            // Five names, two to an answer.
+            assert_eq!(asked, 3);
+        }
     }
 }
 

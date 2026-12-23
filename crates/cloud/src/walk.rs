@@ -3,7 +3,6 @@
 //! back, however little it says.
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
-use model::place::Failure;
 use std::ops::Range;
 
 /// How many folders are asked for at a time.
@@ -20,13 +19,13 @@ const AT_ONCE: usize = 16;
 /// # Errors
 ///
 /// Stops at the first folder that cannot be listed or is not to be kept.
-pub(crate) async fn walk<F, T, K, L>(
+pub(crate) async fn walk<F, T, K, E, L>(
     top: F,
     list: impl Fn(F) -> L,
-    mut keep: impl FnMut(T) -> Result<(K, Vec<F>), Failure>,
-) -> Result<Vec<K>, Failure>
+    mut keep: impl FnMut(T) -> Result<(K, Vec<F>), E>,
+) -> Result<Vec<K>, E>
 where
-    L: Future<Output = Result<T, Failure>>,
+    L: Future<Output = Result<T, E>>,
 {
     // By the number of each folder, what was kept of it and the numbers of
     // the folders in it.
@@ -63,6 +62,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use model::place::Failure;
     use std::cell::Cell;
     use std::time::Duration;
     use tokio::time::{Instant, sleep};
@@ -94,7 +94,7 @@ mod tests {
             let list = |folder: usize| async move {
                 let odd = (folder as u64 + 1).wrapping_mul(0x9E37_79B9 + 2 * seed);
                 sleep(Duration::from_millis(odd % 97)).await;
-                Ok(folder)
+                Ok::<_, Failure>(folder)
             };
             let found = walk(0, list, |folder| Ok((folder, inside(folder)))).await;
             assert_eq!(found.unwrap(), expected, "seed {seed}");
@@ -111,7 +111,7 @@ mod tests {
                 most.set(most.get().max(now.get()));
                 sleep(Duration::from_secs(1)).await;
                 now.set(now.get() - 1);
-                Ok(folder)
+                Ok::<_, Failure>(folder)
             }
         };
         let begun = Instant::now();

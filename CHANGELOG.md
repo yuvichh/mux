@@ -9,6 +9,9 @@ first. Each line names the pull request that made the change.
   SSH is listed. A copy or a sync of a place with many folders begins sooner:
   1,110 folders on a server 20 ms away took 31 seconds to list, and take 2
   (#249).
+- Look only as deep as `--max-depth` says with `mux ls` and `mux tree`. The
+  top of a bucket, a drive or a machine is shown at once, however much lies
+  below it: all of the place was listed first (#251).
 - Read large files through `mux mount` nearly as fast as `mux cp` copies
   them: whoever reads a file in order is read ahead of. 256 MiB from a bucket
   with a round trip of 20 ms take 1.1 seconds (#247).

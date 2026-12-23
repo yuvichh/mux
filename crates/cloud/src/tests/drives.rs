@@ -584,6 +584,31 @@ async fn filters_open_only_the_folders_that_are_wanted() {
 }
 
 #[tokio::test]
+async fn no_folder_is_opened_that_lies_too_deep() {
+    for drive in all().await {
+        for path in ["top", "a/one", "a/b/two", "a/b/c/three", "d/four"] {
+            drive.put(&format!("root/{path}"), b"x");
+        }
+        let expected = [
+            (1, vec!["/", "a/", "d/", "top"]),
+            (2, vec!["/", "a/", "a/b/", "a/one", "d/", "d/four", "top"]),
+        ];
+        for (depth, expected) in expected {
+            let mut selection = Selection {
+                depth: Some(depth),
+                ..Selection::default()
+            };
+            drive.asked();
+            let source = drive.look_for("root/", &mut selection).await.unwrap();
+            assert_eq!(paths(&source).await, expected);
+            // The folder itself, then it, and then `a` and `d`. Each is
+            // listed in one page or two.
+            assert!(drive.asked().len() <= [3, 7][depth - 1]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn folders_are_made_moved_and_removed_only_when_empty() {
     for drive in all().await {
         let store = drive.store();

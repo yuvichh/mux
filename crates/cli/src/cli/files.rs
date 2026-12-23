@@ -11,7 +11,7 @@ use anyhow::{Context, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree};
 use mux::engine::{self, inspect};
-use mux::filter::{Rules, Selection};
+use mux::filter::Selection;
 use mux::listing::{depth, summarize, tree_lines};
 use mux::place::{Foreknown, Source};
 use std::io::Write;
@@ -26,24 +26,23 @@ pub(super) struct Opened {
 pub(super) async fn open(
     text: &str,
     listing: Listing,
-    rules: &Rules,
-    copy_links: bool,
+    selection: Selection,
 ) -> anyhow::Result<Opened> {
-    open_place(&mux::locate(text)?, listing, rules, copy_links).await
+    open_place(&mux::locate(text)?, listing, selection).await
 }
 
 pub(super) async fn open_place(
     place: &mux::Location,
     listing: Listing,
-    rules: &Rules,
-    copy_links: bool,
+    mut selection: Selection,
 ) -> anyhow::Result<Opened> {
-    if !rules.is_empty() && matches!(place, mux::Location::Ticket(_) | mux::Location::Web(_)) {
+    if !selection.rules.is_empty()
+        && matches!(place, mux::Location::Ticket(_) | mux::Location::Web(_))
+    {
         return misuse(
             "Filters require folder places. Remove the filter flags or inspect a folder.",
         );
     }
-    let mut selection = Selection::with_links(rules, copy_links);
     let sources = if listing == Listing::Complete {
         cp::sync_filtered(place, None, cp::Listing::Complete, &mut selection, false).await?
     } else {
@@ -82,8 +81,9 @@ pub(super) async fn list(
     filters: &filters::Args,
     json: bool,
 ) -> anyhow::Result<()> {
-    let rules = filters.read()?;
-    let Opened { tree, .. } = open(place, Listing::Available, &rules, copy_links).await?;
+    let mut selection = Selection::with_links(&filters.read()?, copy_links);
+    selection.depth = max_depth;
+    let Opened { tree, .. } = open(place, Listing::Available, selection).await?;
     for entry in tree.entries().iter().skip(usize::from(!tree.is_file())) {
         if !tree.is_file() && max_depth.is_some_and(|limit| depth(&entry.path) > limit) {
             continue;
@@ -106,8 +106,8 @@ pub(super) async fn du(
     filters: &filters::Args,
     json: bool,
 ) -> anyhow::Result<()> {
-    let rules = filters.read()?;
-    let Opened { tree, .. } = open(place, Listing::Available, &rules, copy_links).await?;
+    let selection = Selection::with_links(&filters.read()?, copy_links);
+    let Opened { tree, .. } = open(place, Listing::Available, selection).await?;
     let summary = summarize(&tree);
     report(
         json,
@@ -148,8 +148,9 @@ pub(super) async fn tree(
     filters: &filters::Args,
     json: bool,
 ) -> anyhow::Result<()> {
-    let rules = filters.read()?;
-    let Opened { tree, .. } = open(place, Listing::Available, &rules, copy_links).await?;
+    let mut selection = Selection::with_links(&filters.read()?, copy_links);
+    selection.depth = max_depth;
+    let Opened { tree, .. } = open(place, Listing::Available, selection).await?;
     if tree.is_file() {
         let entry = &tree.entries()[0];
         let path = name(&tree, &entry.path);
@@ -209,8 +210,7 @@ pub(super) async fn tree(
 }
 
 pub(super) async fn cat(place: &str, json: bool) -> anyhow::Result<()> {
-    let Opened { source, tree, .. } =
-        open(place, Listing::Available, &Rules::default(), false).await?;
+    let Opened { source, tree, .. } = open(place, Listing::Available, Selection::default()).await?;
     if !tree.is_file() {
         return misuse("cat reads one file. Use mux ls to find its path.");
     }
@@ -248,12 +248,12 @@ pub(super) async fn hash(
     filters: &filters::Args,
     json: bool,
 ) -> anyhow::Result<()> {
-    let rules = filters.read()?;
+    let selection = Selection::with_links(&filters.read()?, copy_links);
     let Opened {
         source,
         tree,
         known,
-    } = open(place, Listing::Available, &rules, copy_links).await?;
+    } = open(place, Listing::Available, selection).await?;
     for (file, entry) in tree
         .entries()
         .iter()
@@ -285,8 +285,9 @@ pub(super) async fn check(
     json: bool,
 ) -> anyhow::Result<()> {
     let rules = filters.read()?;
-    let a = open(left, Listing::Complete, &rules, copy_links).await?;
-    let b = open(right, Listing::Complete, &rules, copy_links).await?;
+    let selection = || Selection::with_links(&rules, copy_links);
+    let a = open(left, Listing::Complete, selection()).await?;
+    let b = open(right, Listing::Complete, selection()).await?;
     let equal = inspect::compare_with(
         (a.source.as_ref(), &a.tree, &a.known),
         (b.source.as_ref(), &b.tree, &b.known),

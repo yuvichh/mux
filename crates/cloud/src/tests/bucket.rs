@@ -464,7 +464,8 @@ fn refusal(status: u16, code: &str, message: &str) -> Answer {
     }
 }
 
-/// What is below a prefix, from where the last answer stopped.
+/// What is below a prefix, from where the last answer stopped. What has the
+/// delimiter in it after the prefix is said once, for all that begin so.
 fn listing(state: &State, query: &str) -> Answer {
     let said = |name: &str| {
         query.split('&').find_map(|pair| {
@@ -474,6 +475,7 @@ fn listing(state: &State, query: &str) -> Answer {
     };
     let prefix = said("prefix").unwrap_or_default();
     let after = said("continuation-token");
+    let delimiter = said("delimiter").filter(|delimiter| !delimiter.is_empty());
     let objects = state.objects.lock().unwrap();
     let mut left = objects
         .iter()
@@ -486,7 +488,25 @@ fn listing(state: &State, query: &str) -> Answer {
         state.name, state.page
     );
     let mut last = None;
-    for (key, held) in left.by_ref().take(state.page) {
+    for _ in 0..state.page {
+        let Some((key, held)) = left.next() else {
+            break;
+        };
+        last = Some(key);
+        let within = delimiter.as_ref().and_then(|delimiter| {
+            let at = key[prefix.len()..].find(delimiter)?;
+            Some(&key[..prefix.len() + at + delimiter.len()])
+        });
+        if let Some(within) = within {
+            while let Some((key, _)) = left.next_if(|(key, _)| key.starts_with(within)) {
+                last = Some(key);
+            }
+            let _ = write!(
+                body,
+                "<CommonPrefixes><Prefix>{within}</Prefix></CommonPrefixes>"
+            );
+            continue;
+        }
         let _ = write!(
             body,
             "<Contents><Key>{key}</Key><LastModified>{LISTED}</LastModified>\
@@ -494,7 +514,6 @@ fn listing(state: &State, query: &str) -> Answer {
             held.tag.replace('"', "&quot;"),
             held.bytes.len()
         );
-        last = Some(key);
     }
     match (left.peek(), last) {
         (Some(_), Some(last)) => {

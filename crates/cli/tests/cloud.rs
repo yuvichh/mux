@@ -1304,7 +1304,9 @@ async fn cloud_file_management_and_server_side_move_work() {
         .mux(&["tree", "s3://box/site", "--max-depth", "1"], &[])
         .await;
     assert!(tree.status.success(), "{}", said(&tree));
-    assert!(String::from_utf8_lossy(&tree.stdout).contains("index.html"));
+    let shown = String::from_utf8_lossy(&tree.stdout);
+    let shown: Vec<_> = shown.lines().collect();
+    assert_eq!(shown, ["site/", "├── css/", "├── empty", "└── index.html"]);
 
     assert!(
         trial
