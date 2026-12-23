@@ -5,7 +5,7 @@
 //! one at a time and in no order that is known beforehand.
 
 use crate::artifact::{EntryMetadata, Tree};
-use crate::place::{Failure, Foreknown, Pending, Source};
+use crate::place::{Failure, Foreknown, Pending, Room, Source};
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -99,6 +99,12 @@ pub trait Keeper: Send + Sync {
     /// Gives what is at `path` this mode and time, as far as the place keeps
     /// either. A place that keeps neither does nothing.
     fn record<'a>(&'a self, path: &'a str, metadata: EntryMetadata) -> Pending<'a, ()>;
+
+    /// How much room there is where the place is, as far as it says so. It is
+    /// asked for often, and may be as it was a moment ago.
+    fn space(&self) -> Pending<'_, Room> {
+        alloc::boxed::Box::pin(core::future::ready(Ok(Room::default())))
+    }
 
     /// Finds out what is at `path` after something was put there. It is no
     /// link.

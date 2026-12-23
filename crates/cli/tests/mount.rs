@@ -130,6 +130,20 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
+/// All these places are on the disk of the trial, but for the bucket, which
+/// says nothing.
+fn has_the_room_of_the_place(place: &str, df: &dyn Fn(&str) -> String) {
+    let said = |of: &str| serde_json::from_str::<Value>(&df(of)).unwrap();
+    let (shown, disk) = (said("view"), said("."));
+    if place.contains("s3:") {
+        assert_eq!(shown["free"], 1_u64 << 50, "{shown}");
+        return;
+    }
+    let blocks = |said: &Value| said["total"].as_u64().unwrap() / 4096;
+    assert_eq!(blocks(&shown), blocks(&disk), "{shown} {disk}");
+    assert_ne!(shown["free"], 0, "{shown}");
+}
+
 /// Changes a place through a mount in the ways programs do, and looks at the
 /// place itself then. `reach` lets mux reach it.
 fn is_changed_through_a_mount(root: &Path, place: &str, reach: &dyn Fn(&mut Command)) {
@@ -151,6 +165,8 @@ fn is_changed_through_a_mount(root: &Path, place: &str, reach: &dyn Fn(&mut Comm
     assert_eq!(mount.event["read_only"], false, "{}", mount.event);
     assert_eq!(names(&mount.view), ["deep", "old.txt"]);
     assert_eq!(mount.read("old.txt"), "old");
+
+    has_the_room_of_the_place(place, &|of| run(&["df", of, "--json"]));
 
     // With the programs of the system. Each closes what it wrote, and the
     // place has it then.
@@ -339,6 +355,9 @@ async fn a_bucket_is_read_on_demand_through_a_mount() {
     bucket.put("site/css/main.css", &styles);
     let tmp = tempfile::tempdir().unwrap();
     let mount = Mount::of(tmp.path(), &["s3://box/site"], &reach(&bucket));
+    let said = mux(tmp.path(), &["df", "view", "--json"]).output().unwrap();
+    let said: Value = serde_json::from_slice(&said.stdout).unwrap();
+    assert_eq!(said["free"], 0, "nothing is written to it: {said}");
     assert_eq!(mount.event["read_only"], true);
     assert_eq!(mount.event["allow_other"], false);
     let path = mount.at("css/main.css");

@@ -20,7 +20,12 @@ pub(super) async fn df(places: &[String], json: bool) -> anyhow::Result<()> {
     for (place, location) in places.iter().zip(&located) {
         // What is encrypted takes room where it is.
         let (behind, _) = Vault::behind(location)?;
-        let Room { total, used, free } = of(place, &behind).await?;
+        let Some(Room { total, used, free }) = of(place, &behind).await? else {
+            return misuse(format!(
+                "A bucket has no end, and does not say how much is in it. `mux du {place}` counts \
+                 it."
+            ));
+        };
         let line = Line::Room {
             place,
             total,
@@ -45,27 +50,25 @@ pub(super) async fn df(places: &[String], json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn of(raw: &str, place: &Location) -> anyhow::Result<Room> {
+/// How much room there is at `place`, called `raw` in messages. `None` for a
+/// bucket, which has no end.
+pub(super) async fn of(raw: &str, place: &Location) -> anyhow::Result<Option<Room>> {
     match place {
         Location::Local(path) => match mux::store::room(path.as_ref()) {
             Err(mux::store::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err(Failure::Absent(format!("Nothing is at {raw}.")).into())
             }
-            room => room.with_context(|| format!("cannot find the disk of {raw}")),
+            room => room
+                .map(Some)
+                .with_context(|| format!("cannot find the disk of {raw}")),
         },
         #[cfg(feature = "ssh")]
         Location::Remote(remote) => {
             let machine = reached::machine(remote).await?;
-            Ok(machine.room(&remote.path).await?)
+            Ok(Some(machine.room(&remote.path).await?))
         }
         #[cfg(feature = "cloud")]
-        Location::Cloud(cloud) => match reached::store(cloud).await?.room(&cloud.path).await? {
-            Some(room) => Ok(room),
-            None => misuse(format!(
-                "A bucket has no end, and does not say how much is in it. `mux du {raw}` counts \
-                 it."
-            )),
-        },
+        Location::Cloud(cloud) => Ok(reached::store(cloud).await?.room(&cloud.path).await?),
         _ => misuse(format!(
             "`df` cannot say how much room {raw} has. Choose a folder, a machine reached by SSH \
              or a drive."

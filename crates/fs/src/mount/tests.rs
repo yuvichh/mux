@@ -288,6 +288,23 @@ impl Keeper for Place {
     }
 }
 
+/// What a place does not say of its room is no reason not to write to it.
+#[test]
+fn a_mount_has_the_room_of_the_place() {
+    let room = |total, used, free| Some(Room { total, used, free });
+    let (block, plenty) = (u64::from(BLOCK), ROOM / u64::from(BLOCK));
+    let of = |blocks: u64| Some(blocks * block);
+    assert_eq!(blocks(room(of(100), of(40), of(50))), (100, 50));
+    assert_eq!(blocks(room(of(100), of(40), None)), (100, 60));
+    assert_eq!(blocks(room(None, None, of(50))), (50, 50));
+    assert_eq!(blocks(room(None, None, None)), (plenty, plenty));
+    // A drive without a limit.
+    assert_eq!(blocks(room(None, of(40), None)), (plenty + 40, plenty));
+    assert_eq!(blocks(room(None, Some(u64::MAX), None)).1, plenty);
+    // Nothing is written to it.
+    assert_eq!(blocks(None), (0, 0));
+}
+
 /// A mount of a folder with `a/x`, `a/sub/y` and `b` in it, each with its
 /// own path as its bytes.
 struct Trial {

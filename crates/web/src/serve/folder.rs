@@ -9,6 +9,7 @@ use super::shelf::{Found, Item, Listing};
 use hyper::StatusCode;
 use hyper::header::{CONTENT_SECURITY_POLICY, HeaderValue};
 use model::artifact::Entry;
+use model::place::Room;
 use std::fmt::Write;
 
 const STYLE: &str = "\
@@ -86,12 +87,13 @@ pub(super) fn properties(
     path: &str,
     deep: bool,
     locks: Option<&Locks>,
+    room: Room,
 ) -> Reply {
     let mut list = String::from(BEGUN);
     let name = path.rsplit('/').next().filter(|name| !name.is_empty());
     let name = name.unwrap_or_else(|| listing.nested.tree().name());
     let address = address_of(path);
-    describe(&mut list, listing, found, &address, name, locks);
+    describe(&mut list, listing, found, &address, name, locks, room);
     if let Found::Folder(folder) = found
         && deep
     {
@@ -102,7 +104,9 @@ pub(super) fn properties(
                 continue;
             }
             let address = format!("{address}/{}", encoded(item.name));
-            describe(&mut list, listing, item.found, &address, item.name, locks);
+            describe(
+                &mut list, listing, item.found, &address, item.name, locks, room,
+            );
         }
     }
     ended(list)
@@ -178,6 +182,7 @@ fn describe(
     address: &str,
     name: &str,
     locks: Option<&Locks>,
+    room: Room,
 ) {
     let (entry, slash) = match found {
         Found::Folder(entry) => (entry, "/"),
@@ -203,6 +208,12 @@ fn describe(
         }
     } else {
         list.push_str("<D:resourcetype><D:collection/></D:resourcetype>");
+        let Room { used, free, .. } = room.complete();
+        for (name, bytes) in [("available", free), ("used", used)] {
+            if let Some(bytes) = bytes {
+                let _ = write!(list, "<D:quota-{name}-bytes>{bytes}</D:quota-{name}-bytes>");
+            }
+        }
     }
     if let Some(time) = version.modified {
         let _ = write!(

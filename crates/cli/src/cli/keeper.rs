@@ -8,19 +8,20 @@ use super::{
     cp::{self, Listing},
     exit::{Exit, misuse},
     files::{self, Opened},
-    manage, ui,
+    manage, room, ui,
     vault::Vault,
 };
 use anyhow::{Context, bail};
 use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryMetadata, Tree};
 use mux::filter::Selection;
 use mux::keeper::{Keeper, Shown};
-use mux::place::{Failure, Pending, Sink, Source};
+use mux::place::{Failure, Pending, Room, Sink, Source};
 use mux::store::{Disk, Folder};
 use mux::{Location, engine};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 /// What changes `place`. Refuses one that nothing can be written to.
 pub(super) fn of(place: &Location) -> anyhow::Result<Arc<dyn Keeper>> {
@@ -103,7 +104,13 @@ struct Elsewhere {
     /// Where files are until then.
     rooms: tempfile::TempDir,
     next: AtomicU64,
+    /// How much room there was at the place when it was last asked.
+    space: tokio::sync::Mutex<Option<(Instant, Room)>>,
 }
+
+/// For how long that is taken to be so. Some programs ask before every file,
+/// and a drive takes a while to answer.
+const SPACE_LASTS: Duration = Duration::from_secs(10);
 
 impl Elsewhere {
     fn new(place: &Location) -> anyhow::Result<Self> {
@@ -123,7 +130,15 @@ impl Elsewhere {
             place: Within(place.clone()),
             rooms,
             next: AtomicU64::new(0),
+            space: tokio::sync::Mutex::default(),
         })
+    }
+
+    async fn space(&self) -> anyhow::Result<Room> {
+        let place = &self.place.0;
+        let (behind, _) = Vault::behind(place)?;
+        let said = room::of(&place.to_string(), &behind).await?;
+        Ok(said.unwrap_or_default())
     }
 
     /// Copies what `sources` hold to `path`, in the place of a file that is
@@ -251,6 +266,21 @@ pub(super) fn told<T>(done: anyhow::Result<T>) -> Result<T, Failure> {
 }
 
 impl Keeper for Elsewhere {
+    /// A place that did not answer is not asked again at once either.
+    fn space(&self) -> Pending<'_, Room> {
+        Box::pin(async {
+            let mut space = self.space.lock().await;
+            if let Some((asked, room)) = *space
+                && asked.elapsed() < SPACE_LASTS
+            {
+                return Ok(room);
+            }
+            let room = self.space().await;
+            *space = Some((Instant::now(), *room.as_ref().unwrap_or(&Room::default())));
+            told(room)
+        })
+    }
+
     fn room(&self, _: &str) -> Result<String, Failure> {
         let next = self.next.fetch_add(1, Ordering::Relaxed);
         let room = self.rooms.path().join(next.to_string());
