@@ -114,8 +114,7 @@ impl Selection<'_> {
                 return Ok(false);
             }
             let source = &before.sources[0];
-            let digest =
-                engine::inspect::stream(source.as_ref(), &before.tree, old, |_| Ok(())).await?;
+            let digest = engine::inspect::digest(source.as_ref(), &before.tree, &[], old).await?;
             if digest != *expected {
                 return Ok(false);
             }
@@ -750,7 +749,7 @@ async fn snapshot(
         {
             previous
         } else {
-            engine::inspect::stream(source.as_ref(), &tree, i, |_| Ok(())).await?
+            engine::inspect::digest(source.as_ref(), &tree, &[], i).await?
         };
         if let Some(validator) = encoded {
             seen_validators.insert(entry.path.clone(), validator);

@@ -1,9 +1,13 @@
 //! A file or a folder on another machine, as a place to read from.
 
 use crate::session::Session;
+use crate::shell::Shell;
 use crate::wire::{self, Attrs, Kind, Named, Reply, Request, status};
 use model::artifact::path::{depth, is_safe_target};
-use model::artifact::{Entry, EntryKind, EntryMetadata, PERMISSION_BITS, Timestamp, is_part_name};
+use model::artifact::{
+    DigestKind, Entry, EntryKind, EntryMetadata, FileDigest, PERMISSION_BITS, Timestamp,
+    is_part_name,
+};
 use model::filter::{Rules, Selection};
 use model::mirror::TRASH;
 use model::place::{
@@ -281,6 +285,14 @@ pub(crate) async fn reach(
     port: Option<u16>,
     options: &Options,
 ) -> Result<Arc<Session>, Failure> {
+    let mut program = command(port, options);
+    // After `--` nothing is read as an option, whatever the host is.
+    program.args(["-s", "--", host, "sftp"]);
+    Session::run(program, host, Some(Shell::of(host, port, options))).await
+}
+
+/// `ssh`, that is yet to be told which machine is meant and what to do there.
+pub(crate) fn command(port: Option<u16>, options: &Options) -> Command {
     let mut program = Command::new(&options.program);
     // What OpenSSH's own `sftp` passes: nothing but this conversation
     // goes over the connection, and no terminal is asked for.
@@ -300,9 +312,7 @@ pub(crate) async fn reach(
     if let Some(port) = port {
         program.arg("-p").arg(port.to_string());
     }
-    // After `--` nothing is read as an option, whatever the host is.
-    program.args(["-s", "--", host, "sftp"]);
-    Session::run(program, host).await
+    program
 }
 
 /// What is recorded of an entry, as a manifest records it.
@@ -658,6 +668,16 @@ impl Source for Remote {
 
     fn describe(&self) -> Pending<'_, Description> {
         Box::pin(std::future::ready(Ok(self.0.described.clone())))
+    }
+
+    fn digest(&self, file: usize, kind: DigestKind) -> Pending<'_, Option<FileDigest>> {
+        Box::pin(async move {
+            let Some(found) = self.0.found.get(file) else {
+                return Ok(None);
+            };
+            let session = &self.0.session;
+            Ok(session.digest(&found.path, &found.attrs, kind).await)
+        })
     }
 
     fn open(&self, file: usize, offset: u64, len: u64) -> Pending<'_, Box<dyn Reader>> {

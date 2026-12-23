@@ -22,6 +22,7 @@
 mod place;
 mod remote;
 mod session;
+mod shell;
 // The server of these tests serves a folder of this machine by its own
 // paths, and stands for a machine whose paths are written with `/`.
 #[cfg(all(test, unix))]

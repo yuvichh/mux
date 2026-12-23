@@ -368,6 +368,10 @@ against it. To compare two files, `mux check` and `--checksum` use the
 digest that one side has, and read only the other. If neither has one, both
 are read and compared by SHA-256.
 
+In builds after 0.5.0, a machine reached by SSH [works out the
+digest](#digests-over-ssh) of a file itself, if it can, and the file does not
+come over the connection.
+
 A bucket gives a hint. Google Cloud Storage has the MD5 of most objects, and
 the ETag of an object in S3 is its MD5 unless it was sent in parts or
 encrypted with a key from KMS. A file with that MD5 is the same, and the
@@ -407,6 +411,23 @@ SSH server has on.
   while it is read ends the copy with 5.
 - `mux sync server:/srv/site ./site` and `mux probe server:/srv/site` take
   the same places.
+
+#### Digests over SSH
+
+`mux hash`, `mux check` and `--checksum` need the digest of a file. In builds
+after 0.5.0 the other machine is asked for it when more than 1 MiB would have
+to be read:
+
+- mux runs `ssh` a second time, once, for `sh` on that machine. It is told to
+  run what is there: `sha256sum`, `shasum`, `sha256` or `openssl` for a
+  SHA-256, and `md5sum`, `md5` or `openssl` for an MD5.
+- That `ssh` never asks for a password. If yours needs one, or the machine
+  allows only SFTP, has none of these programs or shows other files over SFTP
+  than a shell sees, the files are read as before. The answer is the same and
+  takes longer.
+- To type a password once for both, let `ssh` share a connection:
+  `ControlMaster auto`, `ControlPath ~/.ssh/%C` and `ControlPersist 1m` in
+  `~/.ssh/config`.
 
 ### To a machine you can ssh to
 
@@ -1054,10 +1075,11 @@ mux mount crypt:server:backup// ./mnt --write
   using it.
 - `mux hash PLACE` reads each regular file and prints its SHA-256 and
   path, separated by a tab. Accepts filter flags. On Google Drive,
-  `mux hash` reuses Drive's `sha256Checksum` without downloading file bytes.
+  `mux hash` reuses Drive's `sha256Checksum` without downloading file bytes,
+  and a machine reached by SSH [works it out itself](#digests-over-ssh).
 - `mux check LEFT RIGHT` compares paths, types, symbolic link targets and
   file contents. It reads matching-size files on both sides, but not those
-  cloud storage gives a [digest](#digests) of, and ignores timestamps,
+  that the place gives a [digest](#digests) of, and ignores timestamps,
   permissions and sync trash. With `--size-only`, `mux check` compares paths, entry kinds
   and file sizes without reading file contents. Accepts filter flags.
   Differences give exit code 1. A comparison stops if the listing is
@@ -1297,7 +1319,7 @@ with a tab between the step and the path. `.` is the destination itself.
 | Option | Meaning |
 | --- | --- |
 | `--dry-run` | Say what would be done, and do none of it. |
-| `--checksum`, `-c` | Compare matching-size files by content digest instead of size and modification time (for a ticket, by its chunk digests). Where cloud storage gives a [digest](#digests), its files are not downloaded for that. With `--two-way`, forces re-hashing cloud files instead of reusing cached validators. Conflicts with `--size-only`. |
+| `--checksum`, `-c` | Compare matching-size files by content digest instead of size and modification time (for a ticket, by its chunk digests). Where cloud storage gives a [digest](#digests), or a machine reached by SSH works it out, files are not downloaded for that. With `--two-way`, forces re-hashing cloud files instead of reusing cached validators. Conflicts with `--size-only`. |
 | `--size-only` | Compare files by size alone, ignoring modification times (one-way only). Conflicts with `--checksum`. |
 | `--update`, `-u` | Skip files where the destination is strictly newer than the source (one-way only). |
 | `--ignore-existing` | Skip files that already exist at the destination (one-way only). |

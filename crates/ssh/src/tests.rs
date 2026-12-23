@@ -3,11 +3,12 @@
 //! system's own `sftp-server` where there is one.
 
 use crate::remote::Remote;
-use crate::session::Session;
+use crate::session::{Behind, Session};
+use crate::shell::Shell;
 use crate::wire::served::{self, Asked, answer, asked};
 use crate::wire::{Attrs, Named, Reply, status};
 use engine::conformance::{Sample, check_source};
-use model::artifact::{EntryKind, Timestamp};
+use model::artifact::{DigestKind, EntryKind, FileDigest, Timestamp};
 use model::filter::Selection;
 use model::place::{Arrived, Failure, Source};
 use std::collections::HashMap;
@@ -172,11 +173,15 @@ fn serve(asked: &Asked, open: &mut HashMap<Vec<u8>, Open>, manner: &Manner, seen
 /// Starts a server on one end of a pipe, and gives a session over the
 /// other.
 async fn served(manner: Manner) -> (Result<Arc<Session>, Failure>, Arc<Seen>) {
+    served_with(manner, Behind::default()).await
+}
+
+async fn served_with(manner: Manner, behind: Behind) -> (Result<Arc<Session>, Failure>, Arc<Seen>) {
     let (near, far) = tokio::io::duplex(64 * 1024);
     let seen = Arc::new(Seen::default());
     tokio::spawn(serving(far, manner, seen.clone()));
     let (output, input) = tokio::io::split(near);
-    let session = Session::over(output, input, None, || {
+    let session = Session::over(output, input, behind, || {
         "the server of the test hung up".into()
     })
     .await;
@@ -602,7 +607,10 @@ async fn a_conversation_that_does_not_begin_says_why() {
     let (near, far) = tokio::io::duplex(1024);
     drop(far);
     let (output, input) = tokio::io::split(near);
-    let silent = Session::over(output, input, None, || "ssh: no route to host".into()).await;
+    let silent = Session::over(output, input, Behind::default(), || {
+        "ssh: no route to host".into()
+    })
+    .await;
     assert_eq!(
         silent.unwrap_err(),
         Failure::Unreachable("ssh: no route to host".into())
@@ -610,7 +618,7 @@ async fn a_conversation_that_does_not_begin_says_why() {
 
     // A program that cannot be run at all.
     let missing = tokio::process::Command::new("/nonexistent/ssh-of-a-test");
-    let cannot = Session::run(missing, "host").await.unwrap_err();
+    let cannot = Session::run(missing, "host", None).await.unwrap_err();
     assert!(
         matches!(&cannot, Failure::Fatal(why) if why.contains("cannot run")),
         "{cannot}"
@@ -640,7 +648,7 @@ async fn the_servers_own_sftp_server_passes_the_checks() {
     let tmp = tempfile::tempdir().unwrap();
     let sample = Sample::new().unwrap();
     let root = written(&sample, tmp.path());
-    let session = Session::run(tokio::process::Command::new(server), "this machine").await;
+    let session = Session::run(tokio::process::Command::new(server), "this machine", None).await;
     let remote = Remote::over(session.unwrap(), "this machine", root.to_str().unwrap()).await;
     let remote = remote.unwrap();
     assert_eq!(check_source(&remote, &sample).await, Ok(()));
@@ -651,7 +659,7 @@ async fn the_servers_own_sftp_server_passes_the_checks() {
         .collect();
     let big = tmp.path().canonicalize().unwrap().join("big.bin");
     std::fs::write(&big, &bytes).unwrap();
-    let session = Session::run(tokio::process::Command::new(server), "this machine").await;
+    let session = Session::run(tokio::process::Command::new(server), "this machine", None).await;
     let remote = Remote::over(session.unwrap(), "this machine", big.to_str().unwrap()).await;
     let read = remote.unwrap().read(0, 0, 1_500_000).await.unwrap();
     assert!(read == bytes);
@@ -667,7 +675,7 @@ async fn this_machine() -> Option<crate::Machine> {
         eprintln!("no sftp-server on this system: not checked against a real one");
         return None;
     };
-    let session = Session::run(tokio::process::Command::new(server), "this machine").await;
+    let session = Session::run(tokio::process::Command::new(server), "this machine", None).await;
     Some(crate::Machine::over(session.unwrap(), "this machine"))
 }
 
@@ -696,4 +704,196 @@ async fn a_folder_on_another_machine_is_a_place() {
     );
     let nothing = base.join("is not there");
     assert_eq!(machine.is_folder(nothing.to_str().unwrap()).await, Ok(None));
+}
+
+/// Files on a machine whose shell is what `script` runs.
+struct Shelled {
+    tmp: tempfile::TempDir,
+    /// With what names there are files, each larger than the last.
+    names: Vec<&'static str>,
+    remote: Remote,
+    seen: Arc<Seen>,
+}
+
+const LARGE: usize = 1 << 20;
+
+impl Shelled {
+    async fn new(script: &str, names: &[&'static str], size: usize) -> Self {
+        Self::of(script, names, size, |shell| shell).await
+    }
+
+    async fn of(
+        script: &str,
+        names: &[&'static str],
+        size: usize,
+        manner: impl FnOnce(Shell) -> Shell,
+    ) -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        std::fs::create_dir(&root).unwrap();
+        for (more, name) in names.iter().enumerate() {
+            let bytes: Vec<u8> = (0..=250).cycle().take(size + more).collect();
+            std::fs::write(root.join(name), bytes).unwrap();
+        }
+        let program = tmp.path().join("ssh");
+        // It notes that it was run.
+        let noted = tmp.path().join("noted");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\n{script}\n",
+            noted.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        let may_run = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&program, may_run).unwrap();
+        // Some systems look at a new program for a while before it runs.
+        let mut first = std::process::Command::new(&program);
+        let nothing = std::process::Stdio::null;
+        first.stdin(nothing()).stdout(nothing()).status().unwrap();
+        std::fs::remove_file(tmp.path().join("noted")).unwrap();
+        let options = crate::Options {
+            program: program.into(),
+        };
+        let shell = manner(Shell::of("host", Some(2222), &options));
+        let (session, seen) = served_with(Manner::default(), Behind::with(shell)).await;
+        let remote = Remote::over(session.unwrap(), "host", root.to_str().unwrap()).await;
+        Self {
+            tmp,
+            names: names.to_vec(),
+            remote: remote.unwrap(),
+            seen,
+        }
+    }
+
+    async fn number(&self, name: &str) -> usize {
+        let described = self.remote.describe().await.unwrap();
+        let mut entries = described.entries.iter();
+        entries.position(|(entry, _)| entry.path == name).unwrap()
+    }
+
+    async fn digest(&self, name: &str, kind: DigestKind) -> Option<FileDigest> {
+        let file = self.number(name).await;
+        self.remote.digest(file, kind).await.unwrap()
+    }
+
+    fn right(&self, name: &str, kind: DigestKind) -> FileDigest {
+        let bytes = std::fs::read(self.tmp.path().join("root").join(name)).unwrap();
+        let mut hasher = engine::digest::Hasher::new(kind);
+        hasher.update(&bytes);
+        hasher.finish()
+    }
+
+    /// How the shell was run, each time.
+    fn ran(&self) -> Vec<String> {
+        let noted = std::fs::read_to_string(self.tmp.path().join("noted"));
+        noted
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn the_other_machine_works_out_digests_whatever_a_file_is_called() {
+    let names = [
+        "it's",
+        "-n",
+        "a\nb",
+        "$HOME `ls` \"x\"",
+        "*",
+        "mux: done",
+        " ",
+        "\\",
+        "ü",
+    ];
+    // What a machine says to everyone first is not taken for an answer.
+    for script in ["exec sh", "echo; echo 'Welcome to host!'; exec sh"] {
+        let there = Shelled::new(script, &names, LARGE).await;
+        for kind in [DigestKind::Sha256, DigestKind::Md5] {
+            for name in &there.names {
+                let digest = there.digest(name, kind).await;
+                assert_eq!(digest, Some(there.right(name, kind)), "{name:?}");
+            }
+        }
+        // There is one shell for all of them, and no file was read.
+        let ran = there.ran();
+        assert_eq!(ran.len(), 1);
+        assert!(
+            ran[0].ends_with("-p 2222 -oBatchMode=yes -- host sh"),
+            "{ran:?}"
+        );
+        assert_eq!(there.seen.reads.load(Ordering::Relaxed), 0);
+        // It has no program for this kind.
+        assert_eq!(there.digest("*", DigestKind::QuickXor).await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_machine_that_works_out_no_digests_is_asked_once() {
+    for script in [
+        "exit 1",
+        "echo no shell for you",
+        "cat > /dev/null",
+        "echo 'mux: ready'; cat > /dev/null",
+        // It has no such programs.
+        "PATH=/nowhere; while read -r line; do eval \"$line\"; done",
+    ] {
+        let there = Shelled::of(script, &["a", "b"], LARGE, Shell::hurry).await;
+        for name in ["a", "b", "a"] {
+            assert_eq!(there.digest(name, DigestKind::Sha256).await, None);
+        }
+        assert_eq!(there.ran().len(), 1, "{script}");
+    }
+}
+
+#[tokio::test]
+async fn nobody_begins_a_shell_for_a_few_small_files() {
+    let there = Shelled::new("exec sh", &["a", "b"], 100).await;
+    for _ in 0..7 {
+        assert_eq!(there.digest("a", DigestKind::Sha256).await, None);
+        assert_eq!(there.digest("b", DigestKind::Sha256).await, None);
+    }
+    assert_eq!(there.ran().len(), 0);
+    // For many it pays.
+    for _ in 0..2 {
+        there.digest("a", DigestKind::Sha256).await;
+    }
+    let right = Some(there.right("b", DigestKind::Sha256));
+    assert_eq!(there.digest("b", DigestKind::Sha256).await, right);
+    assert_eq!(there.ran().len(), 1);
+}
+
+#[tokio::test]
+async fn a_digest_is_that_of_the_file_that_was_found() {
+    let there = Shelled::new("exec sh", &["same", "other"], LARGE).await;
+    let path = |name: &str| there.tmp.path().join("root").join(name);
+    let time = std::fs::metadata(path("other")).unwrap().modified();
+    // One that has another size now, and one that has another time.
+    std::fs::write(path("other"), "short").unwrap();
+    let file = std::fs::File::open(path("other")).unwrap();
+    file.set_modified(time.unwrap()).unwrap();
+    assert_eq!(there.digest("other", DigestKind::Sha256).await, None);
+    assert!(there.digest("same", DigestKind::Sha256).await.is_some());
+    let file = std::fs::File::open(path("same")).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(there.digest("same", DigestKind::Sha256).await, None);
+}
+
+/// Whoever does not wait for an answer leaves none for the next question.
+#[tokio::test]
+async fn an_answer_that_nobody_waited_for_is_not_given_to_somebody_else() {
+    let slow = "sha256sum() { sleep 0.3; echo \"$(printf '0%.0s' $(seq 64)) -\"; }";
+    let script = format!("echo \"$$\"; {slow}; while read -r line; do eval \"$line\"; done");
+    let there = Shelled::new(&script, &["a", "b"], LARGE).await;
+    let md5 = Some(there.right("a", DigestKind::Md5));
+    assert_eq!(there.digest("a", DigestKind::Md5).await, md5);
+    let gave_up = tokio::time::timeout(
+        Duration::from_millis(100),
+        there.digest("a", DigestKind::Sha256),
+    );
+    assert!(gave_up.await.is_err());
+    let md5 = there.digest("b", DigestKind::Md5).await;
+    assert_eq!(md5, Some(there.right("b", DigestKind::Md5)));
+    assert_eq!(there.ran().len(), 2);
 }

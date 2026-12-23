@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Compare files over SSH without fetching them: `mux hash`, `mux check` and
+  `--checksum` ask the other machine for the digest of a file. 256 MiB on a
+  machine 20 ms away take 1.3 seconds instead of 13. A machine that allows only
+  SFTP is read as before (#255).
 - See a place at once with `mux mount`, however much lies in it: a folder is
   listed when somebody looks into it. 1,110 folders on a server 20 ms away
   are mounted in 0.06 seconds instead of 1.6. What others change in the place

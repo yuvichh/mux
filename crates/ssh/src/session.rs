@@ -7,7 +7,9 @@
 //! as soon as it is asked, so many can be asked before the first answer is
 //! read.
 
-use crate::wire::{self, Greeting, Reply, Request};
+use crate::shell::Shell;
+use crate::wire::{self, Attrs, Greeting, Reply, Request};
+use model::artifact::{DigestKind, FileDigest};
 use model::place::Failure;
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -35,9 +37,27 @@ pub(crate) struct Session {
     next: AtomicU32,
     /// What the other machine said of itself as the conversation began.
     greeting: Greeting,
-    /// The program that carries the conversation, if it is one. It is
-    /// stopped when the session is let go of.
+    behind: Behind,
+}
+
+/// What a conversation is carried on with.
+#[derive(Debug, Default)]
+pub(crate) struct Behind {
+    /// The program that carries it, if it is one. It is stopped when the
+    /// session is let go of.
     _child: Option<Child>,
+    /// A shell on the same machine, for what SFTP cannot say.
+    shell: Option<Shell>,
+}
+
+#[cfg(test)]
+impl Behind {
+    pub(crate) fn with(shell: Shell) -> Self {
+        Self {
+            _child: None,
+            shell: Some(shell),
+        }
+    }
 }
 
 /// An answer that is on its way.
@@ -86,7 +106,11 @@ impl Session {
     ///
     /// What the program writes for a person to read is kept, and is part
     /// of the failure if the conversation does not begin or breaks off.
-    pub(crate) async fn run(mut program: Command, to: &str) -> Result<Arc<Self>, Failure> {
+    pub(crate) async fn run(
+        mut program: Command,
+        to: &str,
+        shell: Option<Shell>,
+    ) -> Result<Arc<Self>, Failure> {
         let ran = program
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -130,7 +154,11 @@ impl Session {
                 }
             }
         };
-        Self::over(output, input, Some(child), why).await
+        let behind = Behind {
+            _child: Some(child),
+            shell,
+        };
+        Self::over(output, input, behind, why).await
     }
 
     /// Begins a conversation over `output`, which the other machine's
@@ -139,7 +167,7 @@ impl Session {
     pub(crate) async fn over(
         mut output: impl AsyncRead + Send + Unpin + 'static,
         mut input: impl AsyncWrite + Send + Unpin + 'static,
-        child: Option<Child>,
+        behind: Behind,
         why: impl Fn() -> String + Send + Sync + 'static,
     ) -> Result<Arc<Self>, Failure> {
         // The first exchange: each says its version. It is waited for as
@@ -210,8 +238,28 @@ impl Session {
             waiting,
             next: AtomicU32::new(1),
             greeting,
-            _child: child,
+            behind,
         }))
+    }
+
+    /// The digest of the file at `path`, that was found there as `found`, if
+    /// the other machine works it out. `None` if it does not, or if the file
+    /// is not the one that was found any more.
+    pub(crate) async fn digest(
+        &self,
+        path: &str,
+        found: &Attrs,
+        kind: DigestKind,
+    ) -> Option<FileDigest> {
+        let shell = self.behind.shell.as_ref()?;
+        let digest = shell.digest(path, found.size?, kind).await?;
+        match self.ask(&Request::Stat(path.as_bytes())).answer().await {
+            Ok(Reply::Attrs(now)) => {
+                let is_it = now.size == found.size && now.modified == found.modified;
+                is_it.then_some(digest)
+            }
+            _ => None,
+        }
     }
 
     /// What the other machine said of itself as the conversation began.

@@ -16,7 +16,8 @@ use crate::remote::{Options, directory_entries, reach};
 use crate::session::{Asked, Session};
 use crate::wire::{self, Attrs, Kind, Reply, Request, status};
 use model::artifact::{
-    Bitfield, EntryKind, EntryMetadata, Hash, PART_SUFFIX, Timestamp, Tree, is_safe_component,
+    Bitfield, DigestKind, EntryKind, EntryMetadata, FileDigest, Hash, PART_SUFFIX, Timestamp, Tree,
+    is_safe_component,
 };
 use model::assembly::Assembly;
 use model::filter::Selection;
@@ -1337,6 +1338,17 @@ impl Sink for RemoteFolder {
             said: Said::default(),
             precision: Precision::Seconds,
         }))
+    }
+
+    fn digest_existing(&self, file: usize, kind: DigestKind) -> Pending<'_, Option<FileDigest>> {
+        Box::pin(async move {
+            let seen = self.seen()?;
+            let Some(there) = seen.get(file).and_then(|seen| seen.there.as_ref()) else {
+                return Ok(None);
+            };
+            let path = self.final_path(file);
+            Ok(self.0.session.digest(&path, there, kind).await)
+        })
     }
 
     fn read_existing(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {

@@ -46,7 +46,8 @@ impl Trial {
         // It notes how it was run, and then is the server.
         let noted = tmp.path().join("ran-as");
         let script = format!(
-            "#!/bin/sh\necho \"$@\" >> '{}'\nexec {server}\n",
+            "#!/bin/sh\necho \"$@\" >> '{}'\ncase \"$*\" in\n*'-- server sh') exec sh ;;\n\
+             *) exec {server} ;;\nesac\n",
             noted.display()
         );
         let stand_in = tmp.path().join("ssh");
@@ -687,6 +688,65 @@ fn ssh_sync_and_cp_support_checksum_and_ignore_existing() {
     let chk = trial.mux(&["sync", "--checksum", "--no-trash", "src", &to]);
     assert!(chk.status.success(), "{}", text(&chk.stderr));
     assert_eq!(std::fs::read(trial.path("dst/data.bin")).unwrap(), b"1111");
+}
+
+/// The other machine works out the digest of a large file itself. If it cannot,
+/// the file is read, and the answer is the same.
+#[test]
+fn a_large_file_on_another_machine_is_not_fetched_to_be_compared() {
+    let Some(trial) = Trial::new() else { return };
+    let remote = trial.site();
+    let big = format!("{remote}/assets/big.bin");
+    let shells = || {
+        let ran = trial.ran_as();
+        ran.iter()
+            .filter(|ran| ran.ends_with("-- server sh"))
+            .count()
+    };
+    let here = trial.mux(&["hash", "site/assets/big.bin"]);
+    let [has_a_shell, has_none] = [true, false].map(|has_a_shell| {
+        if !has_a_shell {
+            let script = std::fs::read_to_string(trial.path("ssh")).unwrap();
+            let without = script.replace("exec sh ;;", "exit 1 ;;");
+            assert_ne!(script, without);
+            std::fs::write(trial.path("ssh"), without).unwrap();
+        }
+        let before = shells();
+        let hash = trial.mux(&["hash", &big]);
+        assert!(hash.status.success(), "{}", text(&hash.stderr));
+        let digest = |of: &Output| {
+            text(&of.stdout)
+                .split_whitespace()
+                .next()
+                .map(str::to_owned)
+        };
+        assert_eq!(digest(&hash), digest(&here));
+        // There is one connection for it, however many files are compared.
+        assert_eq!(shells() - before, 1);
+        let check = trial.mux(&["check", "site", &remote]);
+        assert!(check.status.success(), "{}", text(&check.stderr));
+        assert_eq!(shells() - before, 2);
+
+        // What is there already is not sent again, and what only looks the
+        // same is.
+        for (command, to) in [("cp", "there/"), ("sync", "there/site")] {
+            let to = format!("server:{}/{to}", trial.path("").display());
+            let copy = || trial.mux(&[command, "--checksum", "site", &to, "--copy-links"]);
+            assert!(copy().status.success());
+            let there = trial.path("there/site/assets/big.bin");
+            let mut bytes = std::fs::read(&there).unwrap();
+            bytes[2_000_000] ^= 1;
+            std::fs::write(&there, bytes).unwrap();
+            on_the_second(&there);
+            let before = shells();
+            let again = copy();
+            assert!(again.status.success(), "{}", text(&again.stderr));
+            assert_eq!(shells() - before, 1, "{command}");
+            assert_same_tree(&trial.path("site/assets"), &trial.path("there/site/assets"));
+        }
+        (hash.stdout, check.stdout)
+    });
+    assert_eq!(has_a_shell, has_none);
 }
 
 #[test]
