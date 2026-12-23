@@ -408,7 +408,7 @@ impl Store {
                 self.named(from)
             )));
         }
-        let below = crate::prefix(from);
+        let (below, into) = (crate::prefix(from), crate::prefix(to));
         let listed = self
             .operator
             .list_with(&below)
@@ -417,12 +417,12 @@ impl Store {
             .map_err(|e| crate::objects::failure(&e, &self.named(from), "listed", self.refused))?;
         let mut pairs = Vec::new();
         for entry in &listed {
-            if !entry.metadata().is_file() {
+            if !entry.metadata().is_file() && !entry.metadata().is_dir() {
                 continue;
             }
+            // A folder that was made there is an object too.
             if let Some(suffix) = entry.path().strip_prefix(&below) {
-                let dst = crate::join(to, suffix);
-                pairs.push((entry.path().to_owned(), dst));
+                pairs.push((entry.path().to_owned(), format!("{into}{suffix}")));
             }
         }
         if pairs.is_empty() {
@@ -433,16 +433,21 @@ impl Store {
         }
         if !dry_run {
             for (src_key, dst_key) in &pairs {
-                self.operator.copy(src_key, dst_key).await.map_err(|e| {
+                let made = if src_key.ends_with('/') {
+                    self.operator.create_dir(dst_key).await
+                } else {
+                    self.operator.copy(src_key, dst_key).await.map(drop)
+                };
+                made.map_err(|e| {
                     crate::objects::failure(&e, &self.named(src_key), "moved", self.refused)
                 })?;
             }
-            for (src_key, _) in &pairs {
+            // What is in a folder goes before the folder.
+            for (src_key, _) in pairs.iter().rev() {
                 self.operator.delete(src_key).await.map_err(|e| {
                     crate::objects::failure(&e, &self.named(src_key), "removed", self.refused)
                 })?;
             }
-            let _ = self.operator.delete(&below).await;
         }
         Ok(pairs
             .into_iter()

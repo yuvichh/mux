@@ -1446,6 +1446,84 @@ async fn cloud_file_management_and_server_side_move_work() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn folders_made_in_a_bucket_go_where_what_is_in_them_goes() {
+    let trial = Trial::new().await;
+    let keys = || {
+        let mut keys = trial.bucket.keys();
+        keys.retain(|key| !key.starts_with("site"));
+        keys
+    };
+    let run = async |args: &[&str]| {
+        let out = trial.mux(args, &[]).await;
+        assert!(out.status.success(), "{}", said(&out));
+        let lines = String::from_utf8(out.stdout).unwrap();
+        lines.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    for folder in ["alone", "a", "a/empty", "a/empty/deep"] {
+        run(&["mkdir", &format!("s3://box/{folder}")]).await;
+    }
+    trial.bucket.put("a/file", b"x");
+    trial.bucket.put("a/named/file", b"x");
+
+    // What would be done is said, and then done.
+    let mv = ["mv", "s3://box/a", "s3://box/b"];
+    let moved = [
+        "move\ts3://box/a/\ts3://box/b/",
+        "move\ts3://box/a/empty/\ts3://box/b/empty/",
+        "move\ts3://box/a/empty/deep/\ts3://box/b/empty/deep/",
+        "move\ts3://box/a/file\ts3://box/b/file",
+        "move\ts3://box/a/named/file\ts3://box/b/named/file",
+    ];
+    assert_eq!(run(&[&mv[..], &["--dry-run"]].concat()).await, moved);
+    assert_eq!(keys().len(), 6);
+    assert_eq!(run(&mv).await, moved);
+    let there = [
+        "alone/",
+        "b/",
+        "b/empty/",
+        "b/empty/deep/",
+        "b/file",
+        "b/named/file",
+    ];
+    assert_eq!(keys(), there);
+    run(&["mv", "s3://box/alone", "s3://box/other"]).await;
+    assert_eq!(keys()[5], "other/");
+
+    // No request is made for a folder that only names tell of.
+    let before = trial.bucket.asked().len();
+    let removed = run(&["rm", "-r", "s3://box/b"]).await;
+    let asked = trial.bucket.asked().split_off(before);
+    let asked = asked.iter().filter(|asked| asked.method == "DELETE");
+    assert_eq!(asked.count(), 5);
+    assert_eq!(
+        removed,
+        [
+            "remove\ts3://box/b/named/file",
+            "remove\ts3://box/b/file",
+            "remove\ts3://box/b/empty/deep",
+            "remove\ts3://box/b/empty",
+            "remove\ts3://box/b",
+        ]
+    );
+    assert_eq!(keys(), ["other/"]);
+    let only = ["rm", "-r", "s3://box/other"];
+    assert_eq!(
+        run(&[&only[..], &["--dry-run"]].concat()).await,
+        ["remove\ts3://box/other"]
+    );
+    assert_eq!(keys(), ["other/"]);
+    run(&only).await;
+    assert_eq!(keys(), Vec::<String>::new());
+
+    // Something that is kept keeps the folder it is in.
+    run(&["mkdir", "s3://box/kept"]).await;
+    trial.bucket.put("kept/a.txt", b"x");
+    trial.bucket.put("kept/b.md", b"x");
+    run(&["rm", "-r", "s3://box/kept", "--exclude", "*.md"]).await;
+    assert_eq!(keys(), ["kept/", "kept/b.md"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cloud_filters_copy_links_and_backup_dir_work() {
     let trial = Trial::new().await;
     trial.bucket.put("data/small.txt", b"ab");
