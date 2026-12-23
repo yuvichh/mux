@@ -2,12 +2,14 @@
 //! hour, and what a new one is given for.
 
 use crate::patient::seconds;
-use model::place::Failure;
+use model::place::{Arrived, Failure};
 use model::retry::{self, Met, Trouble};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
+use web::{Sender, Unsent};
 
 /// Which drive a token is for, and what to say when it is not taken.
 #[derive(Debug, Clone, Copy)]
@@ -24,7 +26,13 @@ pub(crate) struct Service {
     pub(crate) renewed: fn(&str, &str, &str),
 }
 
-pub(crate) enum Credentials {
+pub(crate) struct Credentials {
+    token: Token,
+    /// Sends what carries a file.
+    pub(crate) sender: Sender,
+}
+
+enum Token {
     /// A token that is good now.
     Access(String),
     Refresh(Box<Refresh>),
@@ -60,47 +68,56 @@ impl Credentials {
     ) -> Result<Self, Failure> {
         let var = |what: &str| said(&format!("{}{what}", service.prefix));
         let secret = var("CLIENT_SECRET");
-        match (var("REFRESH_TOKEN"), var("CLIENT_ID")) {
+        let token = match (var("REFRESH_TOKEN"), var("CLIENT_ID")) {
             (Some(token), Some(id)) if secret.is_some() || !needs_secret => {
-                Ok(Self::Refresh(Box::new(Refresh {
+                Token::Refresh(Box::new(Refresh {
                     service,
                     token: Mutex::new(token),
                     id,
                     secret,
                     cached: Mutex::default(),
-                })))
+                }))
             }
-            _ => var("ACCESS_TOKEN").map(Self::Access).ok_or_else(|| {
+            _ => var("ACCESS_TOKEN").map(Token::Access).ok_or_else(|| {
                 Failure::Fatal(format!(
                     "{}:// needs to be let into the drive. {}",
                     service.scheme, service.refused
                 ))
-            }),
-        }
+            })?,
+        };
+        let sender = Sender::new()?;
+        Ok(Self { token, sender })
     }
 
     async fn token(&self, client: &Client) -> Result<String, Failure> {
-        match self {
-            Self::Access(token) => Ok(token.clone()),
-            Self::Refresh(refresh) => refresh.token(client).await,
+        match &self.token {
+            Token::Access(token) => Ok(token.clone()),
+            Token::Refresh(refresh) => refresh.token(client).await,
         }
     }
 
-    /// Sends `request`, showing the token.
+    /// Sends `request`, showing the token. If it carries something, `sent`
+    /// counts that as it leaves.
     pub(crate) async fn send(
         &self,
         client: &Client,
         request: RequestBuilder,
+        sent: Option<&Arc<Arrived>>,
         name: &str,
     ) -> Result<Response, Failure> {
         let mut request = request.bearer_auth(self.token(client).await?);
         let mut tried = 0;
         loop {
             let again = request.try_clone();
-            let answer = request.send().await.map_err(|e| {
+            let answer = if sent.is_some() {
+                self.sender.send(request, sent).await
+            } else {
+                let answer = request.send().await;
+                answer.map_err(|e| Unsent::Failed(e.without_url()))
+            };
+            let answer = answer.map_err(|e| {
                 Failure::Unreachable(format!(
-                    "{name} request failed. Run the command again to resume. {}",
-                    e.without_url()
+                    "{name} request failed. Run the command again to resume. {e}"
                 ))
             })?;
             let (Some(again), Some(wait)) = (again, asks_to_wait(&answer, tried)) else {

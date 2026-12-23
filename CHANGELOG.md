@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Send files over a slow link. An upload is given up only when nothing moves
+  any more, and no longer because it takes a while: a copy to `webdav://` or
+  to a web address had 30 seconds in all, and one to a bucket failed on an
+  uplink below about 9 Mbit/s (#235).
 - Go on when a bucket answers that it is busy or has met with a fault, or
   hangs up. What it did not take is sent again, up to five times. One such
   answer ended a copy of any size before (#233).

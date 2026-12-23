@@ -9,7 +9,7 @@ use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use model::artifact::{Hash, is_safe_component};
 use model::filter::Selection;
 use model::location::Cloud;
-use model::place::Failure;
+use model::place::{Arrived, Failure};
 use opendal::raw::{
     format_authorization_by_basic, format_authorization_by_bearer, percent_encode_path,
 };
@@ -29,6 +29,8 @@ const MISSING: &str = "WebDAV returned HTTP 404.";
 #[derive(Debug)]
 pub(crate) struct Dav {
     client: Client,
+    /// Makes changes: a file goes in one request, however large it is.
+    sender: web::Sender,
     endpoint: String,
     auth: Option<HeaderValue>,
     pub(crate) namespace: Hash,
@@ -83,6 +85,7 @@ impl Dav {
         Ok(Self {
             namespace: Hash::of(format!("{endpoint}\0{identity}").as_bytes()),
             client,
+            sender: web::Sender::new()?,
             endpoint,
             auth,
         })
@@ -134,6 +137,7 @@ impl Dav {
         size: u64,
         body: reqwest::Body,
         old: Option<&Metadata>,
+        sent: Option<&Arc<Arrived>>,
     ) -> Result<(), Failure> {
         let mut request = self
             .request("PUT", key, old.and_then(Metadata::etag))?
@@ -142,7 +146,33 @@ impl Dav {
         if old.is_none() {
             request = request.header(header::IF_NONE_MATCH, "*");
         }
-        send(request, key).await
+        self.send(request, key, sent).await
+    }
+
+    async fn send(
+        &self,
+        request: RequestBuilder,
+        key: &str,
+        sent: Option<&Arc<Arrived>>,
+    ) -> Result<(), Failure> {
+        let response = self.sender.send(request, sent).await.map_err(|e| {
+            Failure::Unreachable(format!("Check the connection to webdav://{key}: {e}"))
+        })?;
+        match response.status() {
+            StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Fatal(format!(
+                "Access refused at webdav://{key}. {AUTH}"
+            ))),
+            StatusCode::PRECONDITION_FAILED => Err(Failure::Changed(format!(
+                "webdav://{key} changed or the destination exists. Inspect both paths and retry."
+            ))),
+            status if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS => Err(
+                Failure::Unreachable(format!("webdav://{key} returned {status}. Retry later.")),
+            ),
+            status => Err(Failure::Fatal(format!(
+                "webdav://{key} returned {status}. Check the path and server permissions."
+            ))),
+        }
     }
 
     pub(crate) async fn touch(&self, store: &Store, key: &str) -> Result<(), Failure> {
@@ -152,7 +182,7 @@ impl Dav {
             )));
         }
         parent(store, key).await?;
-        self.put(key, 0, Vec::new().into(), None).await
+        self.put(key, 0, Vec::new().into(), None, None).await
     }
 
     pub(crate) async fn move_path(
@@ -190,11 +220,12 @@ impl Dav {
             .request(method, from, tag)?
             .header("Destination", self.url(to))
             .header("Overwrite", "F");
-        send(request, from).await
+        self.send(request, from, None).await
     }
 
     pub(crate) async fn delete(&self, key: &str, tag: Option<&str>) -> Result<(), Failure> {
-        send(self.request("DELETE", key, tag)?, key).await
+        self.send(self.request("DELETE", key, tag)?, key, None)
+            .await
     }
 
     pub(crate) async fn rmdir(&self, operator: &Operator, key: &str) -> Result<(), Failure> {
@@ -213,30 +244,6 @@ pub(crate) async fn parent(store: &Store, key: &str) -> Result<(), Failure> {
         store.mkdir(dir).await?;
     }
     Ok(())
-}
-
-async fn send(request: RequestBuilder, key: &str) -> Result<(), Failure> {
-    let response = request.send().await.map_err(|e| {
-        Failure::Unreachable(format!(
-            "Check the connection to webdav://{key}: {}",
-            e.without_url()
-        ))
-    })?;
-    match response.status() {
-        StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Fatal(format!(
-            "Access refused at webdav://{key}. {AUTH}"
-        ))),
-        StatusCode::PRECONDITION_FAILED => Err(Failure::Changed(format!(
-            "webdav://{key} changed or the destination exists. Inspect both paths and retry."
-        ))),
-        status if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS => Err(
-            Failure::Unreachable(format!("webdav://{key} returned {status}. Retry later.")),
-        ),
-        status => Err(Failure::Fatal(format!(
-            "webdav://{key} returned {status}. Check the path and server permissions."
-        ))),
-    }
 }
 
 // The WebDAV reader accepts 200 even if a server ignored a range. Never

@@ -12,7 +12,7 @@ use crate::reach::Said;
 use crate::stored::PART;
 use crate::upload::{Upload, remember};
 use model::artifact::{DigestKind, FileDigest, Timestamp};
-use model::place::{Failure, Pending, Precision};
+use model::place::{Arrived, Failure, Pending, Precision};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, header};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use std::fmt::Write;
 use std::ops::Range;
 use std::path::Path;
+use std::sync::Arc;
 
 const REFUSED: &str = "Sign in with `mux login dropbox`. Or give a token that is still \
      good in MUX_DROPBOX_ACCESS_TOKEN, or a refresh token in MUX_DROPBOX_REFRESH_TOKEN with \
@@ -169,10 +170,13 @@ impl Dropbox {
     async fn send(
         &self,
         request: RequestBuilder,
+        sent: Option<&Arc<Arrived>>,
         place: &str,
     ) -> Result<Result<Response, No>, Failure> {
-        let sent = self.credentials.send(&self.client, request, SERVICE.name);
-        let response = sent.await?;
+        let answer = self
+            .credentials
+            .send(&self.client, request, sent, SERVICE.name);
+        let response = answer.await?;
         match response.status() {
             status if status.is_success() => Ok(Ok(response)),
             StatusCode::CONFLICT => Ok(Err(response.json().await.map_err(|_| invalid())?)),
@@ -187,7 +191,10 @@ impl Dropbox {
         key: &str,
     ) -> Result<Result<T, No>, Failure> {
         let request = self.client.post(format!("{}/{what}", self.api)).json(args);
-        match self.send(request, &format!("dropbox://{key}")).await? {
+        match self
+            .send(request, None, &format!("dropbox://{key}"))
+            .await?
+        {
             Ok(response) => Ok(Ok(response.json().await.map_err(|_| invalid())?)),
             Err(no) => Ok(Err(no)),
         }
@@ -221,7 +228,7 @@ impl Dropbox {
     async fn has_of(&self, session: &str, size: u64, place: &str) -> Result<Option<u64>, Failure> {
         let args = json!({"cursor": {"session_id": session, "offset": 0}, "close": false});
         let request = self.upload_request("upload_session/append_v2", &args, Vec::new());
-        match self.send(request, place).await? {
+        match self.send(request, None, place).await? {
             Ok(_) => Ok(Some(0)),
             Err(no) if no.is("incorrect_offset") => {
                 let at = no.error.pointer("/correct_offset").and_then(Value::as_u64);
@@ -253,7 +260,7 @@ impl Dropbox {
         } else {
             let args = json!({"close": false});
             let request = self.upload_request("upload_session/start", &args, Vec::new());
-            let begun = self.send(request, place).await?;
+            let begun = self.send(request, None, place).await?;
             let begun = begun.map_err(|no| Self::failed(&no, upload.key))?;
             let begun: Session = begun.json().await.map_err(|_| invalid())?;
             remember(note, &begun.session_id)?;
@@ -271,9 +278,8 @@ impl Dropbox {
                 let args = json!({"cursor": cursor, "close": false});
                 ("upload_session/append_v2", args)
             };
-            let sent = self
-                .send(self.upload_request(what, &args, piece), place)
-                .await?;
+            let request = self.upload_request(what, &args, piece);
+            let sent = self.send(request, Some(upload.progress), place).await?;
             let sent = match sent {
                 Ok(sent) => sent,
                 Err(no) if last => return Ok(Err(no)),
@@ -373,7 +379,7 @@ impl Native for Dropbox {
                 .header("Dropbox-API-Arg", plain(&args))
                 .header(header::CONTENT_LENGTH, 0)
                 .header(header::RANGE, range_header(&range));
-            let answer = self.send(request, &item.name).await?;
+            let answer = self.send(request, None, &item.name).await?;
             let answer = answer.map_err(|no| Self::failed(&no, &item.name))?;
             part_of(answer, item.size.unwrap_or(0), &range, SERVICE.name)
         })
@@ -401,7 +407,9 @@ impl Native for Dropbox {
                 };
                 let len = bytes.len();
                 let request = self.upload_request("upload", &commit, bytes);
-                let sent = self.send(request, upload.place).await?;
+                let sent = self
+                    .send(request, Some(upload.progress), upload.place)
+                    .await?;
                 upload.progress.add(len);
                 match sent {
                     Ok(sent) => Ok(sent.json::<Entry>().await.map_err(|_| invalid())?),

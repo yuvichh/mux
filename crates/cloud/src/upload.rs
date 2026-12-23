@@ -9,6 +9,7 @@ use model::place::{Arrived, Failure};
 use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(crate) struct Upload<'a> {
     pub(crate) key: &'a str,
@@ -20,7 +21,7 @@ pub(crate) struct Upload<'a> {
     pub(crate) size: u64,
     pub(crate) modified: Option<Timestamp>,
     pub(crate) staging: &'a Path,
-    pub(crate) progress: &'a Arrived,
+    pub(crate) progress: &'a Arc<Arrived>,
 }
 
 impl Upload<'_> {

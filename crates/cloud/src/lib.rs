@@ -31,6 +31,7 @@ mod objects;
 mod onedrive;
 mod patient;
 mod reach;
+mod sent;
 mod stored;
 #[cfg(test)]
 mod tests;

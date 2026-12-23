@@ -175,7 +175,7 @@ impl Drive {
                     header::CONTENT_RANGE,
                     format!("bytes {at}-{}/{}", end - 1, file.size),
                 );
-            let response = self.request(put).await?;
+            let response = self.request_with(put, Some(file.progress)).await?;
             if response.status() != StatusCode::PERMANENT_REDIRECT {
                 return checked(response);
             }

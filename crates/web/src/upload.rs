@@ -3,7 +3,7 @@
 use futures_util::stream;
 use model::place::{Arrived, Failure, Reader, Source};
 use reqwest::header::CONTENT_LENGTH;
-use reqwest::{Body, StatusCode, Url};
+use reqwest::{Body, Method, StatusCode, Url};
 use std::sync::Arc;
 
 /// How many bytes are read from the source at a time.
@@ -59,12 +59,10 @@ impl Upload {
         size: u64,
         sent: impl Fn(u64) + Send + Sync + 'static,
     ) -> Result<(), Failure> {
-        // Not sent on elsewhere: what has been sent cannot be sent again.
-        let client = crate::client_with_redirects(
-            &crate::Options::default(),
-            reqwest::redirect::Policy::none(),
-        )?;
-        let mut request = client.put(self.0.clone()).header(CONTENT_LENGTH, size);
+        let sender = crate::Sender::new()?;
+        let mut request = sender
+            .request(Method::PUT, self.0.clone())
+            .header(CONTENT_LENGTH, size);
         // A server is told of a failure to read by the connection, and this
         // is where the reason is kept meanwhile.
         let lost = Arc::new(std::sync::Mutex::new(None));
@@ -73,15 +71,13 @@ impl Upload {
             let state = (reader, size, sent, lost.clone());
             request = request.body(Body::wrap_stream(stream::try_unfold(state, piece)));
         }
-        let answer = request.send().await;
+        let answer = sender.send(request, None).await;
         let lost = lost.lock().ok().and_then(|mut lost| lost.take());
         if let Some(why) = lost {
             return Err(why);
         }
-        let answer = answer.map_err(|e| {
-            let e = e.without_url();
-            Failure::Unreachable(format!("{self} did not take the file: {e}"))
-        })?;
+        let answer = answer
+            .map_err(|e| Failure::Unreachable(format!("{self} did not take the file: {e}")))?;
         match answer.status() {
             status if status.is_success() => Ok(()),
             status if status.is_redirection() => Err(Failure::Fatal(format!(

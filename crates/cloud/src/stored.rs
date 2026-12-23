@@ -80,7 +80,7 @@ struct Inner {
     /// completed uploads, keyed by entry path.
     written_validators: Mutex<HashMap<String, Vec<u8>>>,
     runtime: Handle,
-    progress: Arrived,
+    progress: Arc<Arrived>,
 }
 
 impl Stored {
@@ -119,7 +119,7 @@ impl Stored {
             existing: OnceLock::new(),
             written_validators: Mutex::default(),
             runtime: Handle::current(),
-            progress: Arrived::default(),
+            progress: Arc::clone(&store.sent),
             root,
             tree,
         }))
@@ -214,7 +214,6 @@ impl Stored {
                 if bytes.len() != len as usize {
                     return Err(std::io::ErrorKind::UnexpectedEof.into());
                 }
-                this.0.progress.add(bytes.len());
                 Ok(Some((bytes, offset + u64::from(len))))
             }
         }))
@@ -231,7 +230,8 @@ impl Stored {
                     "{place} is a folder. Choose a file path."
                 )));
             }
-            dav.put(&key, size, self.upload_body(file, size), old.as_ref())
+            let sent = Some(&self.0.progress);
+            dav.put(&key, size, self.upload_body(file, size), old.as_ref(), sent)
                 .await?;
             self.set_there(file);
             return Ok(());
