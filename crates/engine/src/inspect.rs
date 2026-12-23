@@ -22,12 +22,28 @@ const AT_ONCE: usize = 16;
 /// Stops at the first that fails, or that is not taken.
 pub async fn in_order<T, E, W>(
     works: impl IntoIterator<Item = W>,
+    take: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E>
+where
+    W: Future<Output = Result<T, E>>,
+{
+    at_once(AT_ONCE, works, take).await
+}
+
+/// As [`in_order`], with up to `most` worked on at a time.
+///
+/// # Errors
+///
+/// As for [`in_order`].
+pub async fn at_once<T, E, W>(
+    most: usize,
+    works: impl IntoIterator<Item = W>,
     mut take: impl FnMut(T) -> Result<(), E>,
 ) -> Result<(), E>
 where
     W: Future<Output = Result<T, E>>,
 {
-    let mut going_on = pin!(stream::iter(works).buffered(AT_ONCE));
+    let mut going_on = pin!(stream::iter(works).buffered(most));
     while let Some(done) = going_on.next().await {
         take(done?)?;
     }

@@ -285,6 +285,40 @@ pub fn removable(tree: &Tree, excluded: &BTreeSet<String>, include_root: bool) -
     order
 }
 
+/// Puts the entries `picked` of `tree` into rounds. What is in one round can be
+/// removed at the same time, once the rounds before it are done: first all that
+/// is no folder, and then the folders, those that lie deepest first.
+pub fn rounds(tree: &Tree, picked: impl IntoIterator<Item = usize>) -> Vec<Vec<usize>> {
+    let mut files = Vec::new();
+    let mut folders: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for at in picked {
+        let entry = &tree.entries()[at];
+        if entry.kind == EntryKind::Directory {
+            let names = entry.path.split('/').filter(|name| !name.is_empty());
+            folders.entry(names.count()).or_default().push(at);
+        } else {
+            files.push(at);
+        }
+    }
+    let rounds = core::iter::once(files).chain(folders.into_values().rev());
+    rounds.filter(|round| !round.is_empty()).collect()
+}
+
+/// The folders that `paths` lie in, the outermost first. Those in one round can
+/// be made at the same time, once the rounds before it are done.
+pub fn folders_above<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<BTreeSet<&'a str>> {
+    let mut rounds: Vec<BTreeSet<&str>> = Vec::new();
+    for path in paths {
+        for (depth, (end, _)) in path.match_indices('/').enumerate() {
+            if rounds.len() == depth {
+                rounds.push(BTreeSet::new());
+            }
+            rounds[depth].insert(&path[..end]);
+        }
+    }
+    rounds
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

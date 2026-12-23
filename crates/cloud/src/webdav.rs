@@ -216,33 +216,31 @@ impl Dav {
         if dry_run {
             return Ok(());
         }
-        self.bring(store, "MOVE", [from, to], meta.etag(), over)
-            .await
+        parent(store, to).await?;
+        self.bring("MOVE", [from, to], meta.etag(), over).await
     }
 
+    /// As [`Self::bring`], to a folder that is there, where nothing is.
     pub(crate) async fn transfer(
         &self,
-        store: &Store,
         method: &str,
         from: &str,
         to: &str,
         tag: Option<&str>,
     ) -> Result<(), Failure> {
-        self.bring(store, method, [from, to], tag, "F").await
+        self.bring(method, [from, to], tag, "F").await
     }
 
     /// Has the server move or copy something. `over` is `T` if a file that
     /// is there already is replaced, and `F` if nothing may be there.
     async fn bring(
         &self,
-        store: &Store,
         method: &str,
         [from, to]: [&str; 2],
         tag: Option<&str>,
         over: &str,
     ) -> Result<(), Failure> {
         check_path(to)?;
-        parent(store, to).await?;
         let request = self
             .request(method, from, tag)?
             .header("Destination", self.url(to))

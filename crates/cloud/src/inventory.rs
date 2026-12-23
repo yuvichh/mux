@@ -1,7 +1,7 @@
 //! A destination listing with the identities needed to keep an old file
 //! or remove an extra one. Never delete recursively by prefix.
 
-use crate::native::{Item, Native, split};
+use crate::native::{Item, Native};
 use crate::objects::failure;
 use crate::reach;
 use crate::walk::walk;
@@ -426,6 +426,16 @@ impl Inventory {
         self.store.native.is_some() || self.store.dav.is_some()
     }
 
+    /// How many files the store is asked to do something with at a time. A
+    /// bucket takes many requests, and a drive soon has too many.
+    pub fn at_once(&self) -> usize {
+        if self.directories() {
+            16
+        } else {
+            crate::stored::ASKED_AT_ONCE
+        }
+    }
+
     /// Whether something is at `path` that can be removed: not in a bucket,
     /// if it is a folder that nobody made there.
     pub fn holds(&self, path: &str) -> bool {
@@ -504,7 +514,8 @@ impl Inventory {
         Ok(key)
     }
 
-    /// Keeps an old file under a different key, in the same store.
+    /// Keeps an old file under a different key, in the same store. The folder it
+    /// goes to is there.
     ///
     /// # Errors
     ///
@@ -512,12 +523,9 @@ impl Inventory {
     pub async fn backup(&self, path: &str, to: &str) -> Result<(), Failure> {
         let key = self.unchanged(path).await?;
         if let Some(dav) = &self.store.dav {
-            return dav
-                .transfer(&self.store, "COPY", &key, to, self.tag(path))
-                .await;
+            return dav.transfer("COPY", &key, to, self.tag(path)).await;
         }
         if let Some(native) = &self.store.native {
-            native.mkdir(split(to).0).await?;
             return native.copy(self.item(path)?, &key, to).await;
         }
         self.store.operator.copy(&key, to).await.map_err(|e| {
@@ -538,10 +546,20 @@ impl Inventory {
     ///
     /// Fails if the store refuses, or a file has that name.
     pub async fn make_folder(&self, path: &str) -> Result<(), Failure> {
+        self.make_folder_at(&join(&self.root, path)).await
+    }
+
+    /// As [`Self::make_folder`], of a key of the store, with the folders it lies
+    /// in.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the store refuses, or a file has that name.
+    pub async fn make_folder_at(&self, key: &str) -> Result<(), Failure> {
         if !self.directories() {
             return Ok(());
         }
-        self.store.mkdir(&join(&self.root, path)).await
+        self.store.mkdir(key).await
     }
 
     /// Moves a listed file to `to`, where nothing was listed. Gives what tells
@@ -554,8 +572,7 @@ impl Inventory {
     pub async fn move_file(&self, path: &str, to: &str) -> Result<Option<Vec<u8>>, Failure> {
         let (key, to) = (self.unchanged(path).await?, join(&self.root, to));
         if let Some(dav) = &self.store.dav {
-            let (store, tag) = (&self.store, self.tag(path));
-            dav.transfer(store, "MOVE", &key, &to, tag).await?;
+            dav.transfer("MOVE", &key, &to, self.tag(path)).await?;
             return Ok(None);
         }
         if let Some(native) = &self.store.native {

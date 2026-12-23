@@ -16,6 +16,8 @@ use mux::filter::{Rules, Selection};
 use mux::listing::removable;
 use mux::store::{Folder, resolve_local};
 use mux::{Location, engine};
+#[cfg(any(feature = "ssh", feature = "cloud"))]
+use mux::{engine::inspect::at_once, listing::rounds, place::Failure};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -463,6 +465,60 @@ async fn remove_local(removal: &Removal<'_>, path: &str) -> anyhow::Result<BTree
     Ok(selection.excluded)
 }
 
+/// Removes the entries `picked` of `tree`, up to `most` at a time, and says each
+/// that is gone.
+#[cfg(any(feature = "ssh", feature = "cloud"))]
+async fn remove_many<W>(
+    most: usize,
+    tree: &Tree,
+    picked: Vec<usize>,
+    remove: impl Fn(usize) -> W,
+    say: impl Fn(&str) -> anyhow::Result<()>,
+) -> anyhow::Result<()>
+where
+    W: Future<Output = Result<(), Failure>>,
+{
+    for round in rounds(tree, picked) {
+        let gone = round.into_iter().map(|at| {
+            let removed = remove(at);
+            async move {
+                removed.await?;
+                Ok(at)
+            }
+        });
+        at_once(most, gone, |at| say(&tree.entries()[at].path)).await?;
+    }
+    Ok(())
+}
+
+/// Removes one entry of `tree`, which the inventory of a machine is of.
+#[cfg(feature = "ssh")]
+async fn machine_removes(
+    inventory: &mux::ssh::Inventory,
+    tree: &Tree,
+    at: usize,
+) -> Result<(), Failure> {
+    if at == 0 {
+        return inventory.remove_root().await;
+    }
+    inventory.remove(&tree.entries()[at].path).await
+}
+
+/// As [`machine_removes`], of a store. A folder of a bucket may be there only
+/// in the names of its files, and is not to be asked for then.
+#[cfg(feature = "cloud")]
+async fn store_removes(
+    inventory: &mux::cloud::Inventory,
+    tree: &Tree,
+    at: usize,
+) -> Result<(), Failure> {
+    if at == 0 {
+        return inventory.remove_root(true).await;
+    }
+    let entry = &tree.entries()[at];
+    inventory.remove(&entry.path, !entry.is_file(), true).await
+}
+
 #[cfg(feature = "ssh")]
 async fn remove_ssh(
     removal: &Removal<'_>,
@@ -482,26 +538,28 @@ async fn remove_ssh(
     if inventory.tree().is_some_and(|tree| !tree.is_file()) {
         removal.check_folder()?;
     }
-    for path in &leftovers {
-        removal.say(path)?;
+    let inventory = &inventory;
+    let gone = leftovers.into_iter().map(|path| async move {
         if !removal.dry_run {
-            inventory.remove_leftover(path).await?;
+            inventory.remove_leftover(&path).await?;
         }
-    }
+        Ok(path)
+    });
+    at_once(inventory.at_once(), gone, |path| removal.say(&path)).await?;
     let Some(tree) = inventory.tree() else {
         return Ok(selection.excluded);
     };
-    for idx in removable(tree, &selection.excluded, true) {
-        let entry = &tree.entries()[idx];
-        removal.say(&entry.path)?;
-        if !removal.dry_run {
-            if idx == 0 {
-                inventory.remove_root().await?;
-            } else {
-                inventory.remove(&entry.path).await?;
-            }
+    let picked = removable(tree, &selection.excluded, true);
+    let gone = |at| async move {
+        if removal.dry_run {
+            return Ok(());
         }
-    }
+        machine_removes(inventory, tree, at).await
+    };
+    remove_many(inventory.at_once(), tree, picked, gone, |path| {
+        removal.say(path)
+    })
+    .await?;
     Ok(selection.excluded)
 }
 
@@ -529,29 +587,27 @@ async fn remove_cloud(
     if !tree.is_file() {
         removal.check_folder()?;
     }
-    for path in selection.leftovers.iter().flatten() {
-        removal.say(path)?;
+    let inventory = &inventory;
+    let leftovers = selection.leftovers.unwrap_or_default();
+    let gone = leftovers.into_iter().map(|path| async move {
         if !removal.dry_run {
-            inventory.remove(path, false, true).await?;
+            inventory.remove(&path, false, true).await?;
         }
-    }
-    for idx in removable(tree, &selection.excluded, true) {
-        let entry = &tree.entries()[idx];
-        // A folder of a bucket may be there only in the names of its files.
-        if !inventory.holds(&entry.path) {
-            continue;
+        Ok(path)
+    });
+    at_once(inventory.at_once(), gone, |path| removal.say(&path)).await?;
+    let mut picked = removable(tree, &selection.excluded, true);
+    picked.retain(|&at| inventory.holds(&tree.entries()[at].path));
+    let gone = |at| async move {
+        if removal.dry_run {
+            return Ok(());
         }
-        removal.say(&entry.path)?;
-        if !removal.dry_run {
-            if idx == 0 {
-                inventory.remove_root(true).await?;
-            } else {
-                inventory
-                    .remove(&entry.path, !entry.is_file(), true)
-                    .await?;
-            }
-        }
-    }
+        store_removes(inventory, tree, at).await
+    };
+    remove_many(inventory.at_once(), tree, picked, gone, |path| {
+        removal.say(path)
+    })
+    .await?;
     Ok(selection.excluded)
 }
 
@@ -1106,14 +1162,9 @@ async fn remove_moved_source(
             let inventory = machine
                 .inventory_filtered(remote.path.trim_end_matches('/'), &mut Selection::default())
                 .await?;
-            for idx in removable(tree, protected, true) {
-                if idx == 0 {
-                    inventory.remove_root().await?;
-                } else {
-                    inventory.remove(&tree.entries()[idx].path).await?;
-                }
-            }
-            Ok(())
+            let picked = removable(tree, protected, true);
+            let gone = |at| machine_removes(&inventory, tree, at);
+            remove_many(inventory.at_once(), tree, picked, gone, |_| Ok(())).await
         }
         #[cfg(feature = "cloud")]
         Location::Cloud(cloud) => {
@@ -1123,20 +1174,10 @@ async fn remove_moved_source(
             let inventory = store
                 .inventory_filtered(trimmed, name, &mut Selection::default())
                 .await?;
-            for idx in removable(tree, protected, true) {
-                let entry = &tree.entries()[idx];
-                if !inventory.holds(&entry.path) {
-                    continue;
-                }
-                if idx == 0 {
-                    inventory.remove_root(true).await?;
-                } else {
-                    inventory
-                        .remove(&entry.path, !entry.is_file(), true)
-                        .await?;
-                }
-            }
-            Ok(())
+            let mut picked = removable(tree, protected, true);
+            picked.retain(|&at| inventory.holds(&tree.entries()[at].path));
+            let gone = |at| store_removes(&inventory, tree, at);
+            remove_many(inventory.at_once(), tree, picked, gone, |_| Ok(())).await
         }
         _ => Ok(()),
     }
