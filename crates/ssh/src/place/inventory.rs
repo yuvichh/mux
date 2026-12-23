@@ -146,7 +146,7 @@ impl Inventory {
     }
 
     /// Link the old file into the trash before replacing it. Verify that
-    /// each component below the trash root is a real directory.
+    /// the trash and each component below it is a real directory.
     ///
     /// # Errors
     ///
@@ -180,12 +180,15 @@ impl Inventory {
             ));
         }
         let mut part = String::new();
+        // The way to the destination was gone already, whatever links it has.
+        let mut is_below = custom;
         for (i, name) in dir.split('/').enumerate() {
             if i != 0 {
                 part.push('/');
             }
             part.push_str(name);
-            if name.is_empty() || name == "." {
+            is_below |= name == model::mirror::TRASH;
+            if name.is_empty() || name == "." || !is_below {
                 continue;
             }
             match self.machine.lstat_opt(&part).await? {
