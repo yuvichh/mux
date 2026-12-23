@@ -878,6 +878,57 @@ fn ssh_file_management_commands_and_moves_work() {
     assert_eq!(std::fs::read(trial.path("pulled.txt")).unwrap(), b"hello");
 }
 
+/// What no copy can hold, and what syncs took away, is removed with the rest
+/// of a folder. What a link leads to is not.
+#[test]
+fn rm_leaves_nothing_of_a_folder_on_another_machine() {
+    let Some(trial) = Trial::new() else { return };
+    let r = |path: &str| format!("server:{}", trial.path(path).display());
+    let run = |args: &[&str]| {
+        let output = trial.mux(args);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    for folder in ["full/sub", "full/.mux-trash/1.0/sub", "outside"] {
+        std::fs::create_dir_all(trial.path(folder)).unwrap();
+    }
+    for file in [
+        "full/sub/file",
+        "full/sub/late.mux-part",
+        "full/.mux-trash/1.0/sub/old",
+        "outside/file",
+    ] {
+        std::fs::write(trial.path(file), b"x").unwrap();
+    }
+    let link = |target: &str, path: &str| {
+        std::os::unix::fs::symlink(target, trial.path(path)).unwrap();
+    };
+    link("../outside", "full/out");
+    link("sub", "full/in");
+    link("gone", "full/sub/lost");
+    link("outside", "alone");
+    std::os::unix::net::UnixListener::bind(trial.path("full/sub/socket")).unwrap();
+
+    let planned = run(&["rm", "-r", &r("full"), "--dry-run"]);
+    assert!(trial.path("full/sub/socket").exists());
+    assert_eq!(run(&["rm", "-r", &r("full")]), planned);
+    assert_eq!(planned.lines().count(), 12, "{planned}");
+    assert!(trial.path("full").symlink_metadata().is_err());
+
+    run(&["rm", &r("alone")]);
+    assert!(trial.path("alone").symlink_metadata().is_err());
+    assert_eq!(std::fs::read(trial.path("outside/file")).unwrap(), b"x");
+
+    // A move takes the links along that it can, and leaves none behind.
+    std::fs::create_dir(trial.path("moved")).unwrap();
+    std::fs::write(trial.path("moved/file"), b"x").unwrap();
+    link("file", "moved/link");
+    run(&["mv", &r("moved"), "here"]);
+    assert!(trial.path("moved").symlink_metadata().is_err());
+    let link = std::fs::read_link(trial.path("here/link")).unwrap();
+    assert_eq!(link, std::path::Path::new("file"));
+}
+
 /// A link to a folder is a way to that folder, there as here. One to a file
 /// or to nothing is in the way.
 #[test]

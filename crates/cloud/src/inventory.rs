@@ -220,7 +220,7 @@ impl Inventory {
                 exists = true;
                 continue;
             }
-            if mirror::in_trash(path) {
+            if mirror::in_trash(path) && selection.leftovers.is_none() {
                 continue;
             }
             if selection.skip_key(path.trim_end_matches('/'), entry.metadata().is_dir()) {
@@ -344,7 +344,7 @@ impl Inventory {
                     return Err(unsafe_listing());
                 }
                 let path = join(&dir, &item.name);
-                if path.eq_ignore_ascii_case(mirror::TRASH) {
+                if path.eq_ignore_ascii_case(mirror::TRASH) && selection.leftovers.is_none() {
                     if path == mirror::TRASH && item.folder {
                         continue;
                     }
@@ -363,6 +363,8 @@ impl Inventory {
                         modified: None,
                     });
                     folders.push((path.clone(), item.clone()));
+                } else if item.size.is_none() && selection.leftovers.is_some() {
+                    selection.leave_over(&path);
                 } else {
                     let size = item.size.ok_or_else(|| {
                         Failure::Fatal(format!(

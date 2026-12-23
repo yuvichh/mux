@@ -191,10 +191,10 @@ impl Remote {
         } else {
             Request::Lstat(at.as_bytes())
         });
-        let rules = Rules::default();
+        let wanted = Wanted::default();
         let (found, listed) = tokio::join!(
             asked.answer(),
-            list(&session, inside, &at, host, &rules, false, &[])
+            list(&session, inside, &at, host, &wanted, &[])
         );
         let attrs = match found? {
             Reply::Attrs(attrs) if attrs.kind() == Kind::Directory => attrs,
@@ -401,6 +401,8 @@ struct Listing {
     /// Subdirectories to recurse into, with their canonical ancestor chain.
     subdirs: Vec<Folder>,
     excluded: Vec<String>,
+    /// What no copy can hold.
+    leftovers: Vec<String>,
     skipped: usize,
     unfinished: usize,
 }
@@ -441,8 +443,10 @@ impl Listing {
                 };
                 let (session, host) = (session.clone(), host.to_owned());
                 let rules = selection.rules.clone();
+                let all = selection.leftovers.is_some();
                 listing.spawn(async move {
-                    list(&session, &path, &at, &host, &rules, follow, &ancestors).await
+                    let wanted = Wanted { rules, follow, all };
+                    list(&session, &path, &at, &host, &wanted, &ancestors).await
                 });
             }
             let Some(listed) = listing.join_next().await else {
@@ -451,6 +455,9 @@ impl Listing {
             let listed =
                 listed.map_err(|e| Failure::Fatal(format!("listing was cut short: {e}")))??;
             selection.excluded.extend(listed.excluded);
+            for path in &listed.leftovers {
+                selection.leave_over(path);
+            }
             self.skipped += listed.skipped;
             self.unfinished += listed.unfinished;
             let mut folders = listed.subdirs;
@@ -461,16 +468,26 @@ impl Listing {
     }
 }
 
+/// What a folder is listed for.
+#[derive(Default)]
+struct Wanted {
+    rules: Rules,
+    /// Links are followed.
+    follow: bool,
+    /// What earlier syncs took away is part of it.
+    all: bool,
+}
+
 /// Lists one directory: `at` on the other machine, `path` in the tree.
 async fn list(
     session: &Session,
     path: &str,
     at: &str,
     host: &str,
-    rules: &Rules,
-    follow_links: bool,
+    wanted: &Wanted,
     ancestors: &[String],
 ) -> Result<Listing, Failure> {
+    let (rules, follow_links) = (&wanted.rules, wanted.follow);
     let place = format!("{host}:{at}");
     let names = directory_entries(session, at, &place).await?;
     let mut listed = Listing::default();
@@ -480,7 +497,7 @@ async fn list(
         }
         // What a sync took away from this folder is not part of what the
         // folder holds.
-        if path.is_empty() && name == TRASH.as_bytes() {
+        if path.is_empty() && name == TRASH.as_bytes() && !wanted.all {
             continue;
         }
         let name = text(name, &place)?;
@@ -509,6 +526,7 @@ async fn list(
         if is_part_name(&name) {
             listed.skipped += 1;
             listed.unfinished += usize::from(attrs.kind() == Kind::File);
+            listed.leftovers.push(inside);
             continue;
         }
         // Anything else is a device, a socket or a pipe, and a link is
@@ -551,6 +569,7 @@ async fn list(
         };
         let Some(kind) = kind else {
             listed.skipped += 1;
+            listed.leftovers.push(inside);
             continue;
         };
         listed

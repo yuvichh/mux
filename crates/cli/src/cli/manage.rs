@@ -428,12 +428,20 @@ async fn remove_local(removal: &Removal<'_>, path: &str) -> anyhow::Result<BTree
     let rules = removal.rules.clone();
     let scan_path = target.clone();
     let (scanned, selection) = tokio::task::spawn_blocking(move || {
-        let mut selection = Selection::new(&rules);
+        let mut selection = Selection::of_all(&rules);
         let scanned = mux::store::scan_filtered(&scan_path, DEFAULT_CHUNK_SIZE, &mut selection)?;
         Ok::<_, mux::store::Error>((scanned, selection))
     })
     .await
     .context("scanning folder was cut short")??;
+    for path in selection.leftovers.iter().flatten() {
+        removal.say(path)?;
+        if !removal.dry_run {
+            let on_disk = target.join(path);
+            std::fs::remove_file(&on_disk)
+                .with_context(|| format!("Cannot remove {}", removal.shown(path)))?;
+        }
+    }
     let tree = &scanned.tree;
     for idx in removable(tree, &selection.excluded, true) {
         let entry = &tree.entries()[idx];
@@ -465,14 +473,24 @@ async fn remove_ssh(
         return misuse("Refusing to remove the SSH home or root directory. Give a named path.");
     }
     let machine = reached::machine(remote).await?;
-    let mut selection = Selection::new(removal.rules);
+    let mut selection = Selection::of_all(removal.rules);
     let inventory = machine.inventory_filtered(trimmed, &mut selection).await?;
-    let Some(tree) = inventory.tree() else {
+    let leftovers = selection.leftovers.unwrap_or_default();
+    if inventory.tree().is_none() && leftovers.is_empty() {
         bail!("Nothing is at {}.", removal.raw);
-    };
-    if !tree.is_file() {
+    }
+    if inventory.tree().is_some_and(|tree| !tree.is_file()) {
         removal.check_folder()?;
     }
+    for path in &leftovers {
+        removal.say(path)?;
+        if !removal.dry_run {
+            inventory.remove_leftover(path).await?;
+        }
+    }
+    let Some(tree) = inventory.tree() else {
+        return Ok(selection.excluded);
+    };
     for idx in removable(tree, &selection.excluded, true) {
         let entry = &tree.entries()[idx];
         removal.say(&entry.path)?;
@@ -500,7 +518,7 @@ async fn remove_cloud(
         ));
     }
     let store = reached::store(cloud).await?;
-    let mut selection = Selection::new(removal.rules);
+    let mut selection = Selection::of_all(removal.rules);
     let name = trimmed.rsplit('/').next().unwrap_or("root");
     let inventory = store
         .inventory_filtered(trimmed, name, &mut selection)
@@ -511,6 +529,12 @@ async fn remove_cloud(
     if !tree.is_file() {
         removal.check_folder()?;
     }
+    for path in selection.leftovers.iter().flatten() {
+        removal.say(path)?;
+        if !removal.dry_run {
+            inventory.remove(path, false, true).await?;
+        }
+    }
     for idx in removable(tree, &selection.excluded, true) {
         let entry = &tree.entries()[idx];
         // A folder of a bucket may be there only in the names of its files.
@@ -520,10 +544,10 @@ async fn remove_cloud(
         removal.say(&entry.path)?;
         if !removal.dry_run {
             if idx == 0 {
-                inventory.remove_root(false).await?;
+                inventory.remove_root(true).await?;
             } else {
                 inventory
-                    .remove(&entry.path, !entry.is_file(), false)
+                    .remove(&entry.path, !entry.is_file(), true)
                     .await?;
             }
         }
@@ -1105,10 +1129,10 @@ async fn remove_moved_source(
                     continue;
                 }
                 if idx == 0 {
-                    inventory.remove_root(false).await?;
+                    inventory.remove_root(true).await?;
                 } else {
                     inventory
-                        .remove(&entry.path, !entry.is_file(), false)
+                        .remove(&entry.path, !entry.is_file(), true)
                         .await?;
                 }
             }

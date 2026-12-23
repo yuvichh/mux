@@ -144,7 +144,8 @@ impl dyn Native {
                 self.named(key)
             )));
         }
-        self.delete(&item, key, false).await
+        // What lay in it may be in the bin, and goes when the folder does.
+        self.delete(&item, key, true).await
     }
 
     /// Gives the file at `key` the time `at`. Makes an empty one if none is
@@ -193,7 +194,7 @@ impl dyn Native {
         }
         self.mkdir(split(to).0).await?;
         if let Some(there) = there {
-            self.delete(&there, to, false).await?;
+            self.delete(&there, to, true).await?;
         }
         self.rename(&item, from, to).await
     }

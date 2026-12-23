@@ -3111,6 +3111,54 @@ fn mkdir_rmdir_touch_rm_and_mv_manage_local_files() {
     assert!(!root.join("a").exists());
 }
 
+/// What no copy can hold, and what syncs took away, is removed with the rest
+/// of a folder. What a link leads to is not.
+#[cfg(unix)]
+#[test]
+fn rm_leaves_nothing_of_a_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let key = root.join("no-key");
+    let run = |args: &[&str]| mux(&key).current_dir(root).args(args).output().unwrap();
+    let fill = || {
+        std::fs::create_dir_all(root.join("full/sub")).unwrap();
+        std::fs::create_dir_all(root.join("full/.mux-trash/1.0/sub")).unwrap();
+        for file in ["sub/file", "sub/late.mux-part", ".mux-trash/1.0/sub/old"] {
+            std::fs::write(root.join("full").join(file), b"x").unwrap();
+        }
+        for (target, link) in [("../outside", "out"), ("sub", "in"), ("gone", "sub/lost")] {
+            std::os::unix::fs::symlink(target, root.join("full").join(link)).unwrap();
+        }
+        std::os::unix::net::UnixListener::bind(root.join("full/sub/socket")).unwrap();
+    };
+    std::fs::create_dir(root.join("outside")).unwrap();
+    std::fs::write(root.join("outside/file"), b"keep").unwrap();
+    fill();
+
+    let planned = run(&["rm", "-r", "full", "--dry-run"]);
+    assert!(root.join("full/sub/socket").exists());
+    let removed = run(&["rm", "-r", "full"]);
+    assert!(removed.status.success(), "{removed:?}");
+    assert_eq!(removed.stdout, planned.stdout);
+    let told = String::from_utf8(removed.stdout).unwrap();
+    assert_eq!(told.lines().count(), 12, "{told}");
+    assert!(root.join("full").symlink_metadata().is_err());
+    assert_eq!(std::fs::read(root.join("outside/file")).unwrap(), b"keep");
+
+    fill();
+    let rules = ["--exclude", "out", "--exclude", "*.mux-part"];
+    let some = run(&[&["rm", "-r", "full"], &rules[..]].concat());
+    assert!(some.status.success(), "{some:?}");
+    let mut left = Vec::new();
+    for folder in ["full", "full/sub"] {
+        for item in std::fs::read_dir(root.join(folder)).unwrap() {
+            left.push(item.unwrap().file_name().into_string().unwrap());
+        }
+    }
+    left.sort();
+    assert_eq!(left, ["late.mux-part", "out", "sub"]);
+}
+
 #[test]
 fn size_age_and_file_lists_narrow_a_local_copy() {
     let tmp = tempfile::tempdir().unwrap();

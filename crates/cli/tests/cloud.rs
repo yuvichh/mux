@@ -1490,6 +1490,13 @@ async fn folders_made_in_a_bucket_go_where_what_is_in_them_goes() {
     run(&only).await;
     assert_eq!(keys(), Vec::<String>::new());
 
+    // What syncs took away goes with the rest.
+    trial.bucket.put("synced/file", b"x");
+    trial.bucket.put("synced/.mux-trash/1.0/old", b"x");
+    let whole = run(&["rm", "-r", "s3://box/synced"]).await;
+    assert!(whole.contains(&"remove\ts3://box/synced/.mux-trash/1.0/old".to_owned()));
+    assert_eq!(keys(), Vec::<String>::new());
+
     // Something that is kept keeps the folder it is in.
     run(&["mkdir", "s3://box/kept"]).await;
     trial.bucket.put("kept/a.txt", b"x");

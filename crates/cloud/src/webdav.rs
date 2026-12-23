@@ -409,7 +409,8 @@ pub(crate) async fn below(
             let key = entry.path().trim_end_matches('/');
             let path = key.strip_prefix(&prefix).ok_or_else(|| incomplete(root))?;
             let folder = entry.metadata().is_dir();
-            if destination && path.eq_ignore_ascii_case(model::mirror::TRASH) {
+            let is_kept_apart = destination && selection.leftovers.is_none();
+            if is_kept_apart && path.eq_ignore_ascii_case(model::mirror::TRASH) {
                 if folder && path == model::mirror::TRASH {
                     continue;
                 }

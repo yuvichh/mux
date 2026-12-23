@@ -45,11 +45,18 @@ impl Machine {
         }
         let (tree, remote) = match self.lstat_opt(root).await? {
             None => (None, None),
+            Some(attrs)
+                if selection.leftovers.is_some()
+                    && matches!(attrs.kind(), Kind::Link | Kind::Other) =>
+            {
+                selection.leave_over("");
+                (None, None)
+            }
             Some(attrs) if matches!(attrs.kind(), Kind::Directory | Kind::File) => {
                 let remote =
                     Remote::over_filtered(self.session.clone(), &self.host, root, selection)
                         .await?;
-                if remote.skipped() != remote.unfinished() {
+                if remote.skipped() != remote.unfinished() && selection.leftovers.is_none() {
                     return Err(Failure::Fatal(
                         "The SSH destination contains unsupported entries. Resolve them before syncing.".into(),
                     ));
@@ -89,7 +96,7 @@ impl Inventory {
     }
 
     /// Recheck the entry against the listing before linking or removing it.
-    async fn checked(&self, path: &str) -> Result<(String, bool), Failure> {
+    async fn checked(&self, path: &str) -> Result<(String, Kind), Failure> {
         let changed = || {
             Failure::Changed(format!(
                 "SSH destination {path:?} changed. Check it and retry."
@@ -101,24 +108,31 @@ impl Inventory {
             .binary_search_by(|entry| entry.path.as_str().cmp(path))
             .map_err(|_| changed())?;
         let entry = &tree.entries()[i];
-        let target = if path.is_empty() {
-            self.root.clone()
-        } else {
-            format!("{}/{path}", self.root)
-        };
+        let target = self.target(path);
         let now = self.machine.lstat_opt(&target).await?.ok_or_else(changed)?;
-        let directory = match (entry.kind.clone(), now.kind()) {
-            (EntryKind::Directory, Kind::Directory) => true,
-            (EntryKind::File { size }, Kind::File)
-                if now.size == Some(size)
-                    && now.modified.map(i64::from)
-                        == tree.metadata(i).and_then(|m| m.modified).map(|t| t.seconds) =>
-            {
-                false
+        let is_still = match (&entry.kind, now.kind()) {
+            (EntryKind::Directory, Kind::Directory) | (EntryKind::Symlink { .. }, Kind::Link) => {
+                true
             }
-            _ => return Err(changed()),
+            (EntryKind::File { size }, Kind::File) => {
+                let listed = tree.metadata(i).and_then(|found| found.modified);
+                now.size == Some(*size)
+                    && now.modified.map(i64::from) == listed.map(|at| at.seconds)
+            }
+            _ => false,
         };
-        Ok((target, directory))
+        if !is_still {
+            return Err(changed());
+        }
+        Ok((target, now.kind()))
+    }
+
+    /// Where `path` is on the other machine.
+    fn target(&self, path: &str) -> String {
+        if path.is_empty() {
+            return self.root.clone();
+        }
+        format!("{}/{path}", self.root)
     }
 
     /// Compare the server's absolute destination with a user-supplied backup directory.
@@ -167,11 +181,11 @@ impl Inventory {
     }
 
     async fn backup_inner(&self, path: &str, to: &str, custom: bool) -> Result<(), Failure> {
-        let (from, directory) = self.checked(path).await?;
+        let (from, kind) = self.checked(path).await?;
         let (dir, _) = to
             .rsplit_once('/')
             .ok_or_else(|| Failure::Fatal("Missing SSH backup directory.".into()))?;
-        if directory
+        if kind != Kind::File
             || (!custom && !dir.split('/').any(|n| n == model::mirror::TRASH))
             || (custom && to.split('/').any(|n| n == ".."))
         {
@@ -272,9 +286,9 @@ impl Inventory {
     /// Refuses links, changed files and a path where something is by now.
     pub async fn move_file(&self, path: &str, to: &str) -> Result<(), Failure> {
         let target = format!("{}/{to}", self.root);
-        let ((from, directory), there) =
+        let ((from, kind), there) =
             tokio::try_join!(self.checked(path), self.machine.lstat_opt(&target))?;
-        if directory {
+        if kind != Kind::File {
             return Err(Failure::Changed(format!(
                 "SSH destination {path:?} is not a file any more. Check it and retry."
             )));
@@ -313,9 +327,28 @@ impl Inventory {
         self.remove_checked("").await
     }
 
+    /// Remove what no copy can hold: a link, a pipe or the like that the
+    /// listing left over at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a folder, and fails if the server does.
+    pub async fn remove_leftover(&self, path: &str) -> Result<(), Failure> {
+        let target = self.target(path);
+        let there = self.machine.lstat_opt(&target).await?;
+        if there.is_none_or(|there| there.kind() == Kind::Directory) {
+            return Err(Failure::Changed(format!(
+                "SSH destination {path:?} changed. Check it and retry."
+            )));
+        }
+        let request = Request::Remove(target.as_bytes());
+        let reply = self.machine.session.ask(&request).answer().await?;
+        done(&reply, "remove", &target)
+    }
+
     async fn remove_checked(&self, path: &str) -> Result<(), Failure> {
-        let (target, directory) = self.checked(path).await?;
-        let request = if directory {
+        let (target, kind) = self.checked(path).await?;
+        let request = if kind == Kind::Directory {
             Request::Rmdir(target.as_bytes())
         } else {
             Request::Remove(target.as_bytes())
