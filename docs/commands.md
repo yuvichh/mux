@@ -376,7 +376,11 @@ A bucket gives a hint. Google Cloud Storage has the MD5 of most objects, and
 the ETag of an object in S3 is its MD5 unless it was sent in parts or
 encrypted with a key from KMS. A file with that MD5 is the same, and the
 object is not read. If the MD5 is another, the object is read and compared
-by SHA-256. A copy from a bucket is not checked against the MD5, which is
+by SHA-256. Large objects are sent in parts, by mux and by others, and the
+ETag is then the MD5 of the MD5s of the parts, with how many there are. In
+builds after 0.5.0 mux works out the same from the file that is here, if the
+parts were as large as `aws`, `rclone`, `s3cmd` or the AWS console makes them,
+or the smallest whole number of MiB that gives as many parts. A copy from a bucket is not checked against the MD5, which is
 four times as slow to work out as SHA-256. The MD5 of a blob in Azure is
 what its sender said, and mux does not use it.
 
@@ -1368,8 +1372,9 @@ by SSH [is asked](#digests-over-ssh), and a bucket or a drive
 [says it](#digests). No file of more than 1 MiB is fetched to find out. One is
 sent again if
 
-- the machine allows only SFTP, or the store does not say a digest. A bucket
-  does not for an object that was sent in parts, and WebDAV and Azure never do.
+- the machine allows only SFTP, or the store does not say a digest. WebDAV and
+  Azure never do, and S3 says nothing useful of an object that was sent in
+  [parts of an unusual size](#digests).
 - the destination keeps no times, as [WebDAV](#webdav), or is
   [encrypted](#encrypted-places).
 - it shares its bytes with another name, and hard links are kept.

@@ -233,6 +233,10 @@ def artifact.digest.DigestKind.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "Dropbox")
   | artifact.digest.DigestKind.QuickXor =>
     core.fmt.Formatter.write_str f (toStr "QuickXor")
+  | artifact.digest.DigestKind.Md5OfParts __self_0 =>
+    let __self_01 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU64) __self_0
+    core.fmt.Formatter.debug_tuple_field1_finish f (toStr "Md5OfParts")
+      __self_01
 
 /-- Trait implementation: [model::artifact::digest::{impl core::fmt::Debug for model::artifact::digest::DigestKind}]
     Source: 'crates/model/src/artifact/digest.rs', lines 9:22-9:27 -/
@@ -285,7 +289,24 @@ def artifact.digest.DigestKind.Insts.CoreCmpPartialEqDigestKind.eq
   := do
   let self1 := read_discriminant self
   let other1 := read_discriminant other
-  ok (self1 = other1)
+  if self1 = other1
+  then
+    match self with
+    | artifact.digest.DigestKind.Blake3 => ok true
+    | artifact.digest.DigestKind.Sha256 => ok true
+    | artifact.digest.DigestKind.Md5 => ok true
+    | artifact.digest.DigestKind.Dropbox => ok true
+    | artifact.digest.DigestKind.QuickXor => ok true
+    | artifact.digest.DigestKind.Md5OfParts __self_0 =>
+      match other with
+      | artifact.digest.DigestKind.Blake3 => ok true
+      | artifact.digest.DigestKind.Sha256 => ok true
+      | artifact.digest.DigestKind.Md5 => ok true
+      | artifact.digest.DigestKind.Dropbox => ok true
+      | artifact.digest.DigestKind.QuickXor => ok true
+      | artifact.digest.DigestKind.Md5OfParts __arg1_0 =>
+        lift (core.cmp.impls.PartialEqU64.eq __self_0 __arg1_0)
+  else ok false
 
 /-- Trait implementation: [model::artifact::digest::{impl core::cmp::PartialEq<model::artifact::digest::DigestKind> for model::artifact::digest::DigestKind}]
     Source: 'crates/model/src/artifact/digest.rs', lines 9:29-9:38 -/
@@ -5102,29 +5123,132 @@ def parts.Cut.chunks_of
     else let i1 ← first + self.each
          ok (first, i1)
 
+/-- [model::parts::MIB]
+    Source: 'crates/model/src/parts.rs', lines 92:0-92:27 -/
+@[global_simps, irreducible] def parts.MIB : Std.U64 := 1048576#u64
+
+/-- [model::parts::USUAL]
+    Source: 'crates/model/src/parts.rs', lines 98:0-109:2 -/
+@[global_simps, irreducible]
+def parts.USUAL : Result (Array Std.U64 10#usize) := do
+  let i ← 8#u64 * parts.MIB
+  let i1 ← 5#u64 * parts.MIB
+  let i2 ← 16#u64 * parts.MIB
+  let i3 ← 15#u64 * parts.MIB
+  let i4 ← 10#u64 * parts.MIB
+  let i5 ← 50#u64 * parts.MIB
+  let i6 ← 64#u64 * parts.MIB
+  let i7 ← 100#u64 * parts.MIB
+  let i8 ← 128#u64 * parts.MIB
+  let i9 ← 32#u64 * parts.MIB
+  ok (Array.make 10#usize [ i, i1, i2, i3, i4, i5, i6, i7, i8, i9 ])
+
+/-- [model::parts::is_cut]:
+    Source: 'crates/model/src/parts.rs', lines 113:0-115:1 -/
+def parts.is_cut
+  (size : Std.U64) (count : Std.U64) (part : Std.U64) : Result Bool := do
+  if size > 0#u64
+  then
+    if part > 0#u64
+    then
+      let i ← size - 1#u64
+      let i1 ← i / part
+      let i2 ← i1 + 1#u64
+      ok (i2 = count)
+    else ok false
+  else ok false
+
+/-- [model::parts::sent_in]: loop body 0:
+    Source: 'crates/model/src/parts.rs', lines 126:4-131:5
+    Visibility: public -/
+@[rust_loop_body]
+def parts.sent_in_loop.body
+  (size : Std.U64) (count : Std.U64) (usual : Std.U64) (next : Std.Usize) :
+  Result (ControlFlow (Std.U64 × Std.Usize) Std.U64)
+  := do
+  let a ← parts.USUAL
+  let s ← lift (Array.to_slice a)
+  let i := Slice.len s
+  if next < i
+  then
+    let usual1 ←
+      if usual = 0#u64
+      then
+        do
+        let i1 ← Array.index_usize a next
+        let b ← parts.is_cut size count i1
+        if b
+        then Array.index_usize a next
+        else ok usual
+      else ok usual
+    let next1 ← next + 1#usize
+    ok (cont (usual1, next1))
+  else ok (done usual)
+
+/-- [model::parts::sent_in]: loop 0:
+    Source: 'crates/model/src/parts.rs', lines 126:4-131:5
+    Visibility: public -/
+@[rust_loop]
+def parts.sent_in_loop
+  (size : Std.U64) (count : Std.U64) (usual : Std.U64) (next : Std.Usize) :
+  Result Std.U64
+  := do
+  loop
+    (fun (usual1, next1) => parts.sent_in_loop.body size count usual1 next1)
+    (usual, next)
+
+/-- [model::parts::sent_in]:
+    Source: 'crates/model/src/parts.rs', lines 120:0-145:1
+    Visibility: public -/
+def parts.sent_in
+  (size : Std.U64) (count : Std.U64) : Result (Option Std.U64) := do
+  if size = 0#u64
+  then ok none
+  else
+    if count = 0#u64
+    then ok none
+    else
+      let usual ← parts.sent_in_loop size count 0#u64 0#usize
+      if usual > 0#u64
+      then ok (some usual)
+      else
+        let i ← size - 1#u64
+        let least ← i / count
+        let i1 ← core.num.U64.MAX - parts.MIB
+        if least > i1
+        then ok none
+        else
+          let i2 ← least / parts.MIB
+          let i3 ← i2 + 1#u64
+          let part ← i3 * parts.MIB
+          let b ← parts.is_cut size count part
+          if b
+          then ok (some part)
+          else ok none
+
 /-- [model::parts::{impl core::clone::Clone for model::parts::Way}::clone]:
-    Source: 'crates/model/src/parts.rs', lines 92:9-92:14
+    Source: 'crates/model/src/parts.rs', lines 148:9-148:14
     Visibility: public -/
 def parts.Way.Insts.CoreCloneClone.clone
   (self : parts.Way) : Result parts.Way := do
   ok self
 
 /-- Trait implementation: [model::parts::{impl core::clone::Clone for model::parts::Way}]
-    Source: 'crates/model/src/parts.rs', lines 92:9-92:14 -/
+    Source: 'crates/model/src/parts.rs', lines 148:9-148:14 -/
 @[reducible]
 def parts.Way.Insts.CoreCloneClone : core.clone.Clone parts.Way := {
   clone := parts.Way.Insts.CoreCloneClone.clone
 }
 
 /-- Trait implementation: [model::parts::{impl core::marker::Copy for model::parts::Way}]
-    Source: 'crates/model/src/parts.rs', lines 92:16-92:20 -/
+    Source: 'crates/model/src/parts.rs', lines 148:16-148:20 -/
 @[reducible]
 def parts.Way.Insts.CoreMarkerCopy : core.marker.Copy parts.Way := {
   cloneInst := parts.Way.Insts.CoreCloneClone
 }
 
 /-- [model::parts::{impl core::fmt::Debug for model::parts::Way}::fmt]:
-    Source: 'crates/model/src/parts.rs', lines 92:22-92:27
+    Source: 'crates/model/src/parts.rs', lines 148:22-148:27
     Visibility: public -/
 def parts.Way.Insts.CoreFmtDebug.fmt
   (self : parts.Way) (f : core.fmt.Formatter) :
@@ -5136,21 +5260,21 @@ def parts.Way.Insts.CoreFmtDebug.fmt
   | parts.Way.Staged => core.fmt.Formatter.write_str f (toStr "Staged")
 
 /-- Trait implementation: [model::parts::{impl core::fmt::Debug for model::parts::Way}]
-    Source: 'crates/model/src/parts.rs', lines 92:22-92:27 -/
+    Source: 'crates/model/src/parts.rs', lines 148:22-148:27 -/
 @[reducible]
 def parts.Way.Insts.CoreFmtDebug : core.fmt.Debug parts.Way := {
   fmt := parts.Way.Insts.CoreFmtDebug.fmt
 }
 
 /-- Trait implementation: [model::parts::{impl core::marker::StructuralPartialEq for model::parts::Way}]
-    Source: 'crates/model/src/parts.rs', lines 92:29-92:38 -/
+    Source: 'crates/model/src/parts.rs', lines 148:29-148:38 -/
 @[reducible]
 def parts.Way.Insts.CoreMarkerStructuralPartialEq :
   core.marker.StructuralPartialEq parts.Way := {
 }
 
 /-- [model::parts::{impl core::cmp::PartialEq<model::parts::Way> for model::parts::Way}::eq]:
-    Source: 'crates/model/src/parts.rs', lines 92:29-92:38
+    Source: 'crates/model/src/parts.rs', lines 148:29-148:38
     Visibility: public -/
 def parts.Way.Insts.CoreCmpPartialEqWay.eq
   (self : parts.Way) (other : parts.Way) : Result Bool := do
@@ -5159,7 +5283,7 @@ def parts.Way.Insts.CoreCmpPartialEqWay.eq
   ok (self1 = other1)
 
 /-- Trait implementation: [model::parts::{impl core::cmp::PartialEq<model::parts::Way> for model::parts::Way}]
-    Source: 'crates/model/src/parts.rs', lines 92:29-92:38 -/
+    Source: 'crates/model/src/parts.rs', lines 148:29-148:38 -/
 @[reducible]
 def parts.Way.Insts.CoreCmpPartialEqWay : core.cmp.PartialEq parts.Way
   parts.Way := {
@@ -5167,7 +5291,7 @@ def parts.Way.Insts.CoreCmpPartialEqWay : core.cmp.PartialEq parts.Way
 }
 
 /-- Trait implementation: [model::parts::{impl core::cmp::Eq for model::parts::Way}]
-    Source: 'crates/model/src/parts.rs', lines 92:40-92:42 -/
+    Source: 'crates/model/src/parts.rs', lines 148:40-148:42 -/
 @[reducible]
 impl_def parts.Way.Insts.CoreCmpEq : core.cmp.Eq parts.Way := {
   partialEqInst := parts.Way.Insts.CoreCmpPartialEqWay
@@ -5176,7 +5300,7 @@ impl_def parts.Way.Insts.CoreCmpEq : core.cmp.Eq parts.Way := {
 }
 
 /-- [model::parts::way]:
-    Source: 'crates/model/src/parts.rs', lines 107:0-115:1
+    Source: 'crates/model/src/parts.rs', lines 163:0-171:1
     Visibility: public -/
 def parts.way
   (many : Std.U64) (any_order : Bool) (again : Bool) : Result parts.Way := do
@@ -5190,7 +5314,7 @@ def parts.way
     else ok parts.Way.Staged
 
 /-- [model::parts::at_once]:
-    Source: 'crates/model/src/parts.rs', lines 127:0-141:1
+    Source: 'crates/model/src/parts.rs', lines 183:0-197:1
     Visibility: public -/
 def parts.at_once
   (bytes : Std.U64) (files : Std.U64) (asked : Std.U64) (small : Std.U64) :
@@ -5214,7 +5338,7 @@ def parts.at_once
            else ok small
 
 /-- [model::parts::to_a_seam]:
-    Source: 'crates/model/src/parts.rs', lines 149:0-166:1
+    Source: 'crates/model/src/parts.rs', lines 205:0-222:1
     Visibility: public -/
 def parts.to_a_seam
   («at» : Std.U64) (length : Std.U64) (each : Std.U64) : Result Std.U64 := do
@@ -5247,7 +5371,7 @@ def parts.to_a_seam
           else length + short
 
 /-- [model::parts::pace]:
-    Source: 'crates/model/src/parts.rs', lines 172:0-178:1
+    Source: 'crates/model/src/parts.rs', lines 228:0-234:1
     Visibility: public -/
 def parts.pace
   (in_a_row : Std.U64) (millis : Std.U64) (usual : Std.U64) :
@@ -5259,7 +5383,7 @@ def parts.pace
        millis / i
 
 /-- [model::parts::leaves]:
-    Source: 'crates/model/src/parts.rs', lines 185:0-187:1
+    Source: 'crates/model/src/parts.rs', lines 241:0-243:1
     Visibility: public -/
 def parts.leaves
   (in_a_row : Std.U64) (all : Std.U64) (pace : Std.U64) : Result Bool := do
@@ -5270,7 +5394,7 @@ def parts.leaves
        else ok false
 
 /-- [model::parts::fits]:
-    Source: 'crates/model/src/parts.rs', lines 191:0-193:1
+    Source: 'crates/model/src/parts.rs', lines 247:0-249:1
     Visibility: public -/
 def parts.fits
   (held : Std.U64) (more : Std.U64) (most : Std.U64) : Result Bool := do

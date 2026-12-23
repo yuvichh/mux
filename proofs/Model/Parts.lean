@@ -19,6 +19,9 @@
 --     where a part ends, and is longer or shorter by less than a part.
 --   * A part that is whole always leaves, and one without its first chunk
 --     never does.
+--   * The size that is found for the parts of an object is a whole number of
+--     MiB that makes as many parts as there are, and one is found whenever
+--     there is one.
 --   * None of it can fail: no sum is too large, and nothing is divided by
 --     zero.
 module
@@ -414,5 +417,183 @@ theorem parts.leaves.spec (in_a_row all pace : U64) :
       constructor
       · intro no; cases no
       · intro; scalar_tac
+
+/-! ## How large the parts of an object were -/
+
+/-- An object of `size` bytes comes in `count` parts of `part` bytes, the
+last perhaps with fewer, and `part` is a whole number of MiB. -/
+def MayBe (size count part : Nat) : Prop :=
+  0 < size ∧ 0 < part ∧ partsOf size part = count ∧ part % 1048576 = 0
+
+/-- What `is_cut` gives. It cannot fail. -/
+@[step]
+theorem parts.is_cut.spec (size count part : U64) :
+    parts.is_cut size count part ⦃ r =>
+      (r = true ↔ 0 < size.val ∧ 0 < part.val ∧ partsOf size.val part.val = count.val) ⦄ := by
+  unfold parts.is_cut partsOf
+  split
+  · split
+    · step as ⟨less, value⟩
+      step as ⟨full, share⟩
+      have : full.val ≤ less.val := by rw [share]; exact Nat.div_le_self _ _
+      step as ⟨r, one⟩
+      have some : size.val ≠ 0 := by scalar_tac
+      simp only [decide_eq_true_eq, some, ite_false]
+      rw [← value, ← share, ← one]
+      constructor
+      · intro same; subst same; refine ⟨by scalar_tac, by scalar_tac, rfl⟩
+      · intro ⟨_, _, same⟩; scalar_tac
+    · simp only [WP.spec_ok]
+      constructor
+      · intro no; cases no
+      · intro; scalar_tac
+  · simp only [WP.spec_ok]
+    constructor
+    · intro no; cases no
+    · intro; scalar_tac
+
+/-- The usual sizes are whole numbers of MiB. -/
+@[step]
+theorem parts.USUAL.spec :
+    parts.USUAL ⦃ a => ∀ part ∈ a.val, part.val % 1048576 = 0 ⦄ := by
+  unfold parts.USUAL
+  simp only [parts.MIB]
+  step*
+  simp_all [Array.make]
+
+/-- A size that was found among the usual ones may be it. -/
+@[step]
+theorem parts.sent_in_loop.spec (size count : U64) :
+    parts.sent_in_loop size count 0#u64 0#usize ⦃ usual =>
+      0 < usual.val → MayBe size.val count.val usual.val ⦄ := by
+  unfold parts.sent_in_loop
+  apply loop.spec_decr_nat
+    (measure := fun (s : U64 × Usize) => 10 - s.2.val)
+    (inv := fun (s : U64 × Usize) => 0 < s.1.val → MayBe size.val count.val s.1.val)
+  · intro ⟨usual, next⟩ found
+    simp only [parts.sent_in_loop.body]
+    step as ⟨a, whole⟩
+    step as ⟨s, same⟩
+    split
+    · have here : next.val < a.val.length := by scalar_tac
+      have sought : (if usual = 0#u64 then do
+            let i1 ← Array.index_usize a next
+            let b ← parts.is_cut size count i1
+            if b then Array.index_usize a next else ok usual
+          else ok usual) ⦃ r => 0 < r.val → MayBe size.val count.val r.val ⦄ := by
+        split
+        · step as ⟨i1, value⟩
+          step as ⟨b, cut⟩
+          split
+          · step as ⟨r, again⟩
+            have ⟨bytes, large, many⟩ := cut.mp (by assumption)
+            have : r = i1 := by rw [again, value]
+            rw [this]
+            exact ⟨bytes, large, many, whole i1 (by rw [value]; exact List.getElem_mem _)⟩
+          · simpa using found
+        · simpa using found
+      step with sought as ⟨usual1, better⟩
+      step as ⟨next1, one⟩
+      exact ⟨better, by scalar_tac⟩
+    · simpa using found
+  · intro no; scalar_tac
+
+/-- With larger parts there are no more of them. -/
+theorem fewer_if_larger {size small large : Nat} (some : 0 < small) (less : small ≤ large) :
+    partsOf size large ≤ partsOf size small := by
+  unfold partsOf
+  split
+  · omega
+  · have := Nat.div_le_div_left (a := size - 1) less some
+    omega
+
+/-- If any size may be it, then so may the fewest MiB that make no more
+parts than there are, and those are no more than it. -/
+theorem the_fewest_mib {size count part : Nat} (may : MayBe size count part) :
+    ((size - 1) / count / 1048576 + 1) * 1048576 ≤ part ∧
+    partsOf size (((size - 1) / count / 1048576 + 1) * 1048576) = count := by
+  obtain ⟨some, large, same, mib⟩ := may
+  have many : 0 < count := by
+    rw [← same]; unfold partsOf
+    split
+    · omega
+    · exact Nat.succ_pos _
+  have all : size - 1 < part * count := by
+    have := ends_the_file (chunks := size) (each := part) (part := count) large (by omega)
+    rw [Nat.mul_comm]; omega
+  have least : (size - 1) / count < part := (Nat.div_lt_iff_lt_mul many).mpr all
+  generalize near : (size - 1) / count = l at *
+  have first : (l / 1048576 + 1) * 1048576 ≤ part := by omega
+  refine ⟨first, ?_⟩
+  have := fewer_if_larger (size := size) (by omega) first
+  have : size - 1 < (l / 1048576 + 1) * 1048576 * count := by
+    have : size - 1 < (l + 1) * count := by
+      rw [← near]
+      have := Nat.lt_div_mul_add (a := size - 1) (b := count) many
+      rw [Nat.add_mul]; omega
+    exact Nat.lt_of_lt_of_le this (Nat.mul_le_mul_right _ (by omega))
+  have : partsOf size ((l / 1048576 + 1) * 1048576) ≤ count := by
+    unfold partsOf
+    split
+    · omega
+    · have := (Nat.div_lt_iff_lt_mul (x := size - 1)
+        (k := (l / 1048576 + 1) * 1048576) (y := count) (by omega)).mpr
+        (by rw [Nat.mul_comm]; exact this)
+      omega
+  omega
+
+/-- What `sent_in` gives may be the size of the parts, and it gives
+nothing only if no size may be. It cannot fail. -/
+theorem parts.sent_in.spec (size count : U64) :
+    parts.sent_in size count ⦃ r =>
+      (∀ part, r = some part → MayBe size.val count.val part.val) ∧
+      (r = none → ∀ part : U64, ¬ MayBe size.val count.val part.val) ⦄ := by
+  unfold parts.sent_in
+  have top := largest
+  simp only [parts.MIB]
+  generalize core.num.U64.MAX = most at *
+  split
+  · simp only [WP.spec_ok]
+    refine ⟨fun _ no => (by cases no), fun _ part may => ?_⟩
+    have := may.1; scalar_tac
+  · split
+    · simp only [WP.spec_ok]
+      refine ⟨fun _ no => (by cases no), fun _ part may => ?_⟩
+      obtain ⟨some, large, same, _⟩ := may
+      unfold partsOf at same
+      split at same <;> scalar_tac
+    · step as ⟨usual, found⟩
+      split
+      · simp only [WP.spec_ok]
+        refine ⟨fun part same => ?_, fun no => by cases no⟩
+        cases same
+        exact found (by scalar_tac)
+      · step as ⟨i, less⟩
+        step as ⟨least, share⟩
+        step as ⟨i1, room⟩
+        split
+        · simp only [WP.spec_ok]
+          refine ⟨fun _ no => (by cases no), fun _ part may => ?_⟩
+          have := (the_fewest_mib may).1
+          rw [← less, ← share] at this
+          have : U64.max = 18446744073709551615 := by simp [U64.max, U64.numBits]
+          scalar_tac
+        · step as ⟨i2, mibs⟩
+          step as ⟨i3, another⟩
+          step as ⟨part, value⟩
+          have value : part.val = ((size.val - 1) / count.val / 1048576 + 1) * 1048576 := by
+            rw [value, another, mibs, share, less]
+          step as ⟨b, cut⟩
+          split
+          · simp only [WP.spec_ok]
+            refine ⟨fun _ same => ?_, fun no => by cases no⟩
+            cases same
+            have ⟨a, b, c⟩ := cut.mp (by assumption)
+            exact ⟨a, b, c, by omega⟩
+          · simp only [WP.spec_ok]
+            refine ⟨fun _ no => (by cases no), fun _ other may => ?_⟩
+            have := (the_fewest_mib may).2
+            have := cut.mpr ⟨may.1, by omega, by rw [value]; exact this⟩
+            contradiction
 
 end model

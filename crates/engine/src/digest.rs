@@ -14,7 +14,7 @@ enum State {
     Blake3(Box<blake3::Hasher>),
     Sha256(Box<Context>),
     Md5(Box<Md5>),
-    Dropbox(Box<Dropbox>),
+    Pieces(DigestKind, Box<Pieces>),
     QuickXor(Box<QuickXor>),
 }
 
@@ -31,8 +31,13 @@ impl Hasher {
             DigestKind::Blake3 => State::Blake3(Box::default()),
             DigestKind::Sha256 => State::Sha256(Box::new(Context::new(&SHA256))),
             DigestKind::Md5 => State::Md5(Box::default()),
-            DigestKind::Dropbox => State::Dropbox(Box::new(Dropbox::new())),
+            DigestKind::Dropbox => {
+                State::Pieces(kind, Pieces::new(DigestKind::Sha256, PIECE).into())
+            }
             DigestKind::QuickXor => State::QuickXor(Box::new(QuickXor::new())),
+            DigestKind::Md5OfParts(part) => {
+                State::Pieces(kind, Pieces::new(DigestKind::Md5, part).into())
+            }
         })
     }
 
@@ -44,7 +49,7 @@ impl Hasher {
             }
             State::Sha256(context) => context.update(bytes),
             State::Md5(hasher) => hasher.update(bytes),
-            State::Dropbox(pieces) => pieces.update(bytes),
+            State::Pieces(_, pieces) => pieces.update(bytes),
             State::QuickXor(ring) => ring.update(bytes),
         }
     }
@@ -57,7 +62,7 @@ impl Hasher {
             }
             State::Sha256(context) => FileDigest::Sha256(sha256(*context)),
             State::Md5(hasher) => FileDigest::Md5(hasher.finalize().into()),
-            State::Dropbox(pieces) => FileDigest::Dropbox(pieces.finish()),
+            State::Pieces(kind, pieces) => pieces.finish(kind),
             State::QuickXor(ring) => FileDigest::QuickXor(ring.finish()),
         }
     }
@@ -116,33 +121,41 @@ fn sha256(context: Context) -> [u8; 32] {
 }
 
 /// The size of the pieces whose digests the digest of Dropbox is made of.
-const PIECE: usize = 4 << 20;
+const PIECE: u64 = 4 << 20;
 
-/// See [`DigestKind::Dropbox`].
-struct Dropbox {
+/// The digest of the digests of the pieces of a file: see
+/// [`DigestKind::Dropbox`] and [`DigestKind::Md5OfParts`].
+struct Pieces {
+    /// What kind of digest the pieces have, and all of them together.
+    kind: DigestKind,
+    /// How many bytes a piece has, except the last.
+    each: u64,
     /// Takes the digest of each piece that is whole.
-    all: Context,
+    all: Hasher,
     /// Takes the bytes of the piece that is not.
-    piece: Context,
+    piece: Hasher,
     /// How many it has taken.
-    taken: usize,
+    taken: u64,
 }
 
-impl Dropbox {
-    fn new() -> Self {
+impl Pieces {
+    fn new(kind: DigestKind, each: u64) -> Self {
         Self {
-            all: Context::new(&SHA256),
-            piece: Context::new(&SHA256),
+            kind,
+            each: each.max(1),
+            all: Hasher::new(kind),
+            piece: Hasher::new(kind),
             taken: 0,
         }
     }
 
     fn update(&mut self, mut bytes: &[u8]) {
         while !bytes.is_empty() {
-            let (now, later) = bytes.split_at(bytes.len().min(PIECE - self.taken));
+            let room = usize::try_from(self.each - self.taken).unwrap_or(usize::MAX);
+            let (now, later) = bytes.split_at(bytes.len().min(room));
             self.piece.update(now);
-            self.taken += now.len();
-            if self.taken == PIECE {
+            self.taken += now.len() as u64;
+            if self.taken == self.each {
                 self.end_piece();
             }
             bytes = later;
@@ -150,16 +163,18 @@ impl Dropbox {
     }
 
     fn end_piece(&mut self) {
-        let piece = std::mem::replace(&mut self.piece, Context::new(&SHA256));
-        self.all.update(&sha256(piece));
+        let piece = std::mem::replace(&mut self.piece, Hasher::new(self.kind));
+        self.all.update(piece.finish().bytes());
         self.taken = 0;
     }
 
-    fn finish(mut self) -> [u8; 32] {
+    /// The bytes of the digest, as one of `kind`.
+    fn finish(mut self, kind: DigestKind) -> FileDigest {
         if self.taken > 0 {
             self.end_piece();
         }
-        sha256(self.all)
+        let digest = self.all.finish();
+        FileDigest::of(kind, digest.bytes()).unwrap_or(digest)
     }
 }
 
@@ -215,12 +230,13 @@ impl QuickXor {
 mod tests {
     use super::*;
 
-    const KINDS: [DigestKind; 5] = [
+    const KINDS: [DigestKind; 6] = [
         DigestKind::Blake3,
         DigestKind::Sha256,
         DigestKind::Md5,
         DigestKind::Dropbox,
         DigestKind::QuickXor,
+        DigestKind::Md5OfParts(700),
     ];
 
     fn of(kind: DigestKind, bytes: &[u8]) -> String {
@@ -303,6 +319,19 @@ mod tests {
         let twice = ring::digest::digest(&SHA256, one.as_ref());
         let twice = model::hex::encode(twice.as_ref());
         assert_eq!(whole, format!("dropbox:{twice}"));
+    }
+
+    #[test]
+    fn the_digest_of_parts_is_that_of_their_digests() {
+        let bytes = some(1500);
+        let mut all = Md5::default();
+        for part in bytes.chunks(700) {
+            all.update(Md5::digest(part));
+        }
+        let mut hasher = Hasher::new(DigestKind::Md5OfParts(700));
+        hasher.update(&bytes);
+        let md5 = all.finalize().into();
+        assert_eq!(hasher.finish(), FileDigest::Md5OfParts { part: 700, md5 });
     }
 
     #[test]

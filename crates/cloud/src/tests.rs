@@ -332,21 +332,33 @@ async fn a_bucket_says_what_may_be_the_md5_of_its_objects() {
     bucket.tag_with(|bytes| format!("{:032x}", bytes.len()));
     bucket.put("in/hinted", b"abc");
     let hint: FileDigest = format!("md5:{:032x}", 3).parse().unwrap();
+    // One was sent in a part of the usual size, and nobody sends four bytes
+    // in two.
+    bucket.tag_with(|bytes| format!("{:032x}-{}", 0, bytes.len() - 2));
+    bucket.put("in/part", b"abc");
+    bucket.put("in/parts", b"abcd");
+    let of_a_part = FileDigest::Md5OfParts {
+        part: 8 << 20,
+        md5: [0; 16],
+    };
 
     let source = looked(&bucket, "in", &[]).await.unwrap();
     let known = source.describe().await.unwrap().known;
     let said: Vec<Said> = known.iter().map(Foreknown::said).collect();
-    // The folder, `hinted` and `tagged`.
-    assert_eq!(said, [Said::Nothing, Said::Hint(hint), Said::Nothing]);
+    let (hint, of_a_part) = (Said::Hint(hint), Said::Hint(of_a_part));
+    // The folder, `hinted`, `part`, `parts` and `tagged`.
+    let nothing = Said::Nothing;
+    assert_eq!(said, [nothing, hint, of_a_part, nothing, nothing]);
 
     let (place, naming) = (at("in"), naming(&bucket, &[]));
     let store = reach::store(&place, &naming, Signing::IfAKeyIsSeen).await;
     let listed = store.unwrap().inventory("in", "in").await.unwrap();
-    assert_eq!(listed.said("hinted"), Said::Hint(hint));
+    assert_eq!(listed.said("hinted"), hint);
+    assert_eq!(listed.said("part"), of_a_part);
     assert_eq!(listed.said("tagged"), Said::Nothing);
     assert_eq!(listed.said("none"), Said::Nothing);
     listed.remove("hinted", false, false).await.unwrap();
-    assert_eq!(bucket.keys(), ["in/tagged"]);
+    assert_eq!(bucket.keys(), ["in/part", "in/parts", "in/tagged"]);
 }
 
 /// The first thing below a path makes a folder of it, so nothing after that

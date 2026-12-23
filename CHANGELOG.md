@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Compare large files with a bucket in S3 without fetching them. The tag of an
+  object that was sent in parts is worked out from the file that is here, so
+  `mux check`, `--checksum` and moves by `mux sync --delete` need no download:
+  1 GiB takes 1.3 seconds instead of 13.5 (#267).
 - Save, remove and move many files at a time over SSH, in buckets and in
   drives. A sync that takes away 300 files on a machine 20 ms away takes 1.7
   seconds instead of 94, and 1.9 instead of 41 in a bucket. `mux rm -r` takes

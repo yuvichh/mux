@@ -86,7 +86,9 @@ more than 10,000, each of 8 MiB at least but the last, and every chunk in
 one of them and in no other. A file goes in parts only if the store takes
 them in any order and nobody wants its bytes again, a request that is cut to
 end at a seam ends at one and brings a chunk at least, and what is held in
-memory stays within what may be. That the store has the parts it said it has
+memory stays within what may be. The size of parts that is worked out for an
+object of S3 makes as many parts as it has, and one is found whenever a whole
+number of MiB does. That the store has the parts it said it has
 is up to the store, and is tested against one that forgets them.
 
 `Model/HardLink.lean` proves exactly when each row of the version 2
