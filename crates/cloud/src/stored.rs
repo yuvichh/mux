@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use tokio::runtime::Handle;
@@ -40,7 +41,7 @@ const FOLDERS_AT_ONCE: usize = 8;
 const FILES_AT_ONCE: usize = 32;
 
 /// How many objects are asked at a time what time they were sent with.
-const ASKED_AT_ONCE: usize = 32;
+pub(crate) const ASKED_AT_ONCE: usize = 32;
 
 /// What the time a file was last changed is kept under, with its object. A
 /// store's own time is when the object was sent. This is where rclone keeps
@@ -468,11 +469,19 @@ impl Stored {
         let tree = &self.0.tree;
         let mut found = vec![None; tree.entries().len()];
         if self.0.store.dav.is_some() {
-            for (file, entry) in tree.entries().iter().enumerate() {
-                if entry.is_file() {
-                    crate::webdav::check_path(&self.key(file))?;
-                    found[file] = self.clone().inspect_existing(file).await?;
+            let mut files: Vec<usize> = (0..tree.entries().len()).collect();
+            files.retain(|&file| tree.entries()[file].is_file());
+            let asked = files.into_iter().map(|file| {
+                let this = self.clone();
+                async move {
+                    crate::webdav::check_path(&this.key(file))?;
+                    Ok::<_, Failure>((file, this.inspect_existing(file).await?))
                 }
+            });
+            let mut asked = pin!(futures_util::stream::iter(asked).buffered(ASKED_AT_ONCE));
+            while let Some(said) = asked.next().await {
+                let (file, existing) = said?;
+                found[file] = existing;
             }
             return Ok(found);
         }

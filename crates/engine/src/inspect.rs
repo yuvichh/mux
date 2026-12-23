@@ -1,11 +1,64 @@
 //! Streaming inspection of a source without a destination.
 
-use crate::digest::Hasher;
+use crate::digest::{Beside, Hasher};
+use futures_util::stream::{self, StreamExt};
 use model::alike;
 use model::artifact::{DEFAULT_CHUNK_SIZE, DigestKind, FileDigest, Tree};
 use model::mirror;
-use model::place::{Arrived, Failure, Foreknown, Said, Source};
+use model::place::{Arrived, Failure, Foreknown, Reader, Said, Source};
 use std::future::Future;
+use std::pin::pin;
+
+/// How many files are compared or read for their digests at a time. Most of
+/// what a small file takes is the way there and back.
+const AT_ONCE: usize = 16;
+
+/// Has several files worked on at a time, and takes what comes of each in the
+/// order they were given in.
+///
+/// # Errors
+///
+/// Stops at the first that fails, or that is not taken.
+pub async fn in_order<T, E, W>(
+    works: impl IntoIterator<Item = W>,
+    mut take: impl FnMut(T) -> Result<(), E>,
+) -> Result<(), E>
+where
+    W: Future<Output = Result<T, E>>,
+{
+    let mut going_on = pin!(stream::iter(works).buffered(AT_ONCE));
+    while let Some(done) = going_on.next().await {
+        take(done?)?;
+    }
+    Ok(())
+}
+
+/// How many bytes `file` has.
+fn size_of(tree: &Tree, file: usize) -> Result<u64, Failure> {
+    let entry = tree.entries().get(file).filter(|entry| entry.is_file());
+    let entry =
+        entry.ok_or_else(|| Failure::Fatal("Choose one regular file to read.".to_owned()))?;
+    Ok(entry.size())
+}
+
+/// Reads the next piece of a file of which `left` bytes are left.
+async fn next(
+    reader: &mut Box<dyn Reader>,
+    arrived: &Arrived,
+    left: u64,
+) -> Result<Vec<u8>, Failure> {
+    let len = DEFAULT_CHUNK_SIZE.min(u32::try_from(left).unwrap_or(u32::MAX));
+    whole(reader.read(len, arrived).await?, len)
+}
+
+fn whole(bytes: Vec<u8>, len: u32) -> Result<Vec<u8>, Failure> {
+    if bytes.len() == len as usize {
+        return Ok(bytes);
+    }
+    Err(Failure::Corrupt(
+        "The file ended early. Check the source and retry.".into(),
+    ))
+}
 
 /// Reads a file in bounded pieces and returns its SHA-256.
 ///
@@ -16,39 +69,18 @@ pub async fn stream(
     source: &dyn Source,
     tree: &Tree,
     file: usize,
-    consume: impl FnMut(&[u8]) -> Result<(), Failure>,
-) -> Result<FileDigest, Failure> {
-    stream_as(DigestKind::Sha256, source, tree, file, consume).await
-}
-
-async fn stream_as(
-    kind: DigestKind,
-    source: &dyn Source,
-    tree: &Tree,
-    file: usize,
     mut consume: impl FnMut(&[u8]) -> Result<(), Failure>,
 ) -> Result<FileDigest, Failure> {
-    let mut remaining = tree
-        .entries()
-        .get(file)
-        .filter(|e| e.is_file())
-        .ok_or_else(|| Failure::Fatal("Choose one regular file to read.".to_owned()))?
-        .size();
-    let mut digest = Hasher::new(kind);
-    if remaining > 0 {
-        let mut reader = source.open(file, 0, remaining).await?;
+    let mut left = size_of(tree, file)?;
+    let mut digest = Hasher::new(DigestKind::Sha256);
+    if left > 0 {
+        let mut reader = source.open(file, 0, left).await?;
         let arrived = Arrived::default();
-        while remaining > 0 {
-            let len = DEFAULT_CHUNK_SIZE.min(u32::try_from(remaining).unwrap_or(u32::MAX));
-            let bytes = reader.read(len, &arrived).await?;
-            if bytes.len() != len as usize {
-                return Err(Failure::Corrupt(
-                    "The file ended early. Check the source and retry.".into(),
-                ));
-            }
+        while left > 0 {
+            let bytes = next(&mut reader, &arrived, left).await?;
             consume(&bytes)?;
             digest.update(&bytes);
-            remaining -= u64::from(len);
+            left -= bytes.len() as u64;
         }
     }
     Ok(digest.finish())
@@ -84,8 +116,29 @@ async fn worked_out(
     let said = source.digest(file, kind).await?;
     match said.filter(|digest| digest.kind() == kind) {
         Some(digest) => Ok(digest),
-        None => stream_as(kind, source, tree, file, |_| Ok(())).await,
+        None => read(kind, source, tree, file).await,
     }
+}
+
+/// The digest of `file`, of which every byte is read.
+async fn read(
+    kind: DigestKind,
+    source: &dyn Source,
+    tree: &Tree,
+    file: usize,
+) -> Result<FileDigest, Failure> {
+    let mut left = size_of(tree, file)?;
+    let mut digest = Beside::new(kind);
+    if left > 0 {
+        let mut reader = source.open(file, 0, left).await?;
+        let arrived = Arrived::default();
+        while left > 0 {
+            let bytes = next(&mut reader, &arrived, left).await?;
+            left -= bytes.len() as u64;
+            digest = digest.update(bytes).await?;
+        }
+    }
+    digest.finish().await
 }
 
 /// Computes the digest of `size` bytes obtained in bounded ranges from
@@ -103,20 +156,14 @@ where
     F: FnMut(u64, u32) -> Fut,
     Fut: Future<Output = Result<Vec<u8>, Failure>>,
 {
-    let mut hasher = Hasher::new(kind);
+    let mut digest = Beside::new(kind);
     let mut offset = 0;
     while offset < size {
         let len = DEFAULT_CHUNK_SIZE.min(u32::try_from(size - offset).unwrap_or(u32::MAX));
-        let bytes = read(offset, len).await?;
-        if bytes.len() != len as usize {
-            return Err(Failure::Corrupt(
-                "The file ended early. Check the source and retry.".into(),
-            ));
-        }
-        hasher.update(&bytes);
+        digest = digest.update(whole(read(offset, len).await?, len)?).await?;
         offset += u64::from(len);
     }
-    Ok(hasher.finish())
+    digest.finish().await
 }
 
 /// One of two files of the same size that are compared: what its place says
@@ -234,8 +281,7 @@ pub async fn compare_with(
     mut report: impl FnMut(&str, bool) -> Result<(), Failure>,
 ) -> Result<bool, Failure> {
     let plan = mirror::plan(left.1, Some(right.1), true);
-    let mut equal = true;
-    for pair in plan.steps {
+    let compared = plan.steps.iter().map(|pair| async move {
         let first = pair.source.map(|i| (i, &left.1.entries()[i]));
         let second = pair.destination.map(|i| (i, &right.1.entries()[i]));
         let matched = match (first, second) {
@@ -253,10 +299,81 @@ pub async fn compare_with(
             (Some((_, entry)), Some((_, other))) => entry.kind == other.kind,
             _ => false,
         };
-        if let Some((_, entry)) = first.or(second) {
-            report(&entry.path, matched)?;
-        }
+        Ok((first.or(second), matched))
+    });
+    let mut equal = true;
+    in_order(compared, |(entry, matched)| {
         equal &= matched;
-    }
+        entry.map_or(Ok(()), |(_, entry)| report(&entry.path, matched))
+    })
+    .await?;
     Ok(equal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::time::Duration;
+    use tokio::time::{Instant, sleep};
+
+    #[tokio::test(start_paused = true)]
+    async fn many_are_worked_on_at_a_time_and_told_in_order() {
+        let (now, most) = (Cell::new(0), Cell::new(0));
+        let works = (0..160_u64).map(|number| {
+            let (now, most) = (&now, &most);
+            async move {
+                now.set(now.get() + 1);
+                most.set(most.get().max(now.get()));
+                sleep(Duration::from_millis(1000 - number % 16)).await;
+                now.set(now.get() - 1);
+                Ok::<_, Failure>(number)
+            }
+        });
+        let begun = Instant::now();
+        let mut told = Vec::new();
+        let done = in_order(works, |number| {
+            told.push(number);
+            Ok(())
+        });
+        done.await.unwrap();
+        assert_eq!(told, (0..160).collect::<Vec<_>>());
+        assert_eq!(most.get(), AT_ONCE);
+        assert!(begun.elapsed() <= Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_that_fails_ends_it() {
+        let works = (0..100_u64).map(|number| async move {
+            sleep(Duration::from_secs(1)).await;
+            if number == 3 {
+                return Err(Failure::Fatal("no".into()));
+            }
+            Ok(number)
+        });
+        let mut told = Vec::new();
+        let done = in_order(works, |number| {
+            told.push(number);
+            Ok(())
+        });
+        assert!(matches!(done.await, Err(Failure::Fatal(why)) if why == "no"));
+        assert_eq!(told, [0, 1, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_digest_is_the_same_however_the_bytes_arrive() {
+        let bytes: Vec<u8> = (0..=250).cycle().take(300_000).collect();
+        for kind in [DigestKind::Sha256, DigestKind::Md5, DigestKind::QuickXor] {
+            let mut right = Hasher::new(kind);
+            right.update(&bytes);
+            let right = right.finish();
+            for len in [1000, 64 << 10, 299_999, 300_000] {
+                let mut digest = Beside::new(kind);
+                for piece in bytes.chunks(len) {
+                    digest = digest.update(piece.to_vec()).await.unwrap();
+                }
+                assert_eq!(digest.finish().await.unwrap(), right);
+            }
+        }
+    }
 }

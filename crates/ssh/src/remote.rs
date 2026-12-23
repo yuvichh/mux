@@ -1,6 +1,6 @@
 //! A file or a folder on another machine, as a place to read from.
 
-use crate::session::Session;
+use crate::session::{Asked, Session};
 use crate::shell::Shell;
 use crate::wire::{self, Attrs, Kind, Named, Reply, Request, status};
 use model::artifact::path::{depth, is_safe_target};
@@ -13,6 +13,7 @@ use model::mirror::TRASH;
 use model::place::{
     Arrived, Capabilities, Description, Failure, Foreknown, Pending, Reader, Source,
 };
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::sync::Arc;
 use tokio::process::Command;
@@ -732,8 +733,10 @@ impl Source for Remote {
             let reader: Box<dyn Reader> = Box::new(Ranged {
                 file,
                 place,
+                asked: VecDeque::new(),
+                rest: Vec::new(),
                 at: offset,
-                left: len,
+                end: offset + len,
             });
             Ok(reader)
         })
@@ -757,80 +760,124 @@ impl Drop for OpenFile {
     }
 }
 
+/// How far ahead of whoever reads a file it is asked for. What `ssh` lets the
+/// other machine send before it has taken it in is no more.
+const AHEAD: u64 = 2 << 20;
+
 /// The bytes of one file from where it was opened to where it was opened
 /// to, read in order.
 #[derive(Debug)]
 struct Ranged {
     file: OpenFile,
     place: String,
-    /// Where the next byte is in the file.
+    /// What was asked for and is not read yet, in order.
+    asked: VecDeque<Piece>,
+    /// The bytes that came with the last that was read, and are not part of
+    /// it.
+    rest: Vec<u8>,
+    /// How far it is asked for.
     at: u64,
+    /// How far it was opened.
+    end: u64,
+}
+
+/// Bytes that are on their way.
+#[derive(Debug)]
+struct Piece {
+    offset: u64,
+    len: u32,
+    asked: Asked,
+}
+
+impl Ranged {
+    fn ask(&self, offset: u64, len: u32) -> Asked {
+        self.file.session.ask(&Request::Read {
+            handle: &self.file.handle,
+            offset,
+            len,
+        })
+    }
+
     /// How many bytes are left of what it was opened for.
-    left: u64,
+    fn left(&self) -> u64 {
+        let asked: u64 = self.asked.iter().map(|piece| u64::from(piece.len)).sum();
+        self.end - self.at + asked + self.rest.len() as u64
+    }
+
+    /// Asks for what is not asked for yet of the next `len` bytes, and of
+    /// those that are read after them.
+    fn go_ahead(&mut self, len: u32) {
+        let far = self.end - self.left() + u64::from(len) + AHEAD;
+        while self.at < far.min(self.end) {
+            let len = u64::from(wire::READ_SIZE).min(self.end - self.at);
+            let len = u32::try_from(len).unwrap_or(wire::READ_SIZE);
+            let asked = self.ask(self.at, len);
+            self.asked.push_back(Piece {
+                offset: self.at,
+                len,
+                asked,
+            });
+            self.at += u64::from(len);
+        }
+    }
+
+    /// The bytes of `piece`, once they are here. A server may give fewer than
+    /// it was asked for, and is then asked for the rest.
+    async fn bytes(&self, piece: Piece, arrived: &Arrived) -> Result<Vec<u8>, Failure> {
+        let (mut asked, len) = (piece.asked, piece.len as usize);
+        let mut read = Vec::new();
+        loop {
+            let data = match asked.answer().await? {
+                Reply::Data(data) if !data.is_empty() && data.len() <= len - read.len() => data,
+                Reply::Data(_) => {
+                    return Err(Failure::Corrupt(format!(
+                        "the other machine sent bytes of {} that were not asked for",
+                        self.place
+                    )));
+                }
+                // The file ends before the size it was found with.
+                Reply::Status { code, .. } if code == status::EOF => {
+                    return Err(changed(&self.place));
+                }
+                other => return Err(refused(&other, &self.place)),
+            };
+            arrived.add(data.len());
+            if read.is_empty() {
+                read = data;
+            } else {
+                read.extend_from_slice(&data);
+            }
+            let missing = u32::try_from(len - read.len()).unwrap_or(0);
+            if missing == 0 {
+                return Ok(read);
+            }
+            asked = self.ask(piece.offset + read.len() as u64, missing);
+        }
+    }
 }
 
 impl Reader for Ranged {
-    /// Every piece of what is asked for is asked for at once, so that the
-    /// answers come one after another without a wait between them.
+    /// All of what is asked for is on its way at once, and what is read next,
+    /// so that the answers come one after another without a wait between them.
     fn read<'a>(&'a mut self, len: u32, arrived: &'a Arrived) -> Pending<'a, Vec<u8>> {
         Box::pin(async move {
-            if u64::from(len) > self.left {
+            if u64::from(len) > self.left() {
                 return Err(Failure::Fatal(format!(
                     "{} was opened for fewer bytes than are read from it",
                     self.place
                 )));
             }
-            let (session, handle) = (&self.file.session, &self.file.handle);
-            let ask = |offset: u64, len: u32| {
-                session.ask(&Request::Read {
-                    handle,
-                    offset,
-                    len,
-                })
-            };
-            let pieces: Vec<_> = (0..len)
-                .step_by(wire::READ_SIZE as usize)
-                .map(|from| {
-                    let piece = wire::READ_SIZE.min(len - from);
-                    (from, piece, ask(self.at + u64::from(from), piece))
-                })
-                .collect();
-            let mut read = vec![0; len as usize];
-            for (from, piece, mut asked) in pieces {
-                // A server may give fewer bytes than it was asked for, and
-                // is then asked for the rest.
-                let mut got = 0;
-                while got < piece {
-                    let data = match asked.answer().await? {
-                        Reply::Data(data)
-                            if !data.is_empty() && data.len() <= (piece - got) as usize =>
-                        {
-                            data
-                        }
-                        Reply::Data(_) => {
-                            return Err(Failure::Corrupt(format!(
-                                "the other machine sent bytes of {} that were not asked for",
-                                self.place
-                            )));
-                        }
-                        // The file ends before the size it was found with.
-                        Reply::Status { code, .. } if code == status::EOF => {
-                            return Err(changed(&self.place));
-                        }
-                        other => return Err(refused(&other, &self.place)),
-                    };
-                    let start = (from + got) as usize;
-                    read[start..start + data.len()].copy_from_slice(&data);
-                    arrived.add(data.len());
-                    got += u32::try_from(data.len()).unwrap_or(piece);
-                    if got == piece {
-                        break;
-                    }
-                    asked = ask(self.at + u64::from(from + got), piece - got);
-                }
+            self.go_ahead(len);
+            let len = len as usize;
+            let mut read = Vec::with_capacity(len);
+            read.append(&mut self.rest);
+            while read.len() < len {
+                let Some(piece) = self.asked.pop_front() else {
+                    return Err(changed(&self.place));
+                };
+                read.append(&mut self.bytes(piece, arrived).await?);
             }
-            self.at += u64::from(len);
-            self.left -= u64::from(len);
+            self.rest = read.split_off(len);
             Ok(read)
         })
     }

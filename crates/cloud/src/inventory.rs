@@ -6,6 +6,7 @@ use crate::objects::failure;
 use crate::reach;
 use crate::walk::walk;
 use crate::{Store, join, prefix};
+use futures_util::StreamExt;
 use model::artifact::{
     DEFAULT_CHUNK_SIZE, Entry, EntryKind, EntryMetadata, FileDigest, Timestamp, Tree,
     is_safe_component,
@@ -16,6 +17,7 @@ use model::mirror;
 use model::place::{Failure, Precision, Said};
 use opendal::{ErrorKind, Metadata};
 use std::collections::{HashMap, HashSet};
+use std::pin::pin;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Version {
@@ -207,6 +209,7 @@ impl Inventory {
     ) -> Result<bool, Failure> {
         let below = prefix(&self.root);
         let mut exists = false;
+        let mut found = Vec::with_capacity(children.len());
         for entry in children {
             let path = entry
                 .path()
@@ -226,21 +229,37 @@ impl Inventory {
             }
             if entry.metadata().is_dir() {
                 self.made.insert(path.trim_end_matches('/').to_owned());
+            } else if !entry.metadata().is_file() {
+                return Err(unsafe_listing());
+            }
+            found.push(entry);
+        }
+        // A listing does not say what was sent with an object, so each is
+        // asked for by itself, several at a time.
+        let store = self.store.clone();
+        let asked = found.into_iter().map(|entry| {
+            let store = &store;
+            async move {
+                if entry.metadata().is_dir() {
+                    return Ok((entry, None));
+                }
+                let meta = store.stat(entry.path()).await?;
+                Ok::<_, Failure>((entry, Some(meta.ok_or_else(unsafe_listing)?)))
+            }
+        });
+        let mut asked =
+            pin!(futures_util::stream::iter(asked).buffered(crate::stored::ASKED_AT_ONCE));
+        while let Some(said) = asked.next().await {
+            let (entry, meta) = said?;
+            let path = entry.path().strip_prefix(&below).unwrap_or_default();
+            let Some(meta) = meta else {
                 listed.push(Listed {
                     path: path.to_owned(),
                     size: 0,
                     modified: None,
                 });
                 continue;
-            }
-            if !entry.metadata().is_file() {
-                return Err(unsafe_listing());
-            }
-            let meta = self
-                .store
-                .stat(entry.path())
-                .await?
-                .ok_or_else(unsafe_listing)?;
+            };
             let modified = mtime(&meta);
             let age_time = modified.or_else(|| meta.last_modified().map(crate::objects::time));
             if selection.skip_file(path, meta.content_length(), age_time) {

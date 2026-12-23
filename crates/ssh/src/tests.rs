@@ -292,7 +292,8 @@ async fn a_large_read_is_many_requests_and_comes_back_whole() {
     let mut reader = remote.open(0, 100, 1_400_000).await.unwrap();
     let first = reader.read(1_048_576, &arrived).await.unwrap();
     assert!(first == bytes[100..100 + 1_048_576]);
-    assert_eq!(seen.reads.load(Ordering::Relaxed), 32);
+    // What is read next is on its way too, and nothing past that.
+    assert!((32..=43).contains(&seen.reads.load(Ordering::Relaxed)));
     let second = reader.read(351_424, &arrived).await.unwrap();
     assert!(second == bytes[100 + 1_048_576..1_400_100]);
     assert_eq!(arrived.so_far(), 1_400_000);
@@ -794,6 +795,46 @@ impl Shelled {
 }
 
 #[tokio::test]
+async fn a_file_is_asked_for_only_so_far_ahead_and_read_in_pieces_of_any_size() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bytes: Vec<u8> = (0..=250).cycle().take(5 << 20).collect();
+    let path = tmp.path().join("big.bin");
+    std::fs::write(&path, &bytes).unwrap();
+    for short in [None, Some(10_000)] {
+        let manner = Manner {
+            short,
+            ..Manner::default()
+        };
+        let (remote, seen) = remote_of(&path, manner).await;
+        let arrived = Arrived::default();
+        let mut reader = remote.open(0, 5, (5 << 20) - 5).await.unwrap();
+        let mut at = 5;
+        for len in [1, 32 << 10, 100_000, 7, 1 << 20, 3 << 20] {
+            let read = reader.read(len, &arrived).await.unwrap();
+            assert!(read == bytes[at..at + len as usize], "{len} from {at}");
+            at += len as usize;
+            let ahead = (at - 5 + (2 << 20)).div_ceil(32 << 10);
+            let most = (bytes.len() - 5).div_ceil(32 << 10);
+            if short.is_some() {
+                continue;
+            }
+            // The server comes to all of it in the end.
+            let reads = || seen.reads.load(Ordering::Relaxed);
+            for _ in 0..1000 {
+                if reads() == ahead.min(most) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            assert_eq!(reads(), ahead.min(most));
+        }
+        let rest = u32::try_from(bytes.len() - at).unwrap();
+        assert!(reader.read(rest + 1, &arrived).await.is_err());
+        assert!(reader.read(rest, &arrived).await.unwrap() == bytes[at..]);
+    }
+}
+
+#[tokio::test]
 async fn the_other_machine_works_out_digests_whatever_a_file_is_called() {
     let names = [
         "it's",
@@ -809,6 +850,17 @@ async fn the_other_machine_works_out_digests_whatever_a_file_is_called() {
     // What a machine says to everyone first is not taken for an answer.
     for script in ["exec sh", "echo; echo 'Welcome to host!'; exec sh"] {
         let there = Shelled::new(script, &names, LARGE).await;
+        // They are asked for all at once, and each gets its own.
+        let mut asked = Vec::new();
+        for name in &there.names {
+            let (file, remote) = (there.number(name).await, there.remote.clone());
+            let asking = async move { remote.digest(file, DigestKind::Sha256).await.unwrap() };
+            asked.push((name, tokio::spawn(asking)));
+        }
+        for (name, digest) in asked {
+            let right = Some(there.right(name, DigestKind::Sha256));
+            assert_eq!(digest.await.unwrap(), right, "{name:?}");
+        }
         for kind in [DigestKind::Sha256, DigestKind::Md5] {
             for name in &there.names {
                 let digest = there.digest(name, kind).await;
@@ -880,7 +932,8 @@ async fn a_digest_is_that_of_the_file_that_was_found() {
     assert_eq!(there.digest("same", DigestKind::Sha256).await, None);
 }
 
-/// Whoever does not wait for an answer leaves none for the next question.
+/// Whoever does not wait for an answer leaves none for the next question, and
+/// that question need not wait to be asked.
 #[tokio::test]
 async fn an_answer_that_nobody_waited_for_is_not_given_to_somebody_else() {
     let slow = "sha256sum() { sleep 0.3; echo \"$(printf '0%.0s' $(seq 64)) -\"; }";
@@ -895,5 +948,5 @@ async fn an_answer_that_nobody_waited_for_is_not_given_to_somebody_else() {
     assert!(gave_up.await.is_err());
     let md5 = there.digest("b", DigestKind::Md5).await;
     assert_eq!(md5, Some(there.right("b", DigestKind::Md5)));
-    assert_eq!(there.ran().len(), 2);
+    assert_eq!(there.ran().len(), 1);
 }

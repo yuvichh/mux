@@ -254,16 +254,14 @@ pub(super) async fn hash(
         tree,
         known,
     } = open(place, Listing::Available, selection).await?;
-    for (file, entry) in tree
-        .entries()
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| e.is_file())
-    {
-        let path = name(&tree, &entry.path);
-        let digest = inspect::digest(source.as_ref(), &tree, &known, file)
-            .await?
-            .to_string();
+    let (source, tree, known) = (source.as_ref(), &tree, &known);
+    let files = tree.entries().iter().enumerate();
+    let digests = files.filter(|(_, e)| e.is_file()).map(|(file, entry)| {
+        let digest = inspect::digest(source, tree, known, file);
+        async move { Ok((entry, digest.await?)) }
+    });
+    inspect::in_order(digests, |(entry, digest)| {
+        let (path, digest) = (name(tree, &entry.path), digest.to_string());
         report(
             json,
             &Line::Hash {
@@ -271,8 +269,9 @@ pub(super) async fn hash(
                 digest: &digest,
             },
             format_args!("{digest}\t{path}"),
-        )?;
-    }
+        )
+    })
+    .await?;
     Ok(())
 }
 

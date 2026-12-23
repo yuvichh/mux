@@ -5,6 +5,12 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Compare many files at a time: `mux check`, `mux hash`, `--checksum` and a
+  sync no longer wait for one file before they look at the next. Checking 300
+  small files on a machine 20 ms away takes 2.4 seconds instead of 16, and
+  seeing that 300 files are in a bucket already takes 0.4 seconds instead of 8.
+  5,000 small files on this machine are checked in 0.1 seconds instead of 0.8
+  (#257).
 - Compare files over SSH without fetching them: `mux hash`, `mux check` and
   `--checksum` ask the other machine for the digest of a file. 256 MiB on a
   machine 20 ms away take 1.3 seconds instead of 13. A machine that allows only
