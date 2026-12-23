@@ -485,12 +485,14 @@ async fn what_is_changed_while_the_place_is_listed_is_not_lost() {
     let root = tmp.path().join("site");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("old"), "old").unwrap();
+    let has_looked = Arc::new(tokio::sync::Notify::new());
     let goes_on = Arc::new(tokio::sync::Notify::new());
-    let (place, waits) = (root.clone(), goes_on.clone());
+    let (place, looked, waits) = (root.clone(), has_looked.clone(), goes_on.clone());
     let list: Lister = Box::new(move || {
-        let (place, waits) = (place.clone(), waits.clone());
+        let (place, looked, waits) = (place.clone(), looked.clone(), waits.clone());
         Box::pin(async move {
             let found = look(&place).await;
+            looked.notify_one();
             waits.notified().await;
             found
         })
@@ -501,10 +503,7 @@ async fn what_is_changed_while_the_place_is_listed_is_not_lost() {
         let shelf = shelf.clone();
         async move { shelf.again().await }
     });
-    tokio::task::yield_now().await;
-    while Arc::strong_count(&goes_on) < 3 {
-        tokio::task::yield_now().await;
-    }
+    has_looked.notified().await;
     std::fs::write(root.join("new"), "new").unwrap();
     std::fs::remove_file(root.join("old")).unwrap();
     let new = look(&root.join("new")).await.unwrap();
