@@ -298,7 +298,7 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
         target: target.clone(),
         range: header("range"),
         if_match: header("if-match"),
-        signed: header("authorization").is_some(),
+        signed: header("authorization").is_some() || target.contains("X-Amz-Signature="),
         sent: sent.len(),
     };
     state.asked.lock().unwrap().push(asked.clone());

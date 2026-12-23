@@ -9,6 +9,7 @@ use crate::native::{
 };
 use crate::oauth::{Credentials, Service};
 use crate::reach::Said;
+use crate::share::Shared;
 use crate::upload::{Upload, remember};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -346,6 +347,23 @@ fn web_key(url: &Url) -> bool {
     url.scheme() == "https" || matches!(url.host_str(), Some("127.0.0.1"))
 }
 
+/// Whom something in the drive is open to, and how.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Permission {
+    id: String,
+    /// If it is open to whoever has an address.
+    link: Option<Link>,
+    expiration_date_time: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Link {
+    scope: Option<String>,
+    web_url: Option<String>,
+}
+
 /// What `OneDrive` says of the drive itself.
 #[derive(Deserialize)]
 struct Whole {
@@ -553,6 +571,55 @@ impl Native for OneDrive {
             let url = format!("{}?{CONFLICT}=fail", self.of_id(&item.id)?);
             let answer = self.send(self.client.patch(url).json(&into)).await?;
             Self::done(answer, &format!("onedrive://{to}")).map(|_| ())
+        })
+    }
+
+    fn share<'a>(
+        &'a self,
+        item: &'a Item,
+        key: &'a str,
+        until: Option<&'a str>,
+    ) -> Pending<'a, Shared> {
+        Box::pin(async move {
+            let mut wanted = json!({"type": "view", "scope": "anonymous"});
+            if let Some(until) = until {
+                wanted["expirationDateTime"] = until.into();
+            }
+            let request = self
+                .client
+                .post(format!("{}/createLink", self.of_id(&item.id)?));
+            let answer = self.send(request.json(&wanted)).await?;
+            let answer = Self::done(answer, &format!("onedrive://{key}"))?;
+            let made: Permission = answer.json().await.map_err(|_| invalid())?;
+            let url = made.link.and_then(|link| link.web_url);
+            Ok(Shared {
+                url: url.ok_or_else(invalid)?,
+                until: made.expiration_date_time,
+            })
+        })
+    }
+
+    fn unshare<'a>(&'a self, item: &'a Item, key: &'a str) -> Pending<'a, bool> {
+        #[derive(Deserialize)]
+        struct Listed {
+            value: Vec<Permission>,
+        }
+        Box::pin(async move {
+            let place = format!("onedrive://{key}");
+            let all = format!("{}/permissions", self.of_id(&item.id)?);
+            let answer = Self::done(self.send(self.client.get(&all)).await?, &place)?;
+            let listed: Listed = answer.json().await.map_err(|_| invalid())?;
+            let open = |one: &Permission| {
+                let scope = one.link.as_ref().and_then(|link| link.scope.as_deref());
+                scope == Some("anonymous")
+            };
+            let mut any = false;
+            for one in listed.value.iter().filter(|one| open(one)) {
+                let url = format!("{all}/{}", percent_encode_path(&one.id));
+                Self::done(self.send(self.client.delete(url)).await?, &place)?;
+                any = true;
+            }
+            Ok(any)
         })
     }
 

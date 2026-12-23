@@ -3,7 +3,9 @@
 //! `OpenDAL` sends an object in parts as well, but it takes the bytes in
 //! order and numbers the parts itself. Here each part is sent under its own
 //! number, whenever it is there, and an upload that was begun by an earlier
-//! run is carried on with.
+//! run is carried on with. The key that signs the parts signs addresses for
+//! others too: what `OpenDAL` makes for Google has the name of the object in
+//! it as it is, and leads nowhere if that has a space or a `#` in it.
 
 use crate::sent::Following;
 use http::{Method, Request, header, request};
@@ -101,6 +103,16 @@ impl Multipart {
     /// Where the bucket is.
     pub(crate) fn address(&self) -> &str {
         &self.address
+    }
+
+    /// An address of the object at `key` that has a signature in it, so that
+    /// whoever has it can fetch the object for as long as it `lasts`.
+    pub(crate) async fn lent(&self, key: &str, lasts: Duration) -> opendal::Result<String> {
+        let url = format!("{}/{}", self.address, percent_encode_path(key));
+        let request = Request::get(url).body(()).map_err(unmade)?;
+        let (mut parts, ()) = request.into_parts();
+        self.sign(&mut parts, Some(lasts)).await?;
+        Ok(parts.uri.to_string())
     }
 
     /// Begins an upload of an object that is to be at `key`, and to be kept
@@ -226,11 +238,9 @@ impl Multipart {
         request: request::Builder,
         body: Buffer,
     ) -> opendal::Result<http::Response<Buffer>> {
-        let request = request
-            .body(body)
-            .map_err(|e| Error::new(ErrorKind::Unexpected, "make a request").set_source(e))?;
+        let request = request.body(body).map_err(unmade)?;
         let (mut parts, body) = request.into_parts();
-        self.sign(&mut parts).await?;
+        self.sign(&mut parts, None).await?;
         // The client says itself who it speaks to.
         parts.headers.remove(header::HOST);
         let request = Request::from_parts(parts, body);
@@ -244,7 +254,13 @@ impl Multipart {
         Err(refused(status.as_u16(), code, said.message.as_deref()))
     }
 
-    async fn sign(&self, request: &mut request::Parts) -> opendal::Result<()> {
+    /// Signs a request with a header, or if it `lasts` for some time in the
+    /// address of it.
+    async fn sign(
+        &self,
+        request: &mut request::Parts,
+        lasts: Option<Duration>,
+    ) -> opendal::Result<()> {
         let context = Context::new()
             .with_file_read(TokioFileRead)
             .with_http_send(self.transport.clone())
@@ -253,7 +269,7 @@ impl Multipart {
             Keys::None => return Ok(()),
             Keys::Amazon(signer) => {
                 let signer = signer.clone().with_context(context);
-                signer.sign(request, None).await
+                signer.sign(request, lasts).await
             }
             Keys::Google(signer) => {
                 // This is how what a key is asked for is said to all that
@@ -265,12 +281,17 @@ impl Multipart {
                 signer
                     .clone()
                     .with_context(context)
-                    .sign(request, None)
+                    .sign(request, lasts)
                     .await
             }
         };
         signed.map_err(|e| Error::new(ErrorKind::Unexpected, "sign a request").set_source(e))
     }
+}
+
+/// What is said of a request that could not be made.
+fn unmade(why: http::Error) -> Error {
+    Error::new(ErrorKind::Unexpected, "make a request").set_source(why)
 }
 
 /// Whether what the store says went wrong is something that passes.

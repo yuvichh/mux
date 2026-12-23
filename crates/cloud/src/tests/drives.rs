@@ -64,6 +64,10 @@ pub(crate) struct World {
     /// How much room there is and how much of it is used, as the service
     /// says it.
     pub(crate) quota: serde_json::Value,
+    /// When the link to each thing that has one ends, by the id of it.
+    pub(crate) links: BTreeMap<String, Option<String>>,
+    /// Whether no link ends, whatever is asked for.
+    pub(crate) endless: bool,
 }
 
 impl World {
@@ -864,6 +868,53 @@ async fn a_drive_says_how_much_room_it_has() {
     );
     let nothing = asked(&onedrive, json!(null)).await.unwrap_err();
     assert!(nothing.to_string().contains("does not say"), "{nothing}");
+}
+
+/// A link lasts until it is taken back, or until it ends if that was asked
+/// for, and there is one of each thing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drive_gives_a_link_and_takes_it_back() {
+    let hour = Some(std::time::Duration::from_hours(1));
+    for drive in all().await {
+        drive.put("in/a file", b"bytes");
+        let store = drive.store();
+        assert_eq!(kind(&store.share("in/none", None).await), "absent");
+        assert_eq!(kind(&store.unshare("in/none").await), "absent");
+        assert_eq!(kind(&store.unshare("in/a file").await), "absent");
+
+        let link = store.share("in/a file", None).await.unwrap();
+        assert_eq!(link.until, None);
+        assert_eq!(store.share("in/a file", None).await.unwrap(), link);
+        let ends = store.share("in/a file", hour).await.unwrap();
+        assert_eq!(ends.url, link.url);
+        assert!(ends.until.is_some());
+        {
+            let world = drive.world.lock().unwrap();
+            assert_eq!(world.links.values().collect::<Vec<_>>(), [&ends.until]);
+        }
+
+        // The folder has its own, and keeps it.
+        let folder = store.share("in", None).await.unwrap();
+        assert_ne!(folder.url, link.url);
+        store.unshare("in/a file").await.unwrap();
+        assert_eq!(drive.world.lock().unwrap().links.len(), 1);
+        assert_eq!(kind(&store.unshare("in/a file").await), "absent");
+    }
+}
+
+/// Whoever wants a link to end is not given one that does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_that_would_not_end_is_not_given_for_one_that_does() {
+    for drive in all().await {
+        drive.put("file", b"bytes");
+        drive.world.lock().unwrap().endless = true;
+        let hour = Some(std::time::Duration::from_hours(1));
+        let Err(Failure::Fatal(why)) = drive.store().share("file", hour).await else {
+            panic!("{drive:?} gave a link");
+        };
+        let back = format!("`mux link --remove {}://file`", drive.native.scheme());
+        assert!(why.contains(&back), "{why}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

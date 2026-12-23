@@ -7,6 +7,7 @@
 
 use crate::objects::DriveBody;
 use crate::reach::Said;
+use crate::share::Shared;
 use crate::upload::Upload;
 use model::artifact::{FileDigest, Timestamp};
 use model::place::{Arrived, Failure, Pending, Precision, Reader, Room};
@@ -87,6 +88,18 @@ pub(crate) trait Native: std::fmt::Debug + Send + Sync {
     /// Moves what is at `from` to a path with nothing at it, in a folder
     /// that is there.
     fn rename<'a>(&'a self, item: &'a Item, from: &'a str, to: &'a str) -> Pending<'a, ()>;
+
+    /// Makes an address at which anyone reads the item, or gives the one
+    /// there is. It ends at `until`, if that is said and the drive can.
+    fn share<'a>(
+        &'a self,
+        item: &'a Item,
+        key: &'a str,
+        until: Option<&'a str>,
+    ) -> Pending<'a, Shared>;
+
+    /// Takes back every such address of the item. False if there was none.
+    fn unshare<'a>(&'a self, item: &'a Item, key: &'a str) -> Pending<'a, bool>;
 
     /// Removes a file that is still this version, or an empty folder. A
     /// drive that can remove for good does it if `keep` is not said.

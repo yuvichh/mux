@@ -8,6 +8,7 @@ use crate::multipart::{GOOGLE_SCOPE, Keys, Multipart};
 use crate::native::Native;
 use crate::patient::Patient;
 use crate::sent::Counting;
+use crate::share::Lends;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{StreamExt, TryStreamExt};
@@ -38,6 +39,8 @@ pub struct Store {
     pub(crate) refused: &'static str,
     /// Whether the store is asked as anyone may ask it, with no key.
     pub(crate) unsigned: bool,
+    /// What signs an address for someone else, if there is a key that can.
+    pub(crate) lends: Option<Lends>,
     /// Counts the bytes that have left for the store.
     pub(crate) sent: Arc<Arrived>,
     /// The bucket as one that takes the parts of an object in any order, if
@@ -124,6 +127,7 @@ impl Store {
             before: before(place),
             refused: "",
             unsigned: false,
+            lends: None,
             sent: Arc::default(),
             parts: None,
         }
@@ -509,7 +513,7 @@ where
     answers.try_for_each(|()| std::future::ready(Ok(()))).await
 }
 
-fn check_cloud_path(path: &str) -> Result<&str, Failure> {
+pub(crate) fn check_cloud_path(path: &str) -> Result<&str, Failure> {
     let trimmed = path.trim_matches('/');
     let name = trimmed.rsplit('/').next().unwrap_or_default();
     if trimmed.is_empty()
@@ -621,6 +625,7 @@ pub(crate) async fn store(
         before: before(place),
         refused,
         unsigned: bucket.unsigned,
+        lends: bucket.lends,
         sent,
         parts: bucket.parts.map(Arc::new),
     })
@@ -630,6 +635,8 @@ pub(crate) async fn store(
 struct Bucket {
     operator: Operator,
     unsigned: bool,
+    /// See [`Store::lends`].
+    lends: Option<Lends>,
     /// See [`Store::parts`].
     parts: Option<Multipart>,
 }
@@ -741,6 +748,7 @@ async fn s3(
     Ok(Bucket {
         operator: Operator::new(store).map_err(|e| not_set_up("s3", &e))?,
         unsigned: !signed,
+        lends: signed.then_some(Lends::TheKey),
         parts,
     })
 }
@@ -822,13 +830,35 @@ fn gcs(
     Ok(Bucket {
         operator: Operator::new(store).map_err(|e| not_set_up("gs", &e))?,
         unsigned: !signed,
+        lends: signed.then_some(Lends::TheKey),
         parts: Some(Multipart::google(way.clone(), address, keys)),
     })
 }
 
+/// What a connection string of Azure says of `name`.
+fn said_in<'a>(all: &'a str, name: &str) -> Option<&'a str> {
+    let mut each = all.split(';').filter_map(|one| one.trim().split_once('='));
+    each.find(|(named, _)| *named == name).map(|(_, said)| said)
+}
+
 fn azure(place: &Cloud, said: &Said<'_>) -> Result<Bucket, Failure> {
     let mut unsigned = false;
+    // With a token that was given to this machine nothing is signed: its
+    // address would have the token in it, and all that the token allows.
+    let mut lends = None;
     let store = if let Some(all) = said("AZURE_STORAGE_CONNECTION_STRING") {
+        let known = (said_in(&all, "AccountName"), said_in(&all, "AccountKey"));
+        if let (Some(account), Some(key)) = known {
+            let address = said_in(&all, "BlobEndpoint").map_or_else(
+                || {
+                    let way = said_in(&all, "DefaultEndpointsProtocol").unwrap_or("https");
+                    let end = said_in(&all, "EndpointSuffix").unwrap_or("core.windows.net");
+                    format!("{way}://{account}.blob.{end}")
+                },
+                str::to_owned,
+            );
+            lends = Some(Lends::azure(&address, &place.bucket, account, key));
+        }
         Azblob::from_connection_string(&all).map_err(|e| not_set_up("az", &e))?
     } else {
         let Some(account) = said("AZURE_STORAGE_ACCOUNT") else {
@@ -837,11 +867,11 @@ fn azure(place: &Cloud, said: &Said<'_>) -> Result<Bucket, Failure> {
                 place.bucket
             )));
         };
-        let mut store = Azblob::default()
-            .endpoint(&format!("https://{account}.blob.core.windows.net"))
-            .account_name(&account);
+        let address = format!("https://{account}.blob.core.windows.net");
+        let mut store = Azblob::default().endpoint(&address).account_name(&account);
         if let Some(key) = said("AZURE_STORAGE_KEY") {
             store = store.account_key(&key);
+            lends = Some(Lends::azure(&address, &place.bucket, &account, &key));
         } else if let Some(token) = said("AZURE_STORAGE_SAS_TOKEN") {
             store = store.sas_token(&token);
         } else {
@@ -856,6 +886,7 @@ fn azure(place: &Cloud, said: &Said<'_>) -> Result<Bucket, Failure> {
     Ok(Bucket {
         operator: Operator::new(store).map_err(|e| not_set_up("az", &e))?,
         unsigned,
+        lends,
         parts: None,
     })
 }

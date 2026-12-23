@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Give a file in a bucket or a drive to anyone with `mux link`. It prints a web
+  address that needs no account: signed for a time you choose in S3, Google
+  Cloud Storage and Azure, and a link in Google Drive, Dropbox and OneDrive,
+  which `--remove` takes back (#271).
 - Say how much room a place has and how much of it is free with `mux df`: the
   disk of a folder here or on a machine reached by SSH, Google Drive, Dropbox,
   OneDrive, and WebDAV servers that say it (#269).

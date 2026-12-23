@@ -1054,6 +1054,7 @@ mux du s3://my-bucket/datasets --exclude '*.tmp'
 mux df . server: gdrive://
 mux tree ./project --max-depth 2 --exclude target/
 mux cat s3://my-bucket/site/index.html > index.html
+mux link s3://my-bucket/site/film.mp4 --expires 2h
 mux hash ./photos --include '*.jpg' --exclude '*'
 mux check ./photos gdrive://Archive/Photos
 mux mkdir gdrive://Archive/2026 s3://my-bucket/staging
@@ -1086,6 +1087,8 @@ mux mount crypt:server:backup// ./mnt --write
   decode each chunk of base64 separately and concatenate the bytes.
   A failed read can leave partial output. Check the exit status before
   using it.
+- `mux link PLACE` prints a web address at which anyone fetches one thing of a
+  bucket or a drive, [with no account there](#links-for-anyone).
 - `mux hash PLACE` reads each regular file and prints its SHA-256 and
   path, separated by a tab. Accepts filter flags. On Google Drive,
   `mux hash` reuses Drive's `sha256Checksum` without downloading file bytes,
@@ -1140,6 +1143,43 @@ mux mount crypt:server:backup// ./mnt --write
 These commands read local, SSH and cloud places, and
 [encrypted ones](#encrypted-places) in any of these. A web address can stand
 for a file. Fetch a ticket first with `mux get`.
+
+### Links for anyone
+
+`mux link` is in builds after 0.5.0. It copies nothing: the address leads to
+what is in the bucket or the drive, and a browser, `curl` or `mux cp` fetches
+it from there. Whoever has the address can read that one thing, and pass the
+address on.
+
+```console
+$ mux link s3://my-bucket/site/film.mp4 --expires 2h
+https://my-bucket.s3.eu-west-1.amazonaws.com/site/film.mp4?X-Amz-Algorithm=…
+until    2026-12-23T18:04:11Z
+```
+
+| Place | What the address is | When it ends |
+|---|---|---|
+| `s3://`, `gs://` | One object, signed on this machine with your key | After `--expires`, or a day. A week is the most |
+| `az://` | One blob, to read and nothing else, signed on this machine with the key of the account | After `--expires`, or a day |
+| `gdrive://` | A file or a folder, opened to anyone who has the link | When you take it back |
+| `dropbox://` | A file or a folder, by a link that shows it to anyone | When you take it back, or after `--expires`, which needs a paid plan |
+| `onedrive://` | A file or a folder, by a link that shows it to anyone | When you take it back, or after `--expires`, if the account allows that |
+
+- `mux link --remove PLACE` takes the links back that a drive gave to anyone.
+  Links for named people or for a company stay.
+- An address of a bucket cannot be taken back. It ends by itself, or when the
+  object or the key that signed it is gone. One that was signed with a
+  temporary key ends no later than that key.
+- mux signs nothing in a bucket of S3 that is kept in one zone.
+- Google Cloud Storage takes signatures of a service account only. Name the
+  file with its key in `GOOGLE_APPLICATION_CREDENTIALS`.
+- A shared access token for Azure signs nothing, since the address would hold
+  the token itself. Set `AZURE_STORAGE_KEY` or
+  `AZURE_STORAGE_CONNECTION_STRING`.
+- A place that is not in a bucket or a drive is given away with
+  [`mux send`](#the-short-way-mux-send-and-mux-get) or shown with
+  [`mux serve`](#mux-serve). What is [encrypted](#encrypted-places) has no
+  link: whoever opened it could not read it.
 
 ### Write to a place through a mount
 
@@ -1573,8 +1613,8 @@ under "Advanced".
 2. Under "Settings", add the redirect URI `http://localhost:53682/`, as it
    is written here. An app you made for rclone has it already.
 3. Under "Permissions", choose `files.metadata.read`,
-   `files.metadata.write`, `files.content.read` and `files.content.write`,
-   and press "Submit".
+   `files.metadata.write`, `files.content.read`, `files.content.write`,
+   `sharing.read` and `sharing.write`, and press "Submit".
 4. Set `MUX_DROPBOX_CLIENT_ID` to the "App key". There is no secret to set.
 
 **OneDrive**
@@ -1659,6 +1699,8 @@ field away or changes what one means.
 | `entry` | An item listed by `mux ls` or `mux tree`. | `path`, `kind`, `bytes` |
 | `size` | The totals computed by `mux du`. | `place`, `bytes`, `files`, `folders`, `links` |
 | `room` | How much room a place has, from `mux df`. | `place`, and in bytes or `null`: `total`, `used` and `free`, which is what you may still write |
+| `link` | An address for anyone, from `mux link`. | `place`, `url`, and `until`, when it ends, or `null` if it lasts until it is taken back |
+| `unlinked` | `mux link --remove` took the links to it back. | `place` |
 | `created` | A directory created by `mux mkdir`. | `place` |
 | `touched` | A file created or timestamp-updated by `mux touch`. | `place` |
 | `removed` | A path removed (or planned) by `mux rm` or `mux rmdir`. | `path`, `dry_run` |

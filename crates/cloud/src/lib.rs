@@ -33,6 +33,7 @@ mod onedrive;
 mod patient;
 mod reach;
 mod sent;
+mod share;
 mod stored;
 #[cfg(test)]
 mod tests;
@@ -45,6 +46,7 @@ pub use login::{DRIVES, SignIn, SignedOut, logout};
 pub use objects::{Asked, Objects};
 pub use opendal::Operator;
 pub use reach::Store;
+pub use share::Shared;
 pub use stored::Stored;
 
 use model::artifact::FileDigest;

@@ -2,7 +2,9 @@
 //! of this machine, one on a machine reached by SSH, a store in the cloud, or
 //! any of them encrypted.
 
-use super::{keeper::Within, keeper::told, vault::Vault};
+#[cfg(feature = "cloud")]
+use super::keeper::Within;
+use super::{keeper::told, vault::Vault};
 use anyhow::Context;
 use mux::Location;
 use mux::artifact::DEFAULT_CHUNK_SIZE;
