@@ -15,7 +15,7 @@ mod common;
 )]
 mod kills;
 
-use bucket::Bucket;
+use bucket::{Bucket, Stumble};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -476,21 +476,46 @@ async fn a_bucket_that_does_not_let_this_machine_write_says_so() {
     assert_eq!(trial.bucket.object("backups/site/index.html"), None);
 }
 
+/// A store that is busy or has met with a fault now and then is asked
+/// again, and the command goes on. Here every request goes wrong once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bucket_that_stumbles_is_asked_again() {
+    let trial = Trial::new().await;
+    let site = trial.with_a_site_here();
+    std::fs::write(site.join("index.html"), b"new").unwrap();
+    for how in [Stumble::Status(500), Stumble::HangUp, Stumble::HalfAnswer] {
+        for args in [
+            &["ls", "s3://box/site"][..],
+            &["sync", "site", "s3://box/site/", "--no-trash"],
+            &["mv", "s3://box/site/css", "s3://box/styles"],
+            &["rm", "-r", "s3://box/styles"],
+        ] {
+            trial.bucket.stumble(Some(how));
+            let done = trial.mux(args, &[]).await;
+            assert!(done.status.success(), "{how:?} {args:?}: {}", said(&done));
+        }
+        let new = trial.bucket.object("site/index.html");
+        assert_eq!(new.unwrap(), b"new", "{how:?}");
+        let keys = trial.bucket.keys();
+        assert!(!keys.iter().any(|key| key.contains("css")), "{keys:?}");
+    }
+}
+
 /// A copy to a bucket that is cut off after a file was fetched carries on
 /// from what it made ready on this machine: the second run sends the file,
 /// and reads nothing of it again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_copy_to_a_bucket_that_was_cut_off_sends_what_it_had_made_ready() {
     let trial = Trial::new().await;
-    trial.bucket.fill(true);
+    trial.bucket.refuse(Some(507));
     let copy = ["cp", "s3://box/site/css", "s3://box/copy/"];
     let cut_off = trial.mux(&copy, &[]).await;
-    assert_eq!(cut_off.status.code(), Some(4), "{}", said(&cut_off));
+    assert_eq!(cut_off.status.code(), Some(1), "{}", said(&cut_off));
     assert_eq!(trial.bucket.object("copy/css/main.css"), None);
     let fetched = trial.reads_of("site/css/main.css");
     assert!(fetched > 0, "it was fetched before it could not be sent");
 
-    trial.bucket.fill(false);
+    trial.bucket.refuse(None);
     let again = trial.mux(&copy, &[]).await;
     assert!(again.status.success(), "{}", said(&again));
     assert_eq!(trial.bucket.object("copy/css/main.css").unwrap(), styles());
@@ -575,12 +600,12 @@ async fn cloud_delete_requires_a_complete_transfer_and_explicit_consent() {
     let stopped = trial.mux(&sync, &[]).await;
     assert!(said(&stopped).contains("--force"), "{}", said(&stopped));
     assert_eq!(trial.bucket.object("new/extra").unwrap(), b"not yet");
-    trial.bucket.fill(true);
+    trial.bucket.refuse(Some(507));
     let forced = [&sync[..], &["--force"]].concat();
     let failed = trial.mux(&forced, &[]).await;
     assert!(!failed.status.success());
     assert_eq!(trial.bucket.object("new/extra").unwrap(), b"not yet");
-    trial.bucket.fill(false);
+    trial.bucket.refuse(None);
     let copied = trial.mux(&["sync", "site", to], &[]).await;
     assert!(copied.status.success(), "{}", said(&copied));
     assert_eq!(trial.bucket.object("new/extra").unwrap(), b"not yet");
@@ -875,7 +900,7 @@ async fn ticket_to_cloud_only_confirms_after_upload_and_reuses_staging() {
             .is_err()
     );
 
-    trial.bucket.fill(true);
+    trial.bucket.refuse(Some(507));
     let failed = trial.mux(&cp, &[]).await;
     assert!(!failed.status.success(), "{}", said(&failed));
     assert!(trial.bucket.object("incoming/main.css").is_none());
@@ -888,7 +913,7 @@ async fn ticket_to_cloud_only_confirms_after_upload_and_reuses_staging() {
             .is_err()
     );
 
-    trial.bucket.fill(false);
+    trial.bucket.refuse(None);
     let resumed = trial.mux(&cp, &[]).await;
     assert!(resumed.status.success(), "{}", said(&resumed));
     let rows: Vec<serde_json::Value> = std::str::from_utf8(&resumed.stdout)

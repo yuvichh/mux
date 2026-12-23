@@ -1,8 +1,10 @@
 //! What a drive is shown with every request: a token that is good for an
 //! hour, and what a new one is given for.
 
+use crate::patient::seconds;
 use model::place::Failure;
-use reqwest::{Client, RequestBuilder, Response, StatusCode, header};
+use model::retry::{self, Met, Trouble};
+use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -94,14 +96,14 @@ impl Credentials {
         let mut request = request.bearer_auth(self.token(client).await?);
         let mut tried = 0;
         loop {
-            let again = request.try_clone().filter(|_| tried < TIMES);
+            let again = request.try_clone();
             let answer = request.send().await.map_err(|e| {
                 Failure::Unreachable(format!(
                     "{name} request failed. Run the command again to resume. {}",
                     e.without_url()
                 ))
             })?;
-            let (Some(again), Some(wait)) = (again, asks_to_wait(&answer)) else {
+            let (Some(again), Some(wait)) = (again, asks_to_wait(&answer, tried)) else {
                 return Ok(answer);
             };
             tokio::time::sleep(wait).await;
@@ -163,22 +165,25 @@ impl Refresh {
     }
 }
 
-/// How often a drive is asked again that is asked too much, and the longest
-/// that is waited before each.
-const TIMES: u32 = 5;
-const LONGEST_WAIT: Duration = Duration::from_secs(10);
-
-/// How long a drive says to wait, if it says so and it is not long.
-fn asks_to_wait(answer: &Response) -> Option<Duration> {
-    let said = answer.headers().get(header::RETRY_AFTER);
-    let said = said.and_then(|value| value.to_str().ok()?.trim().parse().ok());
-    let said = said.map(Duration::from_secs);
-    let wait = match answer.status() {
-        StatusCode::TOO_MANY_REQUESTS => said.or(Some(Duration::from_secs(1))),
-        StatusCode::SERVICE_UNAVAILABLE => said,
-        _ => None,
+/// How long to wait before a drive is asked again that is asked too much,
+/// when it was asked again `tried` times already. A drive that only says
+/// that it is not there now may have done what it was asked to, and not
+/// everything that is asked of a drive can be done twice.
+fn asks_to_wait(answer: &Response, tried: u32) -> Option<Duration> {
+    let said = seconds(answer.headers());
+    let is_busy = match answer.status() {
+        StatusCode::TOO_MANY_REQUESTS => true,
+        StatusCode::SERVICE_UNAVAILABLE => said.is_some(),
+        _ => false,
     };
-    wait.filter(|wait| *wait <= LONGEST_WAIT)
+    let met = Met {
+        trouble: Trouble::Busy,
+        reads: false,
+        reached: true,
+        tried,
+    };
+    let wait = retry::again(met, said).filter(|_| is_busy);
+    wait.map(Duration::from_millis)
 }
 
 #[cfg(test)]

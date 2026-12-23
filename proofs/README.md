@@ -45,6 +45,12 @@ blocks read for a range of either form are blocks the file has, and hold all
 of the range. That the encryption itself is that of rclone is tested against
 what rclone wrote.
 
+`Model/Retry.lean` proves when a request to a store that went wrong is made
+again: at most five times, each wait four times the one before, and 34.1
+seconds of waiting in all, unless the store says how long to wait. A store
+that asks for more than 30 seconds is not asked again, and one that never was
+reached is not waited for. That what went wrong is told right is tested.
+
 `Model/HardLink.lean` proves exactly when each row of the version 2
 hard-link table is accepted. Both entry indices are in bounds, the target
 is earlier and is not the root, and the alias follows the previous alias.

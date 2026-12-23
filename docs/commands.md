@@ -641,6 +641,11 @@ let this machine write.
   and not read. The time a file was last changed is kept with its object
   as `mtime`, where rclone keeps it too, because a bucket's own time is
   when the object was sent.
+- **A bucket that says it is busy, meets with a fault or hangs up is asked
+  again,** up to five times: after 0.1, 0.4, 1.6, 6.4 and 25.6 seconds, or
+  after as long as it says. Only what it did not take is sent again. One
+  that never was reached is not waited for, so a wrong address is said at
+  once. The same goes for listing, moving and removing what is in a bucket.
 - A bucket has no folders, links or permissions. A link is left out, with
   a note that says how many. A folder with nothing in it is not made.
 

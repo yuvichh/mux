@@ -259,6 +259,24 @@ inductive object.Start where
 | CarryOn : object.Start
 | Fetch : object.Start
 
+/-- [model::retry::Trouble]
+    Source: 'crates/model/src/retry.rs', lines 29:0-36:1
+    Visibility: public -/
+@[discriminant isize]
+inductive retry.Trouble where
+| Busy : retry.Trouble
+| Broken : retry.Trouble
+| Cut : retry.Trouble
+
+/-- [model::retry::Met]
+    Source: 'crates/model/src/retry.rs', lines 41:0-52:1
+    Visibility: public -/
+structure retry.Met where
+  trouble : retry.Trouble
+  reads : Bool
+  reached : Bool
+  tried : Std.U32
+
 /-- [model::rolling::Rolling]
     Source: 'crates/model/src/rolling.rs', lines 26:0-31:1
     Visibility: public -/

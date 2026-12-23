@@ -29,6 +29,7 @@ mod native;
 mod oauth;
 mod objects;
 mod onedrive;
+mod patient;
 mod reach;
 mod stored;
 #[cfg(test)]

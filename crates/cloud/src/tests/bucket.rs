@@ -7,7 +7,7 @@
 //! `web` tests is, so that a test sees every request that was made and can
 //! change an object between two of them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,13 +54,28 @@ struct State {
     arriving: Mutex<BTreeMap<String, Arriving>>,
     /// Whether a request that is not signed is refused.
     locked: AtomicBool,
-    /// Whether nothing is taken: the store is there and is full.
-    full: AtomicBool,
+    /// What is said to whoever sends something, if nothing is taken.
+    refusing: Mutex<Option<u16>>,
     /// What the tag of an object is made of, if not of how often it was put.
     tagged: Mutex<Option<Tagging>>,
+    /// How each request goes wrong the first time it is made, if it does,
+    /// and those that were made since.
+    stumbling: Mutex<Option<(Stumble, HashSet<String>)>>,
     /// The most keys in one answer to a listing.
     page: usize,
     asked: Mutex<Vec<Asked>>,
+}
+
+/// How a request goes wrong that would go right if it were made again.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Stumble {
+    /// It is answered with this status, and nothing is done.
+    Status(u16),
+    /// The connection is closed, and nothing is said or done.
+    HangUp,
+    /// It is carried out, and the connection is closed before all of the
+    /// answer is sent.
+    HalfAnswer,
 }
 
 /// One request that was made.
@@ -86,8 +101,9 @@ impl Bucket {
             objects: Mutex::default(),
             arriving: Mutex::default(),
             locked: AtomicBool::new(false),
-            full: AtomicBool::new(false),
+            refusing: Mutex::default(),
             tagged: Mutex::default(),
+            stumbling: Mutex::default(),
             page,
             asked: Mutex::default(),
         });
@@ -133,10 +149,17 @@ impl Bucket {
         self.state.locked.store(true, Ordering::Relaxed);
     }
 
-    /// Takes nothing from now on, or takes what it is sent again: a store
-    /// that is reached and cannot be written to for a while.
-    pub(crate) fn fill(&self, full: bool) {
-        self.state.full.store(full, Ordering::Relaxed);
+    /// Has every request go wrong once from now on, the first time it is
+    /// made, or none.
+    pub(crate) fn stumble(&self, how: Option<Stumble>) {
+        let mut stumbling = self.state.stumbling.lock().unwrap();
+        *stumbling = how.map(|how| (how, HashSet::new()));
+    }
+
+    /// Takes nothing from now on and answers with this status, or takes
+    /// what it is sent again.
+    pub(crate) fn refuse(&self, status: Option<u16>) {
+        *self.state.refusing.lock().unwrap() = status;
     }
 
     /// Tags what is put from now on with what `tagging` makes of its bytes:
@@ -152,6 +175,20 @@ impl Bucket {
 }
 
 impl State {
+    /// How the request `asked` goes wrong, if it does this time.
+    fn stumbles(&self, asked: &Asked) -> Option<Stumble> {
+        let mut stumbling = self.stumbling.lock().unwrap();
+        let (how, made) = stumbling.as_mut()?;
+        let Asked {
+            method,
+            target,
+            range,
+            ..
+        } = asked;
+        made.insert(format!("{method} {target} {range:?}"))
+            .then_some(*how)
+    }
+
     /// Holds an object, and gives its tag.
     fn put(&self, key: &str, bytes: Vec<u8>, kept: Option<String>) -> String {
         let mut objects = self.objects.lock().unwrap();
@@ -201,6 +238,10 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
         sent: sent.len(),
     };
     state.asked.lock().unwrap().push(asked.clone());
+    let stumble = state.stumbles(&asked);
+    if matches!(stumble, Some(Stumble::HangUp)) {
+        return false;
+    }
 
     let (path, query) = target.split_once('?').unwrap_or((&target, ""));
     let path = decoded(path);
@@ -210,24 +251,24 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
             .then_some("")
             .or_else(|| rest.strip_prefix('/'))
     });
-    let answered = match in_bucket {
+    let refusing = *state.refusing.lock().unwrap();
+    let answered = match (in_bucket, stumble, refusing) {
         _ if state.locked.load(Ordering::Relaxed) && !asked.signed => {
             refusal(403, "AccessDenied", "Access Denied")
         }
-        None => refusal(404, "NoSuchBucket", "The specified bucket does not exist"),
-        Some("") if query.contains("list-type=2") => listing(state, query),
-        Some(key) if method == "GET" || method == "HEAD" => object(state, key, &asked),
-        Some(_) if state.full.load(Ordering::Relaxed) => {
-            refusal(503, "SlowDown", "Please reduce your request rate.")
-        }
-        Some(key) if method == "PUT" && header("x-amz-copy-source").is_some() => {
+        (_, Some(Stumble::Status(status)), _) => refusal(status, "InternalError", "Try again."),
+        (None, ..) => refusal(404, "NoSuchBucket", "The specified bucket does not exist"),
+        (Some(""), ..) if query.contains("list-type=2") => listing(state, query),
+        (Some(key), ..) if method == "GET" || method == "HEAD" => object(state, key, &asked),
+        (Some(_), _, Some(status)) => refusal(status, "Refused", "Nothing is taken."),
+        (Some(key), ..) if method == "PUT" && header("x-amz-copy-source").is_some() => {
             let from = decoded(&header("x-amz-copy-source").unwrap());
             let from = from.trim_start_matches('/').split_once('/').unwrap().1;
             let old = state.objects.lock().unwrap().get(from).cloned().unwrap();
             state.put(key, old.bytes, old.kept);
             Answer {status:"200 OK",headers:vec![],body:format!("<CopyObjectResult><LastModified>{LISTED}</LastModified><ETag>copy</ETag></CopyObjectResult>").into_bytes()}
         }
-        Some(key) if method == "DELETE" && !query.contains("uploadId") => {
+        (Some(key), ..) if method == "DELETE" && !query.contains("uploadId") => {
             state.objects.lock().unwrap().remove(key);
             Answer {
                 status: "204 No Content",
@@ -235,7 +276,7 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
                 body: vec![],
             }
         }
-        Some(key) => taken(state, key, query, &method, sent, header("x-amz-meta-mtime")),
+        (Some(key), ..) => taken(state, key, query, &method, sent, header("x-amz-meta-mtime")),
     };
     let body: &[u8] = if method == "HEAD" {
         &[]
@@ -251,6 +292,17 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
         let _ = write!(head, "{name}: {value}\r\n");
     }
     head.push_str("\r\n");
+    if matches!(stumble, Some(Stumble::HalfAnswer)) {
+        let half = if body.is_empty() {
+            head.as_bytes()
+        } else {
+            body
+        };
+        if body.is_empty() || stream.write_all(head.as_bytes()).await.is_ok() {
+            let _ = stream.write_all(&half[..half.len() / 2]).await;
+        }
+        return false;
+    }
     stream.write_all(head.as_bytes()).await.is_ok() && stream.write_all(body).await.is_ok()
 }
 
@@ -264,7 +316,10 @@ fn refusal(status: u16, code: &str, message: &str) -> Answer {
     let status = match status {
         400 => "400 Bad Request",
         403 => "403 Forbidden",
+        429 => "429 Too Many Requests",
+        500 => "500 Internal Server Error",
         503 => "503 Service Unavailable",
+        507 => "507 Insufficient Storage",
         412 => "412 Precondition Failed",
         416 => "416 Range Not Satisfiable",
         _ => "404 Not Found",

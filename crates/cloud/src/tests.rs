@@ -7,7 +7,7 @@ mod webdav;
 
 use crate::reach::{self, Signing};
 use crate::{Asked, Objects, Store, Stored};
-use bucket::Bucket;
+use bucket::{Bucket, Stumble};
 use engine::conformance::{Memory, Sample, check, check_source};
 use model::artifact::{EntryKind, FileDigest, Hash, MIN_CHUNK_SIZE, Tree};
 use model::location::Cloud;
@@ -650,6 +650,43 @@ async fn what_is_in_the_bucket_with_its_time_is_not_sent_again() {
     assert_eq!(sent, ["/box/out/in/a"]);
 }
 
+/// A request that a store did not take, or did not answer, is made again.
+/// Here each goes wrong the first time.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_goes_wrong_once_in_a_store_is_done_again() {
+    let size = 9 * 1024 * 1024;
+    let sample = Sample::of(&[("", None), ("large", Some(size)), ("small", Some(9))]).unwrap();
+    for how in [
+        Stumble::Status(429),
+        Stumble::Status(500),
+        Stumble::Status(503),
+        Stumble::HangUp,
+        Stumble::HalfAnswer,
+    ] {
+        let held = Memory::holding(sample.artifact.tree().clone(), &sample.files).unwrap();
+        let (bucket, tmp) = (Bucket::start("box", 2).await, tempfile::tempdir().unwrap());
+        let (place, naming) = (at("out"), naming(&bucket, &[]));
+        let store = reach::store(&place, &naming, Signing::IfAKeyIsSeen).await;
+        let store = store.unwrap();
+        // It has answered once, so it is there.
+        assert_eq!(store.is_folder("out").await, Ok(false));
+
+        bucket.stumble(Some(how));
+        let copied = copy_into(Arc::new(held), &bucket, tmp.path()).await;
+        assert!(copied.is_ok(), "{how:?}: {:?}", copied.err());
+        assert_eq!(bucket.keys(), ["out/sample/large", "out/sample/small"]);
+        let sent = bucket.object("out/sample/large");
+        assert_eq!(sent.as_ref(), Some(&sample.files[1]), "{how:?}");
+
+        bucket.stumble(Some(how));
+        assert_eq!(store.is_folder("out/sample").await, Ok(true), "{how:?}");
+        let moved = store.move_path("out/sample", "in", false).await;
+        assert_eq!(moved.map(|moved| moved.len()), Ok(2), "{how:?}");
+        assert_eq!(bucket.keys(), ["in/large", "in/small"], "{how:?}");
+        assert_eq!(kind(&store.rmdir("in").await), "fatal", "{how:?}");
+    }
+}
+
 /// A store that is reached and takes nothing ends the copy as one to run
 /// again, with nothing of the file to be seen there. Run again when the
 /// store takes what it is sent, the copy puts the file there whole.
@@ -664,7 +701,7 @@ async fn a_file_that_cannot_be_sent_is_not_in_the_bucket_until_it_can() {
         Bucket::start("box", 1000).await,
         tempfile::tempdir().unwrap(),
     );
-    bucket.fill(true);
+    bucket.refuse(Some(503));
     let cut_off = copy_into(held(), &bucket, tmp.path()).await;
     let Err(engine::Error::Place(why)) = cut_off else {
         panic!("a copy to a store that takes nothing went through")
@@ -672,7 +709,7 @@ async fn a_file_that_cannot_be_sent_is_not_in_the_bucket_until_it_can() {
     assert_eq!(kind::<()>(&Err(why)), "unreachable");
     assert_eq!(bucket.object("out/sample"), None);
 
-    bucket.fill(false);
+    bucket.refuse(None);
     copy_into(held(), &bucket, tmp.path()).await.unwrap();
     assert_eq!(bucket.object("out/sample").as_ref(), Some(&sample.files[0]));
     assert!(!tmp.path().join("staging").exists());

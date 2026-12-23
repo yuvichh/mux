@@ -3,6 +3,7 @@
 
 use crate::Store;
 use crate::objects::failure;
+use crate::patient::Patient;
 use crate::reach::Said;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use model::artifact::{Hash, is_safe_component};
@@ -95,7 +96,8 @@ impl Dav {
             ReqwestTransport::new(self.client.clone()),
             self.auth.clone(),
         );
-        let context = OperationContext::new().with_http_transport(HttpTransporter::new(transport));
+        let context = OperationContext::new()
+            .with_http_transport(HttpTransporter::new(Patient::new(transport)));
         let mut store = Store::over(operator.with_context(context), place);
         store.refused = AUTH;
         store.dav = Some(Arc::new(self));

@@ -3731,6 +3731,230 @@ def object.start
     | object.Here.Part => ok object.Start.CarryOn
     | object.Here.Whole => ok object.Start.Send
 
+/-- [model::retry::LONGEST_WAIT]
+    Source: 'crates/model/src/retry.rs', lines 8:0-8:33
+    Visibility: public -/
+@[global_simps, irreducible] def retry.LONGEST_WAIT : Std.U64 := 30#u64
+
+/-- [model::retry::wait_seconds]:
+    Source: 'crates/model/src/retry.rs', lines 13:0-22:1
+    Visibility: public -/
+def retry.wait_seconds (failures : Std.U32) : Result Std.U64 := do
+  let failures1 ← if failures < 5#u32
+                    then ok failures
+                    else ok 5#u32
+  let doubled ← 1#u64 <<< failures1
+  if doubled < retry.LONGEST_WAIT
+  then ok doubled
+  else ok retry.LONGEST_WAIT
+
+/-- [model::retry::TIMES]
+    Source: 'crates/model/src/retry.rs', lines 25:0-25:25
+    Visibility: public -/
+@[global_simps, irreducible] def retry.TIMES : Std.U32 := 5#u32
+
+/-- [model::retry::{impl core::clone::Clone for model::retry::Trouble}::clone]:
+    Source: 'crates/model/src/retry.rs', lines 28:9-28:14
+    Visibility: public -/
+def retry.Trouble.Insts.CoreCloneClone.clone
+  (self : retry.Trouble) : Result retry.Trouble := do
+  ok self
+
+/-- Trait implementation: [model::retry::{impl core::clone::Clone for model::retry::Trouble}]
+    Source: 'crates/model/src/retry.rs', lines 28:9-28:14 -/
+@[reducible]
+def retry.Trouble.Insts.CoreCloneClone : core.clone.Clone retry.Trouble := {
+  clone := retry.Trouble.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::retry::{impl core::marker::Copy for model::retry::Trouble}]
+    Source: 'crates/model/src/retry.rs', lines 28:16-28:20 -/
+@[reducible]
+def retry.Trouble.Insts.CoreMarkerCopy : core.marker.Copy retry.Trouble := {
+  cloneInst := retry.Trouble.Insts.CoreCloneClone
+}
+
+/-- [model::retry::{impl core::fmt::Debug for model::retry::Trouble}::fmt]:
+    Source: 'crates/model/src/retry.rs', lines 28:22-28:27
+    Visibility: public -/
+def retry.Trouble.Insts.CoreFmtDebug.fmt
+  (self : retry.Trouble) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | retry.Trouble.Busy => core.fmt.Formatter.write_str f (toStr "Busy")
+  | retry.Trouble.Broken => core.fmt.Formatter.write_str f (toStr "Broken")
+  | retry.Trouble.Cut => core.fmt.Formatter.write_str f (toStr "Cut")
+
+/-- Trait implementation: [model::retry::{impl core::fmt::Debug for model::retry::Trouble}]
+    Source: 'crates/model/src/retry.rs', lines 28:22-28:27 -/
+@[reducible]
+def retry.Trouble.Insts.CoreFmtDebug : core.fmt.Debug retry.Trouble := {
+  fmt := retry.Trouble.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::retry::{impl core::marker::StructuralPartialEq for model::retry::Trouble}]
+    Source: 'crates/model/src/retry.rs', lines 28:29-28:38 -/
+@[reducible]
+def retry.Trouble.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq retry.Trouble := {
+}
+
+/-- [model::retry::{impl core::cmp::PartialEq<model::retry::Trouble> for model::retry::Trouble}::eq]:
+    Source: 'crates/model/src/retry.rs', lines 28:29-28:38
+    Visibility: public -/
+def retry.Trouble.Insts.CoreCmpPartialEqTrouble.eq
+  (self : retry.Trouble) (other : retry.Trouble) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::retry::{impl core::cmp::PartialEq<model::retry::Trouble> for model::retry::Trouble}]
+    Source: 'crates/model/src/retry.rs', lines 28:29-28:38 -/
+@[reducible]
+def retry.Trouble.Insts.CoreCmpPartialEqTrouble : core.cmp.PartialEq
+  retry.Trouble retry.Trouble := {
+  eq := retry.Trouble.Insts.CoreCmpPartialEqTrouble.eq
+}
+
+/-- Trait implementation: [model::retry::{impl core::cmp::Eq for model::retry::Trouble}]
+    Source: 'crates/model/src/retry.rs', lines 28:40-28:42 -/
+@[reducible]
+impl_def retry.Trouble.Insts.CoreCmpEq : core.cmp.Eq retry.Trouble := {
+  partialEqInst := retry.Trouble.Insts.CoreCmpPartialEqTrouble
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    retry.Trouble.Insts.CoreCmpEq
+}
+
+/-- [model::retry::{impl core::clone::Clone for model::retry::Met}::clone]:
+    Source: 'crates/model/src/retry.rs', lines 40:9-40:14
+    Visibility: public -/
+def retry.Met.Insts.CoreCloneClone.clone
+  (self : retry.Met) : Result retry.Met := do
+  ok self
+
+/-- Trait implementation: [model::retry::{impl core::clone::Clone for model::retry::Met}]
+    Source: 'crates/model/src/retry.rs', lines 40:9-40:14 -/
+@[reducible]
+def retry.Met.Insts.CoreCloneClone : core.clone.Clone retry.Met := {
+  clone := retry.Met.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::retry::{impl core::marker::Copy for model::retry::Met}]
+    Source: 'crates/model/src/retry.rs', lines 40:16-40:20 -/
+@[reducible]
+def retry.Met.Insts.CoreMarkerCopy : core.marker.Copy retry.Met := {
+  cloneInst := retry.Met.Insts.CoreCloneClone
+}
+
+/-- [model::retry::{impl core::fmt::Debug for model::retry::Met}::fmt]:
+    Source: 'crates/model/src/retry.rs', lines 40:22-40:27
+    Visibility: public -/
+def retry.Met.Insts.CoreFmtDebug.fmt
+  (self : retry.Met) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ retry.Trouble.Insts.CoreFmtDebug self.trouble
+  let dyn1 := Dyn.mk _ core.fmt.DebugBool self.reads
+  let dyn2 := Dyn.mk _ core.fmt.DebugBool self.reached
+  let dyn3 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugU32) self.tried
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr "Met") (toStr
+    "trouble") dyn (toStr "reads") dyn1 (toStr "reached") dyn2 (toStr "tried")
+    dyn3
+
+/-- Trait implementation: [model::retry::{impl core::fmt::Debug for model::retry::Met}]
+    Source: 'crates/model/src/retry.rs', lines 40:22-40:27 -/
+@[reducible]
+def retry.Met.Insts.CoreFmtDebug : core.fmt.Debug retry.Met := {
+  fmt := retry.Met.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::retry::{impl core::marker::StructuralPartialEq for model::retry::Met}]
+    Source: 'crates/model/src/retry.rs', lines 40:29-40:38 -/
+@[reducible]
+def retry.Met.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq retry.Met := {
+}
+
+/-- [model::retry::{impl core::cmp::PartialEq<model::retry::Met> for model::retry::Met}::eq]:
+    Source: 'crates/model/src/retry.rs', lines 40:29-40:38
+    Visibility: public -/
+def retry.Met.Insts.CoreCmpPartialEqMet.eq
+  (self : retry.Met) (other : retry.Met) : Result Bool := do
+  if self.reads = other.reads
+  then
+    if self.reached = other.reached
+    then
+      if self.tried = other.tried
+      then
+        retry.Trouble.Insts.CoreCmpPartialEqTrouble.eq self.trouble
+          other.trouble
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [model::retry::{impl core::cmp::PartialEq<model::retry::Met> for model::retry::Met}]
+    Source: 'crates/model/src/retry.rs', lines 40:29-40:38 -/
+@[reducible]
+def retry.Met.Insts.CoreCmpPartialEqMet : core.cmp.PartialEq retry.Met
+  retry.Met := {
+  eq := retry.Met.Insts.CoreCmpPartialEqMet.eq
+}
+
+/-- [model::retry::{impl core::cmp::Eq for model::retry::Met}::assert_fields_are_eq]:
+    Source: 'crates/model/src/retry.rs', lines 40:40-40:42
+    Visibility: public -/
+def retry.Met.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : retry.Met) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::retry::{impl core::cmp::Eq for model::retry::Met}]
+    Source: 'crates/model/src/retry.rs', lines 40:40-40:42 -/
+@[reducible]
+def retry.Met.Insts.CoreCmpEq : core.cmp.Eq retry.Met := {
+  partialEqInst := retry.Met.Insts.CoreCmpPartialEqMet
+  assert_fields_are_eq := retry.Met.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::retry::FIRST_PAUSE]
+    Source: 'crates/model/src/retry.rs', lines 57:0-57:29 -/
+@[global_simps, irreducible] def retry.FIRST_PAUSE : Std.U64 := 100#u64
+
+/-- [model::retry::pause]:
+    Source: 'crates/model/src/retry.rs', lines 63:0-71:1 -/
+def retry.pause (tried : Std.U32) : Result Std.U64 := do
+  match tried with
+  | 0#uscalar => ok retry.FIRST_PAUSE
+  | 1#uscalar => 4#u64 * retry.FIRST_PAUSE
+  | 2#uscalar => 16#u64 * retry.FIRST_PAUSE
+  | 3#uscalar => 64#u64 * retry.FIRST_PAUSE
+  | _ => 256#u64 * retry.FIRST_PAUSE
+
+/-- [model::retry::again]:
+    Source: 'crates/model/src/retry.rs', lines 80:0-99:1
+    Visibility: public -/
+def retry.again
+  (met : retry.Met) (said : Option Std.U64) : Result (Option Std.U64) := do
+  let pointless ←
+    match met.trouble with
+    | retry.Trouble.Busy => ok met.reads
+    | retry.Trouble.Broken => ok false
+    | retry.Trouble.Cut => ok (¬ met.reached)
+  if pointless
+  then ok none
+  else
+    if met.tried >= retry.TIMES
+    then ok none
+    else
+      match said with
+      | none => let i ← retry.pause met.tried
+                ok (some i)
+      | some wait =>
+        if wait <= retry.LONGEST_WAIT
+        then let i ← wait * 1000#u64
+             ok (some i)
+        else ok none
+
 /-- [model::rolling::FACTOR]
     Source: 'crates/model/src/rolling.rs', lines 18:0-18:42 -/
 @[global_simps, irreducible]

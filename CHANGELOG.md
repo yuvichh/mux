@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Go on when a bucket answers that it is busy or has met with a fault, or
+  hangs up. What it did not take is sent again, up to five times. One such
+  answer ended a copy of any size before (#233).
 - Encrypt a folder wherever it is kept with `crypt:PLACE`: here, over SSH, in
   a bucket or in a drive. Neither what the files hold nor what they are
   called can be read there. `cp`, `sync`, `ls`, `mount`, `serve` and the
