@@ -936,7 +936,7 @@ async fn copy_for_move(
             let showing = Shown::exact(json, from_raw, to_raw);
             showing.through(moving.vault);
             let (copied, made) = run_move_copy(showing, sources, name, limits, |t| {
-                mux::cloud::Stored::inside(&store, t.clone(), &dir, &staging)
+                mux::cloud::Stored::inside(&store, t.clone(), &dir, &staging).directly()
             })
             .await?;
             let skipped = made.map_or(0, |p| p.left_out());

@@ -51,6 +51,14 @@ seconds of waiting in all, unless the store says how long to wait. A store
 that asks for more than 30 seconds is not asked again, and one that never was
 reached is not waited for. That what went wrong is told right is tested.
 
+`Model/Parts.lean` proves how a file is cut into the parts a store takes: no
+more than 10,000, each of 8 MiB at least but the last, and every chunk in
+one of them and in no other. A file goes in parts only if the store takes
+them in any order and nobody wants its bytes again, a request that is cut to
+end at a seam ends at one and brings a chunk at least, and what is held in
+memory stays within what may be. That the store has the parts it said it has
+is up to the store, and is tested against one that forgets them.
+
 `Model/HardLink.lean` proves exactly when each row of the version 2
 hard-link table is accepted. Both entry indices are in bounds, the target
 is earlier and is not the root, and the alias follows the previous alias.

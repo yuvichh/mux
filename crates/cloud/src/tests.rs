@@ -2,6 +2,7 @@
 //! holds what it is given and nothing else.
 
 mod bucket;
+mod direct;
 pub(crate) mod drives;
 mod webdav;
 
@@ -677,6 +678,7 @@ async fn what_goes_wrong_once_in_a_store_is_done_again() {
         assert_eq!(bucket.keys(), ["out/sample/large", "out/sample/small"]);
         let sent = bucket.object("out/sample/large");
         assert_eq!(sent.as_ref(), Some(&sample.files[1]), "{how:?}");
+        direct::stumbles(&sample, how).await;
 
         bucket.stumble(Some(how));
         assert_eq!(store.is_folder("out/sample").await, Ok(true), "{how:?}");

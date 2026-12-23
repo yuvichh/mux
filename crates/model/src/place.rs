@@ -349,6 +349,12 @@ pub trait Sink: fmt::Debug + Send + Sync {
         Ok(())
     }
 
+    /// Says that [`Sink::read_back`] is going to be asked for every byte of
+    /// `file` before it is committed. It is called before anything else is
+    /// asked of the file. A place that does not hold on to what it was
+    /// given then has to.
+    fn will_read_back(&self, _file: usize) {}
+
     /// Writes `data` into `file` at `offset`. Nothing of it is visible
     /// under the file's final name until the file is committed.
     ///
@@ -400,6 +406,20 @@ pub trait Sink: fmt::Debug + Send + Sync {
     ///
     /// Returns a failure if the file cannot be made ready or named.
     fn commit(&self, file: usize) -> Result<Naming, Failure>;
+
+    /// How many small files it pays to write at one time. A place that is
+    /// far away takes each with a request of its own, and it is by having
+    /// many of them in the air together that a tree of them is quick.
+    fn small_files_at_once(&self) -> usize {
+        1
+    }
+
+    /// How many chunks of `file` that follow one another, counted from its
+    /// first, are passed on together. A place that does so can pass them on
+    /// sooner if they arrive in order.
+    fn together(&self, _file: usize) -> u64 {
+        1
+    }
 
     /// Bytes processed while verifying or uploading a staged file. This
     /// counter lets the engine notice progress during a long commit. It

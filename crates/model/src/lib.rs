@@ -30,6 +30,7 @@ pub mod mirror;
 pub mod notes;
 pub mod object;
 pub mod pace;
+pub mod parts;
 pub mod place;
 pub mod retry;
 pub mod rolling;

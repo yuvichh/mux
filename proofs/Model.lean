@@ -13,6 +13,7 @@ public import Model.AttrLimit
 public import Model.Account
 public import Model.AclLimit
 public import Model.Layout
+public import Model.Parts
 public import Model.Path
 public import Model.Assembly
 public import Model.Listing

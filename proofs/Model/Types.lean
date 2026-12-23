@@ -259,6 +259,22 @@ inductive object.Start where
 | CarryOn : object.Start
 | Fetch : object.Start
 
+/-- [model::parts::Cut]
+    Source: 'crates/model/src/parts.rs', lines 34:0-38:1
+    Visibility: public -/
+structure parts.Cut where
+  chunks : Std.U64
+  each : Std.U64
+
+/-- [model::parts::Way]
+    Source: 'crates/model/src/parts.rs', lines 93:0-101:1
+    Visibility: public -/
+@[discriminant isize]
+inductive parts.Way where
+| Whole : parts.Way
+| Parts : parts.Way
+| Staged : parts.Way
+
 /-- [model::retry::Trouble]
     Source: 'crates/model/src/retry.rs', lines 29:0-36:1
     Visibility: public -/

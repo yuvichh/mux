@@ -5,6 +5,12 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Send files to S3 and Google Cloud Storage while they arrive. They are no
+  longer made whole on this machine first, so a copy needs no room on its
+  disk: from one 40 MB/s link to another it takes 3.8 seconds for 128 MiB
+  instead of 6.9, and a folder of small files goes twice as fast. A copy that
+  was cut off sends the parts of a large file that are missing. The parts
+  that were sent wait in the bucket until then (#236).
 - Send files over a slow link. An upload is given up only when nothing moves
   any more, and no longer because it takes a while: a copy to `webdav://` or
   to a web address had 30 seconds in all, and one to a bucket failed on an

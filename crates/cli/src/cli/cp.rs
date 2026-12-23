@@ -869,16 +869,10 @@ struct Copy<'a> {
 struct Away {
     store: mux::cloud::Store,
     place: mux::Cloud,
-    /// The folder of this machine where files are made whole on their way.
+    /// The folder of this machine where files are made whole on their way,
+    /// if they are, and beside which it is noted what was sent.
     staging: PathBuf,
 }
-
-/// The files that are on their way to a store at one time, from a source
-/// that gives them one request at a time. A small file is one request to
-/// the store, and it is by having many of them in the air together that a
-/// tree of small files is quick.
-#[cfg(feature = "cloud")]
-const AT_ONCE_AWAY: usize = 32;
 
 #[cfg(feature = "cloud")]
 impl Away {
@@ -1434,12 +1428,6 @@ impl Copy<'_> {
         }
         #[cfg(feature = "cloud")]
         if let Some(away) = self.away {
-            // A file is sent when it is whole, by whichever request brought
-            // its last chunk, and many small files are sent at once.
-            let limits = engine::Options {
-                requests_per_supplier: limits.requests_per_supplier.max(AT_ONCE_AWAY),
-                ..limits
-            };
             let (dir, name) = away.destination().await?;
             let before = away.before(&dir);
             let showing = Shown::there(self.json, self.from, self.written, &before);
@@ -1451,7 +1439,7 @@ impl Copy<'_> {
                 DEFAULT_CHUNK_SIZE,
                 |tree| {
                     showing.copying(tree);
-                    made.get_or_init(|| Arc::new(away.place_for(tree, &dir)))
+                    made.get_or_init(|| Arc::new(away.place_for(tree, &dir).directly()))
                         .clone()
                 },
                 limits,

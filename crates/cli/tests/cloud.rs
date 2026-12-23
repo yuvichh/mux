@@ -3,7 +3,7 @@
 //! `AWS_ENDPOINT_URL`, as it is told of any store that is not Amazon's.
 #![cfg(feature = "cloud")]
 
-// The bucket: shared with the tests of the cloud crate.
+#[allow(dead_code, reason = "shared with the tests of the cloud crate")]
 #[path = "../../cloud/src/tests/bucket.rs"]
 mod bucket;
 #[path = "../../peer/tests/common/mod.rs"]
@@ -501,29 +501,36 @@ async fn a_bucket_that_stumbles_is_asked_again() {
     }
 }
 
-/// A copy to a bucket that is cut off after a file was fetched carries on
-/// from what it made ready on this machine: the second run sends the file,
-/// and reads nothing of it again.
+/// A copy to a bucket that is cut off leaves there the parts it has sent of
+/// a large file. The second run sends the others, and reads no more than
+/// those of it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_copy_to_a_bucket_that_was_cut_off_sends_what_it_had_made_ready() {
+async fn a_copy_to_a_bucket_that_was_cut_off_sends_the_parts_that_are_missing() {
+    const PART: usize = 8 * 1024 * 1024;
     let trial = Trial::new().await;
-    trial.bucket.refuse(Some(507));
-    let copy = ["cp", "s3://box/site/css", "s3://box/copy/"];
+    let large = [b"some ".as_slice(), &vec![b'x'; 3 * PART]].concat();
+    trial.bucket.put("site/large", &large);
+    trial.bucket.take_parts(2);
+    let copy = ["cp", "s3://box/site/large", "s3://box/copy/"];
     let cut_off = trial.mux(&copy, &[]).await;
     assert_eq!(cut_off.status.code(), Some(1), "{}", said(&cut_off));
-    assert_eq!(trial.bucket.object("copy/css/main.css"), None);
-    let fetched = trial.reads_of("site/css/main.css");
-    assert!(fetched > 0, "it was fetched before it could not be sent");
+    assert_eq!(trial.bucket.object("copy/large"), None);
+    let there = trial.bucket.arriving();
+    let there = there.iter().map(Vec::len).collect::<Vec<_>>();
+    assert_eq!(there, [2], "{}", said(&cut_off));
 
-    trial.bucket.refuse(None);
+    trial.bucket.take_all();
+    let before = trial.bucket.asked().len();
     let again = trial.mux(&copy, &[]).await;
     assert!(again.status.success(), "{}", said(&again));
-    assert_eq!(trial.bucket.object("copy/css/main.css").unwrap(), styles());
-    assert_eq!(
-        trial.reads_of("site/css/main.css"),
-        fetched,
-        "nothing was fetched a second time"
-    );
+    assert!(trial.bucket.object("copy/large").unwrap() == large);
+    let asked = &trial.bucket.asked()[before..];
+    let sent = asked.iter().map(|asked| asked.sent).max();
+    assert_eq!(sent, Some(PART));
+    let parts = asked
+        .iter()
+        .filter(|asked| asked.target.contains("partNumber="));
+    assert_eq!(parts.count(), 2, "the parts that were there are kept");
     let told = said(&again);
     assert!(told.contains("that was already there"), "{told}");
 }

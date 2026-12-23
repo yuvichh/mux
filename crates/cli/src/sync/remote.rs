@@ -352,9 +352,14 @@ impl Input<'_> {
                 #[cfg(feature = "cloud")]
                 Backend::Cloud { store, staging, .. } => {
                     let made = std::sync::OnceLock::new();
+                    // What comes from other machines is passed on to others
+                    // meanwhile, and so has to be here.
+                    let passed_on = matches!(self.source, SourceOfSync::Ticket { .. });
                     let open = |tree: &Arc<Tree>| {
                         copying(tree);
-                        let place = Arc::new(Stored::at(store, tree.clone(), &to.path, staging));
+                        let place = Stored::at(store, tree.clone(), &to.path, staging);
+                        let place = if passed_on { place } else { place.directly() };
+                        let place = Arc::new(place);
                         made.get_or_init(|| Arc::clone(&place)).clone()
                     };
                     let copied = self

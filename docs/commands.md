@@ -625,18 +625,28 @@ let this machine write.
   end, or with something below it in the bucket already, the copy goes
   inside it under the name the source has. Otherwise it is the name the
   copy is given: `mux cp ./a.txt s3://my-bucket/notes/b.txt`.
-- **A file is in the bucket whole or not at all.** Each file is made whole
-  in a folder of this machine first, and sent when it is whole and has
-  been checked as far as the copy checks. A large file is sent in parts of
-  8 MiB, four at a time, which the bucket puts together when the last has
-  come.
-- That folder is in the cache of this user, or in the folder
-  `MUX_STAGING` names. It needs room for the files that are on their way:
-  the largest file of the copy, or a few small ones. A file is removed
-  from it as soon as it is in the bucket.
-- A copy that was cut off carries on when the command is run again: what
-  was made ready and not sent is found and sent, and what was half
-  fetched is fetched on.
+- **A file is in the bucket whole or not at all.** It is sent while it
+  arrives, and this machine needs no room for it. A file of up to 8 MiB goes
+  in one request. A larger one goes in parts, eight at a time, which the
+  bucket puts together when the last has come. About 128 MiB are held in
+  memory at most, or four parts of a file that is over 300 GiB.
+- A copy that was cut off carries on when the command is run again on the
+  same machine: the parts that are in the bucket stay there, and the others
+  are fetched and sent. A file of up to 8 MiB starts over.
+- **Parts that were sent take room in the bucket** until the copy is
+  finished, and cost what other bytes there cost. If you do not run it
+  again, have the bucket remove them: with a
+  [lifecycle rule](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)
+  for incomplete uploads, or by hand.
+- Some copies make a file whole on this machine first, and read it again to
+  send it: to Azure, to a directory bucket of S3 Express, what a ticket
+  names, and a file over 8 MiB that is to have a certain digest. One from
+  Dropbox, OneDrive, Google Drive or the Hugging Face Hub may have one, and
+  one with `--hash` does. It is checked before any of it is sent.
+- What is kept on this machine is in the cache of this user, or in the folder
+  `MUX_STAGING` names: a record of the parts that were sent, and the files
+  that are made whole first. Those need room for the largest of them, or for
+  a few small ones. All of it is removed once the file is in the bucket.
 - A file that is in the bucket with the same size and time is not sent
   and not read. The time a file was last changed is kept with its object
   as `mtime`, where rclone keeps it too, because a bucket's own time is
@@ -705,9 +715,9 @@ if it is still the version mux saw, and stops with 5 if it is not.
   from which you can bring it back for a while. In Google Drive that is so
   for what a sync removes, unless `--no-trash` is given.
 
-Each file uses the same local staging area as a bucket upload. Keep enough
-free space there, or set `MUX_STAGING` to a private directory on another
-disk. Mux sends up to 10 MiB per request, and holds the size and the digest
+Each file is made whole on this machine before it is sent, in the cache of
+this user. Keep enough free space there for the largest, or set `MUX_STAGING`
+to a private directory on another disk. Mux sends up to 10 MiB per request, and holds the size and the digest
 in the drive's final answer against the bytes it sent. For an interrupted
 upload, rerun the command with the same staging location. Mux asks the
 drive which bytes arrived. A changed file or expired session starts a new
@@ -809,8 +819,8 @@ mux cp "$TICKET" server:/srv/incoming/
 mux cp "$TICKET" gdrive://Incoming/
 ```
 
-The receiving machine checks the chunks and writes them over SSH or
-[stages each file for upload](#to-a-bucket). It can read back a remote
+The receiving machine checks the chunks and writes them over SSH, or makes
+each file whole on its own disk and then uploads it. It can read back a remote
 file to check its chunks before reusing it. A preview asks for the
 manifest and may check the destination folder. It transfers no file
 contents. A one-time sender is told the copy is complete only after

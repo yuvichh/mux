@@ -20,6 +20,11 @@ futures-util.workspace = true
 http.workspace = true
 opendal.workspace = true
 opendal-http-transport-reqwest.workspace = true
+quick-xml.workspace = true
+reqsign-aws-v4.workspace = true
+reqsign-core.workspace = true
+reqsign-file-read-tokio.workspace = true
+reqsign-google.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -29,6 +34,7 @@ tokio.workspace = true
 
 [dev-dependencies]
 engine = { workspace = true, features = ["conformance"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

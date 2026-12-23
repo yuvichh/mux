@@ -1001,10 +1001,67 @@ one second, and only after a store has refused.
 
 ### To a bucket
 
-A bucket takes an object whole and in order. The engine writes a file in
-any order, reads back what it wrote, and keeps notes beside it. So a file
-that goes to a bucket is made whole in a folder of this machine first, and
-is read again to be sent ([#159](https://github.com/yuvichh/mux/issues/159)).
+A bucket puts a large object together from parts, and takes them in any
+order. The engine brings the chunks of a file in any order too. So a file goes
+to S3 or Google Cloud Storage while it arrives, and is not made whole on this
+machine first ([#236](https://github.com/yuvichh/mux/issues/236)).
+
+The store is `rclone serve s3` on the same machine, everything is on a RAM
+disk, and rclone 1.76.1 copies the same next to it. Medians, macOS and Apple
+silicon, 23 December 2026. "Before" is `main` without this change.
+
+| | Before | Now | rclone |
+| --- | --- | --- | --- |
+| 512 MiB from a folder, 5 runs | 1.63 s | 1.45 s | 2.83 s |
+| 2,000 files of 10 KiB from a folder, 5 runs | 0.41 s | 0.20 s | 0.38 s |
+| The same, CPU seconds | 1.24 | 0.35 | 0.78 |
+| 128 MiB, web to store, 40 MB/s, 3 runs | 6.93 s | 3.77 s | 4.54 s |
+| The same with 40 ms there and back, 3 runs | 7.22 s | 4.11 s | 4.26 s |
+| 64 MiB at 9 MB/s, 40 ms there and back, 2 runs | 15.52 s | 8.88 s | 8.36 s |
+| 32 MiB at 2.5 MB/s, 40 ms there and back, 1 run | 27.26 s | 21.05 s | 14.31 s |
+| The most memory, 512 MiB from a folder, 2 runs | 118 MiB | 172 MiB | 72 MiB |
+
+In the runs from the web to the store each has a link of its own, a proxy
+that lets so many bytes a second through each way for all connections
+together. 128 MiB take 3.36 s at 40 MB/s, so that is the least a copy can
+take.
+
+- A copy took the time of the download and then that of the upload. The two
+  now go on at the same time.
+- rclone is ahead on slow links. It reads the file from its start with one
+  request. Mux has eight chunks of 1 MiB on their way at once and passes one
+  on when it is whole, so the store waits for the first of them. That is the
+  same few seconds for a file of any size, and shows for a small one.
+- What is on its way is in memory and no longer on the disk: that is where
+  the other 54 MiB come from.
+
+What led there, one change at a time. 128 MiB at 40 MB/s, with no delay and
+with 40 ms there and back:
+
+| | | |
+| --- | --- | --- |
+| Each file is made whole here first | 6.89 s | 7.21 s |
+| Parts, each sent when it is whole, 8 requests | 5.13 s | 5.32 s |
+| A part leaves with its second chunk | 4.42 s | 4.62 s |
+| A request ends where a part ends | 3.95 s | 4.28 s |
+| A part leaves with its first chunk, if the pace is known | 3.76 s | 4.07 s |
+
+- With 32 requests at a time, which small files need, 32 parts of a large
+  file arrive side by side and the first is whole after 256 MiB. The number
+  now goes by the size of the files.
+- `--bwlimit` of `rclone serve s3` is no slow link. It limits how quickly the
+  store writes parts to its disk, which it does in order: whoever sends the
+  one that is missing waits for all that come after it. Sending a part before
+  it is whole made no difference there, and takes 0.7 s off over a link.
+- Not measured: a real bucket.
+
+#### Through a folder of this machine
+
+A drive takes a file whole and in order, and so does Azure as mux speaks to
+it. The engine writes a file in any order, reads back what it wrote, and keeps
+notes beside it. So a file that goes there is made whole in a folder of this
+machine first, and is read again to be sent
+([#159](https://github.com/yuvichh/mux/issues/159)).
 `just store` measures what that costs with the network taken away: one
 file is copied into a folder, and into a store that is kept in memory, turn
 and turn about.
@@ -1023,10 +1080,9 @@ the internal SSD, 7 December 2026:
   bucket does not have to be.
 - The third run of each was three times as slow as the others, which is
   this disk and not the copy. CPU time is the figure to compare.
-- A link that carries 650 MiB/s to a bucket is rarer than a disk that
+- A link that carries 650 MiB/s to a store is rarer than a disk that
   does. What the way through a folder asks for is room: as much as the
   largest file of the copy.
-- Not measured: a real bucket. Nothing here was sent to one.
 
 ## The web and machines in one transfer
 
