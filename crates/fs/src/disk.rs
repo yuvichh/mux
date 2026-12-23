@@ -4,7 +4,7 @@ use crate::index::scan_inside;
 use crate::{Error, Folder, io as fs_io, scan};
 use model::artifact::{DEFAULT_CHUNK_SIZE, EntryMetadata, PART_SUFFIX, Tree};
 use model::keeper::{Inside, Keeper, Looker, Manner, Shown};
-use model::place::{Failure, Foreknown, Pending};
+use model::place::{Failure, Foreknown, Pending, Room};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::fs::File;
 use std::io::{self, ErrorKind};
@@ -187,6 +187,11 @@ fn set_modified(path: &Path, time: SystemTime) -> io::Result<()> {
 }
 
 impl Keeper for Disk {
+    fn space(&self) -> Pending<'_, Room> {
+        let room = crate::room(&self.root).map_err(|e| Failure::Unreachable(e.to_string()));
+        Box::pin(std::future::ready(room))
+    }
+
     /// A file that arrives beside where it goes is only given its name when
     /// it is whole.
     fn room(&self, path: &str) -> Result<String, Failure> {

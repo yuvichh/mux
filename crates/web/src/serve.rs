@@ -26,7 +26,7 @@ use hyper::{Method, Request, StatusCode, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use model::keeper::{Keeper, Shown};
 use model::location::percent_decode;
-use model::place::{Failure, Pending};
+use model::place::{Failure, Pending, Room};
 use reply::{Reply, Response};
 use ring::digest::{Digest, SHA256, digest};
 use shelf::{Found, Listing, Shelf};
@@ -262,7 +262,8 @@ impl Desk {
             // client that did not write what it meant to learns that.
             match reply::read_all(body).await {
                 Some(body) if body.is_empty() || ask::is_xml(&body) => {
-                    self.listed(path, &head.headers).await
+                    let room = self.room(ask::wants_room(&body)).await;
+                    self.listed(path, &head.headers, room).await
                 }
                 Some(_) => Reply::text(
                     StatusCode::BAD_REQUEST,
@@ -316,9 +317,20 @@ impl Desk {
         }
     }
 
+    /// How much room there is for what a client brings, if it is `wanted`.
+    async fn room(&self, wanted: bool) -> Room {
+        let Some(writing) = self.writing.as_ref().filter(|_| wanted) else {
+            return Room::default();
+        };
+        writing.keeper.space().await.unwrap_or_else(|failure| {
+            tracing::debug!("cannot tell how much room there is: {failure}");
+            Room::default()
+        })
+    }
+
     /// What `PROPFIND` is answered with: what is known of one thing, or also
     /// of each thing in a folder.
-    async fn listed(&self, path: &str, headers: &HeaderMap) -> Reply {
+    async fn listed(&self, path: &str, headers: &HeaderMap, room: Room) -> Reply {
         let deep = match headers.get("depth").map(HeaderValue::as_bytes) {
             Some(b"0") => false,
             Some(b"1") => true,
@@ -331,7 +343,7 @@ impl Desk {
         match listing.find(&asked.path) {
             Some(found) => {
                 let locks = self.writing.as_ref().map(|writing| &writing.locks);
-                folder::properties(&listing, found, &asked.path, deep, locks)
+                folder::properties(&listing, found, &asked.path, deep, locks, room)
             }
             None => Reply::nothing_there(),
         }

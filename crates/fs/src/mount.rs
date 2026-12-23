@@ -20,6 +20,7 @@ use fuser::{
 use model::draft::Moment;
 use model::keeper::{Keeper, Looker, Shown};
 use model::listing::nested::Nested;
+use model::place::Room;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -37,9 +38,11 @@ const TTL: Duration = Duration::from_secs(1);
 /// said.
 const PATIENCE: Duration = Duration::from_secs(1);
 
-/// How much room a place is said to have, for one that takes files does not
-/// say: a pebibyte, in blocks of this many bytes.
+/// How much room there is said to be in a place that takes files and does not
+/// say how much: a pebibyte.
 const ROOM: u64 = 1 << 50;
+
+/// How large a block is, of which the system is told how many there are.
 const BLOCK: u32 = 4096;
 
 /// Whether a file is open to be written to. Whoever only reads it does not
@@ -528,13 +531,25 @@ impl Filesystem for View {
 
     fn statfs(&self, _: &Request, _: INodeNo, reply: ReplyStatfs) {
         // Some programs look for room before they write.
-        let room = if self.files.changes() {
-            ROOM / u64::from(BLOCK)
-        } else {
-            0
-        };
-        reply.statfs(room, room, room, 0, 0, BLOCK, 255, BLOCK);
+        let files = self.files.clone();
+        self.later(async move {
+            let (all, free) = blocks(files.space().await);
+            reply.statfs(all, free, free, 0, 0, BLOCK, 255, BLOCK);
+        });
     }
+}
+
+/// How many blocks there are and how many of them are free, in a place with
+/// this much `room`, or in one that nothing is written to.
+fn blocks(room: Option<Room>) -> (u64, u64) {
+    let Some(room) = room.map(Room::complete) else {
+        return (0, 0);
+    };
+    let free = room.free.unwrap_or(ROOM);
+    let used = room.used.unwrap_or(0);
+    let all = room.total.unwrap_or(free.saturating_add(used)).max(free);
+    let size = u64::from(BLOCK);
+    (all / size, free / size)
 }
 
 impl View {

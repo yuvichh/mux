@@ -9,9 +9,16 @@ struct Moody {
     disk: fs::Disk,
     /// What saving a file ends with, if it is not to be done.
     breaks: Mutex<Option<Failure>>,
+    /// How much room it says there is.
+    space: Mutex<Result<Room, Failure>>,
 }
 
 impl Keeper for Moody {
+    fn space(&self) -> Pending<'_, Room> {
+        let space = self.space.lock().unwrap().clone();
+        Box::pin(std::future::ready(space))
+    }
+
     fn room(&self, path: &str) -> Result<String, Failure> {
         self.disk.room(path)
     }
@@ -101,6 +108,7 @@ impl Changing {
         let disk = Arc::new(Moody {
             disk: fs::Disk::new(&root),
             breaks: Mutex::default(),
+            space: Mutex::new(Ok(Room::default())),
         });
         let first = look(&root).await.unwrap();
         let next = Arc::new(Mutex::new(Ok(first.clone())));
@@ -183,6 +191,38 @@ impl Changing {
 
 const LOCK: &str = "<D:lockinfo xmlns:D=\"DAV:\"><D:lockscope><D:exclusive/></D:lockscope>\
      <D:locktype><D:write/></D:locktype><D:owner>ann</D:owner></D:lockinfo>";
+
+/// A client learns how much room there is if it asks for that by its name,
+/// and all else that is known if the place does not say.
+#[tokio::test]
+async fn whoever_asks_how_much_room_there_is_is_told() {
+    let site = Changing::start(&["a/", "b"]).await;
+    let by_name = "<propfind xmlns=\"DAV:\"><prop><quota-available-bytes/></prop></propfind>";
+    let asked = async |path: &str, body: &str| {
+        let answer = site.ask("PROPFIND", path, &["Depth: 0"], body).await;
+        assert_eq!(answer.status, 207);
+        answer.text().to_owned()
+    };
+    assert!(!asked("/", by_name).await.contains("quota"));
+    *site.disk.space.lock().unwrap() = Ok(Room {
+        total: Some(100),
+        used: Some(30),
+        free: None,
+    });
+    for path in ["/", "/a/"] {
+        let said = asked(path, by_name).await;
+        let both = "<D:quota-available-bytes>70</D:quota-available-bytes>\
+                    <D:quota-used-bytes>30</D:quota-used-bytes>";
+        assert!(said.contains(both), "{said}");
+    }
+    assert!(!asked("/b", by_name).await.contains("quota"), "a file");
+    let other = "<x:propfind xmlns:x=\"other\"><x:quota-available-bytes/></x:propfind>";
+    for body in ["", other, "<propfind xmlns=\"DAV:\"><allprop/></propfind>"] {
+        assert!(!asked("/", body).await.contains("quota"), "{body}");
+    }
+    *site.disk.space.lock().unwrap() = Err(Failure::Unreachable("it is away".into()));
+    assert!(!asked("/", by_name).await.contains("quota"));
+}
 
 #[tokio::test]
 async fn what_is_changed_is_there_and_shown_at_once() {

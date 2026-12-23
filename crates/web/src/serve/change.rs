@@ -39,7 +39,7 @@ const TIME: HeaderName = HeaderName::from_static("x-oc-mtime");
 
 /// What a server has that may change its place.
 pub(super) struct Writing {
-    keeper: Arc<dyn Keeper>,
+    pub(super) keeper: Arc<dyn Keeper>,
     pub(super) locks: Locks,
     busy: Busy,
 }

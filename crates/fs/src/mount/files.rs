@@ -13,7 +13,7 @@ use model::draft::{self, Draft, Moment, Step};
 use model::keeper::{Keeper, Looker, Manner, Shown};
 use model::listing::nested::{Nested, leads_down};
 use model::listing::numbered::{Going, Numbered, Numbering, ROOT};
-use model::place::{Failure, Source};
+use model::place::{Failure, Room, Source};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
@@ -244,6 +244,16 @@ impl Files {
     /// Whether anything may be changed.
     pub(super) fn changes(&self) -> bool {
         self.keeper.is_some()
+    }
+
+    /// How much room the place has, as far as it says so. `None` if nothing
+    /// is written to it.
+    pub(super) async fn space(&self) -> Option<Room> {
+        let space = self.keeper.as_ref()?.space().await;
+        Some(space.unwrap_or_else(|failure| {
+            tracing::debug!("cannot tell how much room there is: {failure}");
+            Room::default()
+        }))
     }
 
     /// Whether somebody has a file open that is not saved yet.

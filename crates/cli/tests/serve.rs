@@ -280,6 +280,14 @@ fn is_changed_through_a_server(root: &Path, place: &str, reach: &dyn Fn(&mut Com
     assert_eq!(keeps_the_time, !cannot, "{head}");
     assert_eq!(ask("PUT /nowhere/x", "", b"x").0, 409);
 
+    // What a bucket does not say is not made up.
+    let by_name = b"<propfind xmlns='DAV:'><prop><quota-used-bytes/></prop></propfind>";
+    let (_, said) = ask("PROPFIND /", "Depth: 0\r\n", by_name);
+    let said = String::from_utf8(said).unwrap();
+    for number in ["<D:quota-available-bytes>", "<D:quota-used-bytes>"] {
+        assert_eq!(said.contains(number), !place.contains("s3:"), "{said}");
+    }
+
     let to = |path: &str| format!("Destination: {}{path}\r\n", url(&event));
     assert_eq!(ask("COPY /new", &to("copied"), b"").0, 201);
     assert!(is_large(get("/copied/large.bin")));

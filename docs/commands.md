@@ -1209,6 +1209,10 @@ drive, a WebDAV server, or any of them [encrypted](#encrypted-places).
 - **Ctrl-C waits** for what is being saved, and for programs that still have a
   file open that they wrote to. A second one ends mux at once, and it says
   where it put what was not saved.
+- **The mount has the room of the place**, as `mux df` says it, so that `df` and
+  programs that look for room before they write see what there is. It can be
+  ten seconds old. A place that does not say, such as a bucket, seems to have a
+  pebibyte free.
 - A folder here or over SSH keeps the mode and the time that a file is given.
   Buckets and most drives do not. Links and owners cannot be made or changed
   through a mount.
@@ -1315,6 +1319,8 @@ program that speaks nothing but WebDAV can keep its files in any of them.
 - A file keeps the time that a client gives it in `X-OC-Mtime`, as rclone and
   Nextcloud's programs do, where the place can say it again later. A bucket
   and a WebDAV server cannot.
+- A client that asks how much room there is, as the Finder does, is told what
+  `mux df` says of the place.
 - What is saved at a link is saved in the file it leads to, if that is in the
   folder. Removing or moving a link leaves that file alone.
 - Not every client can do all that it would like. Properties that it makes up

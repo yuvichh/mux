@@ -157,6 +157,27 @@ pub(super) fn is_xml(body: &[u8]) -> bool {
     }
 }
 
+/// Whether a client asks how much room there is, by the names RFC 4331 gives
+/// that. To whoever asks for all that is known it is not said.
+pub(super) fn wants_room(body: &[u8]) -> bool {
+    let mut reader = NsReader::from_str(std::str::from_utf8(body).unwrap_or_default());
+    loop {
+        match reader.read_resolved_event() {
+            Ok((_, Event::Eof)) | Err(_) => return false,
+            Ok((ResolveResult::Bound(space), Event::Start(tag) | Event::Empty(tag)))
+                if space.as_ref() == DAV
+                    && matches!(
+                        tag.local_name().as_ref(),
+                        "quota-available-bytes" | "quota-used-bytes"
+                    ) =>
+            {
+                return true;
+            }
+            Ok(_) => {}
+        }
+    }
+}
+
 /// The name of a property, and the space it is of.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Property {
