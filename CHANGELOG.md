@@ -94,6 +94,8 @@ first. Each line names the pull request that made the change.
 - Mount a folder read-only on Linux and macOS with `mux mount`.
 - `mux protocols --json` reports each backend’s read and write support.
   `mux id --json` reports the public node ID.
+- Find out with one request whether a path in a bucket is a folder. A copy or
+  a move to one listed all of it first (#229).
 
 ## 0.5.0
 

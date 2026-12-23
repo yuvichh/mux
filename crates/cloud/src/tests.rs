@@ -347,6 +347,24 @@ async fn a_bucket_says_what_may_be_the_md5_of_its_objects() {
     assert_eq!(bucket.keys(), ["in/tagged"]);
 }
 
+/// The first thing below a path makes a folder of it, so nothing after that
+/// is listed, however much the folder holds.
+#[tokio::test]
+async fn a_folder_in_a_bucket_is_known_by_one_request() {
+    let bucket = Bucket::start("box", 2).await;
+    for number in 0..9 {
+        bucket.put(&format!("in/{number}"), b"abc");
+    }
+    let (place, naming) = (at("in"), naming(&bucket, &[]));
+    let store = reach::store(&place, &naming, Signing::IfAKeyIsSeen).await;
+    let store = store.unwrap();
+    for (path, folder) in [("in", true), ("in/3", false), ("none", false)] {
+        let before = bucket.asked().len();
+        assert_eq!(store.is_folder(path).await, Ok(folder), "{path}");
+        assert_eq!(bucket.asked().len() - before, 1, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn one_object_in_a_bucket_is_read_in_the_parts_asked_for() {
     let bytes: Vec<u8> = (0..=255).cycle().take(70_000).collect();
