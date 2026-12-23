@@ -37,6 +37,7 @@ mod stored;
 #[cfg(test)]
 mod tests;
 mod upload;
+mod walk;
 mod webdav;
 
 pub use inventory::Inventory;

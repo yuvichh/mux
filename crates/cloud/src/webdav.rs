@@ -5,6 +5,7 @@ use crate::Store;
 use crate::objects::failure;
 use crate::patient::Patient;
 use crate::reach::Said;
+use crate::walk::walk;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use model::artifact::{Hash, is_safe_component};
 use model::filter::Selection;
@@ -394,17 +395,17 @@ async fn children(operator: &Operator, dir: &str) -> Result<Vec<opendal::Entry>,
     Ok(children)
 }
 
-pub(crate) async fn walk(
+pub(crate) async fn below(
     operator: &Operator,
     root: &str,
     selection: &mut Selection,
     destination: bool,
 ) -> Result<Vec<opendal::Entry>, Failure> {
     let prefix = crate::prefix(root);
-    let mut todo = vec![root.to_owned()];
-    let mut found = Vec::new();
-    while let Some(dir) = todo.pop() {
-        for entry in children(operator, &dir).await? {
+    let list = async |dir: String| children(operator, &dir).await;
+    let keep = |entries: Vec<opendal::Entry>| {
+        let (mut kept, mut folders) = (Vec::with_capacity(entries.len()), Vec::new());
+        for entry in entries {
             let key = entry.path().trim_end_matches('/');
             let path = key.strip_prefix(&prefix).ok_or_else(|| incomplete(root))?;
             let folder = entry.metadata().is_dir();
@@ -418,10 +419,12 @@ pub(crate) async fn walk(
                 continue;
             }
             if folder {
-                todo.push(key.to_owned());
+                folders.push(key.to_owned());
             }
-            found.push(entry);
+            kept.push(entry);
         }
-    }
-    Ok(found)
+        Ok((kept, folders))
+    };
+    let found = walk(root.to_owned(), list, keep).await?;
+    Ok(found.into_iter().flatten().collect())
 }

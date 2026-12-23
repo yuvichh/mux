@@ -16,7 +16,7 @@ base64.workspace = true
 bytes.workspace = true
 dirs.workspace = true
 futures-core.workspace = true
-futures-util.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
 http.workspace = true
 opendal.workspace = true
 opendal-http-transport-reqwest.workspace = true

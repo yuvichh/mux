@@ -1090,6 +1090,27 @@ key was looked for at the address a cloud answers its own machines at, and
 on any other machine nothing answers there. That address is now waited for
 one second, and only after a store has refused.
 
+### Many folders
+
+A bucket lists everything below a path at once. A drive and a WebDAV server
+have to be asked for each folder by itself, and mux asked for one, waited, and
+asked for the next. It now asks for 16 at a time, as it does over SSH
+([#249](https://github.com/yuvichh/mux/issues/249)).
+
+`mux ls webdav://` of 1,110 folders with 5,000 files in them, on
+`rclone serve webdav`, 20 ms there and back (`tc netem`), in a virtual machine
+with Linux on Apple silicon, 23 December 2026. Medians of three runs, which
+differed by less than 2%, or 4% for mux as it is now:
+
+| | |
+| --- | --- |
+| One folder at a time | 31.30 s |
+| 16 at a time | 2.05 s |
+| rclone 1.76.1, `lsf -R` with its 8 at a time | 13.46 s |
+
+- Not measured: a real drive. What each allows in a minute is not said by all
+  of them, and one that asks to be left alone is waited for.
+
 ### To a bucket
 
 A bucket puts a large object together from parts, and takes them in any

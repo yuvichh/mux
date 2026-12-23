@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- List Google Drive, OneDrive, Dropbox and WebDAV many folders at a time, as
+  SSH is listed. A copy or a sync of a place with many folders begins sooner:
+  1,110 folders on a server 20 ms away took 31 seconds to list, and take 2
+  (#249).
 - Read large files through `mux mount` nearly as fast as `mux cp` copies
   them: whoever reads a file in order is read ahead of. 256 MiB from a bucket
   with a round trip of 20 ms take 1.1 seconds (#247).

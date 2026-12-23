@@ -4,6 +4,7 @@
 use crate::native::{Item, Native, split};
 use crate::objects::failure;
 use crate::reach;
+use crate::walk::walk;
 use crate::{Store, join, prefix};
 use model::artifact::{
     DEFAULT_CHUNK_SIZE, Entry, EntryKind, EntryMetadata, FileDigest, Timestamp, Tree,
@@ -271,7 +272,7 @@ impl Inventory {
         }
         let below = prefix(&self.root);
         let children =
-            crate::webdav::walk(&self.store.operator, &self.root, selection, true).await?;
+            crate::webdav::below(&self.store.operator, &self.root, selection, true).await?;
         let mut listed = Vec::with_capacity(children.len());
         for child in children {
             let path = child
@@ -311,13 +312,15 @@ impl Inventory {
         listed: &mut Vec<Listed>,
         selection: &mut Selection,
     ) -> Result<(), Failure> {
-        let mut todo = vec![(String::new(), top)];
-        let mut visited = HashSet::new();
-        while let Some((dir, folder)) = todo.pop() {
-            if !visited.insert(folder.id.clone()) {
-                return Err(unsafe_listing());
-            }
-            for item in native.children(&folder, &join(&self.root, &dir)).await? {
+        let mut visited = HashSet::from([top.id.clone()]);
+        let (store, root, versions) = (&self.store, &self.root, &mut self.versions);
+        let list = async |(dir, folder): (String, Item)| {
+            let items = native.children(&folder, &join(root, &dir)).await?;
+            Ok((dir, items))
+        };
+        let keep = |(dir, items): (String, Vec<Item>)| {
+            let mut folders = Vec::new();
+            for item in items {
                 if !is_safe_component(&item.name) {
                     return Err(unsafe_listing());
                 }
@@ -332,18 +335,21 @@ impl Inventory {
                     continue;
                 }
                 if item.folder {
+                    if !visited.insert(item.id.clone()) {
+                        return Err(unsafe_listing());
+                    }
                     listed.push(Listed {
                         path: prefix(&path),
                         size: 0,
                         modified: None,
                     });
-                    todo.push((path.clone(), item.clone()));
+                    folders.push((path.clone(), item.clone()));
                 } else {
                     let size = item.size.ok_or_else(|| {
                         Failure::Fatal(format!(
                             "{} is not a binary file. Choose a different name or move the item \
                              before syncing.",
-                            self.store.named(&join(&self.root, &path))
+                            store.named(&join(root, &path))
                         ))
                     })?;
                     if selection.skip_file(&path, size, item.modified) {
@@ -355,11 +361,13 @@ impl Inventory {
                         modified: item.modified,
                     });
                 }
-                if self.versions.insert(path, Version::Drive(item)).is_some() {
+                if versions.insert(path, Version::Drive(item)).is_some() {
                     return Err(unsafe_listing());
                 }
             }
-        }
+            Ok(((), folders))
+        };
+        walk((String::new(), top), list, keep).await?;
         Ok(())
     }
 
