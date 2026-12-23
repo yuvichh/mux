@@ -647,6 +647,7 @@ mod tests {
     proptest! {
         /// Whatever is done, what is there is what a plain table of paths
         /// says, and nothing has another number than before.
+        #[cfg_attr(miri, ignore = "proptest looks for files, and there is no unsafe code here")]
         #[test]
         fn it_is_a_table_of_paths_whose_numbers_stay(acts in prop::collection::vec(act(), 1..40)) {
             let mut tree = numbered(&[]);

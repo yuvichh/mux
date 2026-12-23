@@ -80,9 +80,14 @@ fn failure(error: &io::Error, doing: &str, at: &Path) -> Failure {
 fn copy(from: &Path, to: &Path, room: &Path) -> io::Result<()> {
     let found = std::fs::symlink_metadata(from)?;
     if found.is_symlink() {
-        let target = std::fs::read_link(from)?;
-        let target = target.to_str().ok_or(ErrorKind::InvalidFilename)?;
-        return fs_io::symlink(target, to);
+        // Few accounts of Windows may make a link, so a copy leaves them out.
+        #[cfg(unix)]
+        {
+            let target = std::fs::read_link(from)?;
+            let target = target.to_str().ok_or(ErrorKind::InvalidFilename)?;
+            fs_io::symlink(target, to)?;
+        }
+        return Ok(());
     }
     if found.is_dir() {
         std::fs::create_dir(to)?;

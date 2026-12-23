@@ -154,6 +154,10 @@ impl Keeper for Place {
             // Whoever writes meanwhile would write into what is saved.
             tokio::task::yield_now().await;
             std::fs::copy(room, &arrived).unwrap();
+            // Not every system copies the time too.
+            let time = std::fs::metadata(room).unwrap().modified().unwrap();
+            let copied = std::fs::File::open(&arrived).unwrap();
+            copied.set_modified(time).unwrap();
             self.disk.save(&arrived, path).await
         })
     }

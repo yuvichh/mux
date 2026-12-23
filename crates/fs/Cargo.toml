@@ -18,7 +18,6 @@ rayon.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
 tempfile.workspace = true
-tracing = { workspace = true, optional = true }
 
 # A flush that covers many files at once: see `src/io.rs`.
 [target.'cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))'.dependencies]
@@ -26,6 +25,7 @@ nix = { workspace = true, features = ["user"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 fuser = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 xattr.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
