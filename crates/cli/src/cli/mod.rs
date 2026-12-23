@@ -19,6 +19,7 @@ mod serve;
 mod sync;
 mod tell;
 mod ui;
+mod vault;
 
 use anyhow::Context;
 use clap::{ArgAction, Parser, Subcommand};
@@ -546,8 +547,8 @@ fn identity(key: Option<&Path>) -> anyhow::Result<Identity> {
 
 /// The crates that are mux. What one of them logs, mux says. The command
 /// line's own is `mux`.
-const OWN: [&str; 8] = [
-    "cloud", "engine", "fs", "model", "mux", "peer", "ssh", "web",
+const OWN: [&str; 9] = [
+    "cloud", "crypt", "engine", "fs", "model", "mux", "peer", "ssh", "web",
 ];
 
 /// The most that is shown at a verbosity, from any crate.

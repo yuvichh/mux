@@ -17,13 +17,14 @@ pub mod sync;
 
 #[cfg(feature = "cloud")]
 pub use ::cloud;
+pub use ::crypt;
 pub use ::engine;
 pub use ::fs as store;
 #[cfg(feature = "ssh")]
 pub use ::ssh;
 #[cfg(feature = "web")]
 pub use ::web;
-pub use model::location::{Cloud, Location, Protocol, Remote};
+pub use model::location::{Cloud, Crypt, Location, Protocol, Remote};
 pub use model::{artifact, filter, listing, mirror, place};
 pub use peer::{Error, Result, net, swarm};
 
@@ -38,6 +39,7 @@ pub fn protocols() -> Vec<Protocol> {
     all.extend(ssh::PROTOCOLS);
     #[cfg(feature = "cloud")]
     all.extend(cloud::PROTOCOLS);
+    all.extend(crypt::PROTOCOLS);
     all
 }
 

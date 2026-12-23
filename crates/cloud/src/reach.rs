@@ -7,6 +7,7 @@
 use crate::native::Native;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::{StreamExt, TryStreamExt};
 use model::artifact::{DigestKind, FileDigest};
 use model::location::Cloud;
 use model::place::Failure;
@@ -154,6 +155,47 @@ impl Store {
                 Err(crate::objects::failure(&e, &place, "read", self.refused))
             }
         }
+    }
+
+    /// Up to `most` names of what is right in the folder `path`: enough to
+    /// see what kind of names they are. None if there is no such folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the store cannot be reached or refuses.
+    pub async fn some_names(&self, path: &str, most: usize) -> Result<Vec<String>, Failure> {
+        let mut names: Vec<String> = if self.dav.is_some() {
+            crate::webdav::names(&self.operator, path).await?
+        } else if let Some(native) = &self.native {
+            let folder = native.stat(path).await?.filter(|item| item.folder);
+            let Some(folder) = folder else {
+                return Ok(Vec::new());
+            };
+            let children = native.children(&folder, path).await?;
+            children.into_iter().map(|item| item.name).collect()
+        } else {
+            let prefix = crate::prefix(path);
+            let failed = |e: &opendal::Error| {
+                crate::objects::failure(e, &self.named(path), "listed", self.refused)
+            };
+            // No more is listed than is used: a bucket can hold any number
+            // of things in one place.
+            let listed = match self.operator.lister_with(&prefix).limit(most).await {
+                Ok(lister) => lister.take(most).try_collect().await,
+                Err(e) => Err(e),
+            };
+            let listed: Vec<opendal::Entry> = match listed {
+                Err(e) if e.kind() == opendal::ErrorKind::NotFound => Vec::new(),
+                listed => listed.map_err(|e| failed(&e))?,
+            };
+            let names = listed.iter().filter_map(|entry| {
+                let name = entry.path().strip_prefix(&prefix)?;
+                Some(name.trim_end_matches('/').to_owned())
+            });
+            names.filter(|name| !name.is_empty()).collect()
+        };
+        names.truncate(most);
+        Ok(names)
     }
 
     /// Create a directory at `path` (a real folder in a drive, a directory marker in a bucket).

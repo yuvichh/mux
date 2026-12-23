@@ -1,0 +1,26 @@
+[package]
+name = "crypt"
+description = "Encrypted places for mux, in the format of rclone's crypt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+model.workspace = true
+aes.workspace = true
+crypto_secretbox.workspace = true
+data-encoding.workspace = true
+ring.workspace = true
+scrypt.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+engine = { workspace = true, features = ["conformance"] }
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

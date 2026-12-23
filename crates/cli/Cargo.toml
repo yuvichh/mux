@@ -37,6 +37,7 @@ cloud = ["dep:cloud"]
 
 [dependencies]
 model.workspace = true
+crypt.workspace = true
 engine.workspace = true
 fs = { workspace = true, features = ["mount", "watch"] }
 peer.workspace = true

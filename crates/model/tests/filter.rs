@@ -1,6 +1,7 @@
 //! Compare the iterative matcher to an exhaustive search on short inputs.
-use model::filter::{Action, Pattern, Rules};
+use model::filter::{Action, Constraints, Names, Pattern, Rules, Selection};
 use proptest::prelude::*;
+use std::sync::Arc;
 
 // Try every possible length of a star, including zero.
 fn name(glob: &[u8], text: &[u8]) -> bool {
@@ -40,6 +41,69 @@ proptest! {
         let expected=(!folders_only || directory) && path(&glob,tried);
         prop_assert_eq!(actual,expected);
     }
+}
+
+/// Names in a listing that are those of the rules, backwards, and sizes ten
+/// bytes larger. A name with a digit in it is of something else.
+#[derive(Debug)]
+struct Backwards;
+
+impl Names for Backwards {
+    fn path(&self, path: &str, _: bool) -> Option<String> {
+        let strange = path.contains(|c: char| c.is_ascii_digit());
+        let names = path.split('/').map(|name| name.chars().rev().collect());
+        (!strange).then(|| names.collect::<Vec<String>>().join("/"))
+    }
+
+    fn size(&self, size: u64) -> Option<u64> {
+        size.checked_sub(10)
+    }
+}
+
+/// The rules are about the names a person knows, and what is not theirs is
+/// left out whatever the rules are.
+#[test]
+fn rules_apply_to_a_listing_that_has_other_names() {
+    let rules = Rules::new(
+        vec![(Action::Exclude, "/logs/*.tmp".parse().unwrap())],
+        Constraints {
+            min_size: Some(100),
+            ..Constraints::default()
+        },
+    )
+    .through(Arc::new(Backwards));
+    assert!(rules.excludes("sgol/pmt.a", false));
+    assert!(!rules.excludes("logs/a.tmp", false));
+    assert!(!rules.excludes("sgol", true));
+    assert!(rules.excludes("sgol/1", false));
+
+    assert!(rules.excludes_file(109, None));
+    assert!(!rules.excludes_file(110, None));
+    // A size that stands for none is not smaller or larger than another.
+    assert!(!rules.excludes_file(9, None));
+
+    let none = Rules::default().through(Arc::new(Backwards));
+    assert!(!none.is_empty());
+    assert!(!none.excludes("sgol/pmt.a", false));
+    assert!(none.excludes("x1", true));
+}
+
+/// A path the source left out for its size is not to be removed at a
+/// destination that calls it by another name.
+#[test]
+fn what_the_source_left_out_is_protected_under_its_other_name() {
+    let rules = Rules::new(
+        Vec::new(),
+        Constraints {
+            max_size: Some(5),
+            ..Constraints::default()
+        },
+    );
+    let mut selection = Selection::new(&rules);
+    assert!(selection.skip_file("Big.bin", 6, None));
+    let there = selection.destination_rules().through(Arc::new(Backwards));
+    assert!(there.excludes("nib.giB", false));
+    assert!(!there.excludes("Big.bin", false));
 }
 
 #[test]
@@ -127,7 +191,6 @@ fn size_rate_duration_and_file_entry_parsers_handle_valid_and_invalid_inputs() {
 #[test]
 fn constraints_filter_by_files_from_size_and_age() {
     use model::artifact::Timestamp;
-    use model::filter::{Constraints, Selection};
     use std::collections::BTreeSet;
 
     let constraints = Constraints {

@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Encrypt a folder wherever it is kept with `crypt:PLACE`: here, over SSH, in
+  a bucket or in a drive. Neither what the files hold nor what they are
+  called can be read there. `cp`, `sync`, `ls`, `mount`, `serve` and the
+  other commands use the plain names, the password is read from
+  `MUX_CRYPT_PASSWORD`, and the format is that of `rclone crypt` (#227).
 - Compare files with cloud storage without downloading them: `mux check` and
   `--checksum` use the digests that Dropbox and OneDrive give, and the MD5
   that S3 and Google Cloud Storage have of most objects. A copy from Dropbox

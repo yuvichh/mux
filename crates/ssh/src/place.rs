@@ -12,7 +12,7 @@
 mod inventory;
 pub use inventory::Inventory;
 
-use crate::remote::{Options, reach};
+use crate::remote::{Options, directory_entries, reach};
 use crate::session::{Asked, Session};
 use crate::wire::{self, Attrs, Kind, Reply, Request, status};
 use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Timestamp, Tree, is_safe_component};
@@ -84,6 +84,27 @@ impl Machine {
             Reply::Status { code, .. } if code == status::NO_SUCH_FILE => Ok(None),
             other => Err(refused(&other, "look at", &format!("{}:{path}", self.host))),
         }
+    }
+
+    /// The names of what is in the folder `path`. None if there is no such
+    /// folder.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the folder cannot be read.
+    pub async fn names(&self, path: &str) -> Result<Vec<String>, Failure> {
+        if self.is_folder(path).await? != Some(true) {
+            return Ok(Vec::new());
+        }
+        let at = if path.is_empty() { "." } else { path };
+        let place = format!("{}:{path}", self.host);
+        let entries = directory_entries(&self.session, at, &place).await?;
+        let names = entries
+            .into_iter()
+            .filter(|e| e.name != b"." && e.name != b"..");
+        Ok(names
+            .map(|entry| String::from_utf8_lossy(&entry.name).into_owned())
+            .collect())
     }
 
     async fn lstat_opt(&self, path: &str) -> Result<Option<Attrs>, Failure> {

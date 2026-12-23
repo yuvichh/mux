@@ -710,6 +710,70 @@ upload. Treat the staging directory as private because it holds both files
 and upload session URLs. A drive that is asked too much says how long to
 wait, and mux waits.
 
+### Encrypted places
+
+`crypt:` in front of a folder makes an encrypted folder of it. The folder
+can be on this machine, on one reached by SSH, or in a bucket or a drive.
+Whoever keeps it sees neither what the files hold nor what they are called.
+What is in it is named after a `//`:
+
+```sh
+export MUX_CRYPT_PASSWORD='a long sentence only you know'
+mux cp ./photos crypt:gdrive://Backup
+mux ls crypt:gdrive://Backup
+mux cp crypt:gdrive://Backup//photos/2026 ./restored/
+mux sync ./site crypt:server:/srv/site --delete
+mux mount crypt:gdrive://Backup ./mnt
+```
+
+| Written | |
+| --- | --- |
+| `crypt:s3://bucket/backup` | All of the encrypted folder `backup` |
+| `crypt:s3://bucket/backup//2026/beach.jpg` | One file in it, by its plain name |
+| `crypt:server:backup//2026/` | A folder in one on another machine |
+| `crypt:$HOME/vault` | One in the home folder. A shell does not replace a `~` after `crypt:` |
+
+The password is read from `MUX_CRYPT_PASSWORD`, since other users of a
+machine can see the arguments of a command. **Without it nothing in the
+folder can ever be read again,** by mux or by anyone. Keep it somewhere
+else than in the folder it opens.
+
+**The format is that of `rclone crypt`,** with its default settings, so
+each reads what the other wrote. For a folder made with rclone, give the
+password you typed when you made it and not the one in `rclone.conf`, which
+`rclone reveal` turns back. If you gave a second one, set
+`MUX_CRYPT_PASSWORD2` to it. Folders made with other settings for the names
+of files are not read.
+
+- **What is hidden:** the bytes of a file, its name, and the names of the
+  folders it is in. Bytes that were changed are never given out: reading
+  them ends with [exit code](#exit-codes) 6.
+- **What is not:** the name of the encrypted folder itself, how many files
+  and folders there are, how large each file is, and when it was changed.
+- **What the format does not notice:** that whoever keeps the folder removed
+  a file, gave one the name of another, put back an older version, or cut
+  one off exactly between two of its blocks of 64 KiB.
+- **A password that does not fit** is noticed before anything is written, if
+  something is in the folder already. A new folder begins empty.
+- **Names** have room for 143 bytes. Symbolic links are left out unless
+  `--copy-links` copies what they name.
+- **Filters and messages** use the plain names and sizes. A copy or a sync
+  *to* an encrypted place counts the bytes it writes, which are 32 more for
+  a file and 16 more for each 64 KiB of it.
+- **What was not encrypted with this password** is left out when the folder
+  is read, and that is said. A sync never removes it, and `mux rm -r` leaves
+  it where it is. Names that begin with a dot, such as `.DS_Store`, are
+  not mentioned.
+
+`cp`, `sync`, `ls`, `tree`, `du`, `cat`, `hash`, `check`, `probe`, `mount`,
+`serve`, `mkdir`, `rmdir` and `rm` all take an encrypted place. `mv` moves
+within one, and from one to another. A sync goes in one direction, and
+compares files by size and time: the encrypted bytes are others each time,
+so there is no `--checksum`, `--two-way` or `--watch` *to* an encrypted
+place. Its trash is encrypted too, and the place a sync names it by can be
+listed like any other. A file whose copy was cut off is sent again from its
+beginning.
+
 ### To and from another machine
 
 ```console
@@ -1009,7 +1073,8 @@ mux mount gdrive://Projects ./mnt
     who asked. Older macOS versions lack caller IDs and are unsupported.
     The driver refuses mounts there unless you specify `--allow-other`.
 
-These commands read local, SSH and cloud places. A web address can stand
+These commands read local, SSH and cloud places, and
+[encrypted ones](#encrypted-places) in any of these. A web address can stand
 for a file. Fetch a ticket first with `mux get`.
 
 ## `mux serve`
@@ -1365,6 +1430,7 @@ gdrive    yes   yes    a file or a folder in Google Drive
 dropbox   yes   yes    a file or a folder in Dropbox
 onedrive  yes   yes    a file or a folder in OneDrive
 webdav    yes   yes    a file or a collection on a WebDAV server
+crypt     yes   yes    a folder that is encrypted, here, over SSH or in cloud storage
 ```
 
 Every command takes `--json` and `--key`, and these:

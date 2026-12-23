@@ -483,7 +483,7 @@ async fn list(
     Ok(listed)
 }
 
-async fn directory_entries(
+pub(crate) async fn directory_entries(
     session: &Session,
     at: &str,
     place: &str,
