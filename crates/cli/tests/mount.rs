@@ -373,6 +373,36 @@ async fn a_bucket_is_read_on_demand_through_a_mount() {
     assert_eq!(bucket.object("site/css/main.css").unwrap(), styles);
 }
 
+/// A folder is looked into when somebody wants to see what lies in it, and
+/// again later, for others may have changed it.
+#[cfg(feature = "cloud")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bucket_that_others_change_is_seen_as_it_is() {
+    if !can_mount() {
+        return;
+    }
+    for (place, root) in [("s3://box/site", "site"), ("s3://box", "")] {
+        let bucket = bucket::Bucket::start("box", 1000).await;
+        let key = |path: &str| [root, path].join("/").trim_start_matches('/').to_owned();
+        bucket.put(&key("a/one"), b"one");
+        bucket.put(&key("b/c/two"), b"two");
+        let tmp = tempfile::tempdir().unwrap();
+        let mount = Mount::of(tmp.path(), &[place], &reach(&bucket));
+        let mut asked = bucket.asked();
+        asked.retain(|it| it.method == "GET");
+        assert!(!asked.is_empty() && asked.iter().all(|it| it.target.contains("delimiter=")));
+        assert_eq!(names(&mount.view), ["a", "b"]);
+        assert_eq!(mount.read("a/one"), "one");
+        assert_eq!(names(&mount.at("b/c")), ["two"]);
+        bucket.put(&key("a/more"), b"more");
+        bucket.put(&key("a/one"), b"another one");
+        waits(&|| names(&mount.at("a")) == ["more", "one"]);
+        waits(&|| mount.read("a/one") == "another one");
+        assert_eq!(mount.read("a/more"), "more");
+        assert_eq!(mount.unmount(), "");
+    }
+}
+
 /// Whoever reads a whole file is read ahead of, with few requests that ask
 /// for no byte twice.
 #[cfg(feature = "cloud")]
@@ -404,6 +434,45 @@ async fn a_large_file_of_a_bucket_is_read_ahead_through_a_mount() {
     assert_eq!(ranges.first().unwrap().0, 0);
     assert_eq!(ranges.last().unwrap().1 + 1, 20_000_000);
     mount.unmount();
+}
+
+/// Others change the folder that is mounted, and a program that has a file
+/// open in the mount sees what is written to it.
+#[test]
+fn a_folder_that_others_change_is_seen_as_it_is() {
+    if !can_mount() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let place = tmp.path().join("place");
+    fs::create_dir_all(place.join("a/b")).unwrap();
+    fs::write(place.join("a/log"), "one\n").unwrap();
+    std::os::unix::fs::symlink("a/log", place.join("link")).unwrap();
+    std::os::unix::fs::symlink("a/../link", place.join("out")).unwrap();
+    let mount = Mount::of(tmp.path(), &["place"], &|_| ());
+    // Who reads it is told, and not whoever mounts the place.
+    let out = fs::read_link(mount.at("out")).unwrap_err();
+    assert_eq!(out.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(mount.read("link"), "one\n");
+
+    let mut log = File::open(mount.at("a/log")).unwrap();
+    let mut said = String::new();
+    log.read_to_string(&mut said).unwrap();
+    let more = || File::options().append(true).open(place.join("a/log"));
+    more().unwrap().write_all(b"two\n").unwrap();
+    waits(&|| log.metadata().unwrap().len() == 8);
+    log.read_to_string(&mut said).unwrap();
+    assert_eq!(said, "one\ntwo\n");
+
+    fs::write(place.join("a/b/new"), "new").unwrap();
+    waits(&|| mount.at("a/b/new").exists());
+    assert_eq!(mount.read("a/b/new"), "new");
+    fs::remove_dir_all(place.join("a")).unwrap();
+    waits(&|| names(&mount.view) == ["link", "out"]);
+    assert!(!mount.at("a/log").exists() && !mount.at("link").exists());
+    drop(log);
+    let said = mount.unmount();
+    assert!(said.contains("may lead out of the mount"), "{said}");
 }
 
 /// Ctrl-C while a file is being written: whoever writes it can finish, and

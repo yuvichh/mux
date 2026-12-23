@@ -1080,13 +1080,17 @@ mux mount crypt:server:backup// ./mnt --write
   links the destination cannot represent. Accepts `--dry-run`, filter
   flags, `--streams`, `--stall-timeout` and `--bwlimit`.
 - `mux mount PLACE FOLDER` shows a folder in an existing empty directory
-  outside the source. Mux lists the tree once and reads file ranges on
-  demand. Whoever reads a file in order is read ahead of, by up to 32 MiB,
-  and whoever jumps about in it fetches only what they read. Nothing can be changed through it without
+  outside the source. A folder is listed when somebody looks into it, so a
+  place is there at once, however much lies in it. Files are read when they
+  are needed. Whoever reads a file in order is read ahead of, by up to
+  32 MiB, and whoever jumps about in it fetches only what they read. Nothing
+  can be changed through it without
   [`--write`](#write-to-a-place-through-a-mount). Press Ctrl-C to unmount.
-  Mount again to see what others have changed. Mux refuses link chains that
-  leave the mount, loop or exceed 40 links. Use `--allow-other` only to share
-  with other local users.
+  Use `--allow-other` only to share with other local users.
+  - [What others change](#what-others-change-in-a-mounted-place) is seen
+    while the place is mounted.
+  - A link that leads out of the place is left out. One that may lead out by
+    way of another link is shown, and following it gives `Permission denied`.
   - On Linux, check access to `/dev/fuse` and install `fusermount3` for
     unprivileged mounts.
   - On macOS 27 or later, install macFUSE 5.5 or later and enable its
@@ -1134,10 +1138,27 @@ drive, a WebDAV server, or any of them [encrypted](#encrypted-places).
   not every system can have the first two, and the third is what mux calls a
   file that is not whole yet.
 
-What others change in the place meanwhile is seen when it is mounted again. If
-somebody else has given a file another size since, a program that wants to
-change a part of it gets an error the first time, and what is there now after
-that.
+### What others change in a mounted place
+
+In builds after 0.5.0, a folder is listed again when somebody looks into it
+and the listing is older than a second, or than ten times what it took to
+make. Whoever looks waits for that if it is quick for its age: if it takes a
+thousandth of it, as 40 ms are of 40 seconds. Otherwise they see what there
+was, and the next one sees what there is. So a folder on this machine is
+always shown as it is, and a program that goes through a place far away again
+and again is not held up.
+
+- A file that somebody has replaced is read as it is now by whoever opens it.
+  Whoever is in the middle of the old one gets an error (`Stale file
+  handle`), and never half of one and half of the other. Files here and over
+  SSH can be written to where they are: whoever reads one that grew goes on.
+- If the place cannot be reached, what is known of it is still shown. Mux
+  says so, and asks again.
+- Repositories on Hugging Face and images in a registry are listed once, as a
+  whole, and are shown as they were then.
+- If somebody else has given a file another size, a program that wants to
+  change a part of it may get an error the first time, and what is there now
+  after that.
 
 ## `mux serve`
 

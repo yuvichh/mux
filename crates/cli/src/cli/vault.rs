@@ -103,6 +103,22 @@ impl Vault {
         Ok((place.stored_at(&path), Some(vault)))
     }
 
+    /// The name that the folder at `path` below the place has there.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) fn sealed(&self, path: &str) -> anyhow::Result<String> {
+        let sealed = self.keys.seal_path(path, Kind::Folder);
+        sealed.with_context(|| format!("A name in {path} is too long to be encrypted."))
+    }
+
+    /// What `source` holds, decrypted. What was not encrypted with this
+    /// password is left out of it.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(super) async fn open(&self, source: Arc<dyn Source>) -> anyhow::Result<Arc<dyn Source>> {
+        let name = place_name(&self.place);
+        let (opened, _) = Opened::new(source, self.keys.clone(), name).await?;
+        Ok(Arc::new(opened))
+    }
+
     /// Whether this is the encrypted folder itself, and nothing in it.
     pub(super) fn is_all_of_it(&self) -> bool {
         self.place.path.is_empty()
@@ -359,7 +375,7 @@ pub(super) async fn read(
         if mode.refuses(left_out.len(), unfinished) {
             return misuse(format!(
                 "{} in {place} cannot be decrypted, {first} for one: {why}. Move them elsewhere \
-                 or copy them again before comparing folders, mounting or using --delete.",
+                 or copy them again before comparing folders or using --delete.",
                 ui::plural(left_out.len(), "thing"),
             ));
         }

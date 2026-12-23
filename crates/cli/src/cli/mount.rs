@@ -28,11 +28,11 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
     use super::{
         cp::Listing,
         files::{self, Opened},
-        keeper,
+        keeper, looker,
         vault::Vault,
     };
-    use mux::store::mount;
-    use mux::{Location, filter::Selection};
+    use mux::store::mount::{self, Mounted};
+    use mux::{Location, filter::Selection, keeper::Shown};
     use std::path::Path;
 
     let at = mount::mount_point(&args.folder)?;
@@ -44,15 +44,29 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
         return misuse("Choose an empty mount point outside the source folder.");
     }
     let keeper = args.write.then(|| keeper::of(&place)).transpose()?;
-    // What is moved or written to is looked at again.
-    let mode = if args.write {
-        Listing::Kept { again: false }
-    } else {
-        Listing::Mount
+    let looker = looker::of(&place)?;
+    // The rest is looked into when somebody wants to see it.
+    let selection = Selection {
+        depth: looker.is_some().then_some(1),
+        ..Selection::default()
     };
-    let Opened { source, tree, .. } = files::open(&args.place, mode, Selection::default()).await?;
+    let mode = Listing::Kept { again: false };
+    let Opened {
+        source,
+        tree,
+        known,
+    } = files::open_place(&place, mode, selection).await?;
+    let mounted = Mounted {
+        shown: Shown {
+            tree,
+            source,
+            known,
+        },
+        looker,
+        keeper,
+    };
     let ready = || announce(&args, json);
-    mount::serve(tree, source, keeper, &at, args.allow_other, ready).await?;
+    mount::serve(mounted, &at, args.allow_other, ready).await?;
     Ok(())
 }
 

@@ -4,7 +4,7 @@ use crate::session::Session;
 use crate::wire::{self, Attrs, Kind, Named, Reply, Request, status};
 use model::artifact::path::{depth, is_safe_target};
 use model::artifact::{Entry, EntryKind, EntryMetadata, PERMISSION_BITS, Timestamp, is_part_name};
-use model::filter::Selection;
+use model::filter::{Rules, Selection};
 use model::mirror::TRASH;
 use model::place::{
     Arrived, Capabilities, Description, Failure, Foreknown, Pending, Reader, Source,
@@ -159,8 +159,67 @@ impl Remote {
         if is_folder {
             listed.walk(&session, &root, host, selection).await?;
         }
-        listed.entries[1..].sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(Self::of(session, host, name, listed))
+    }
 
+    /// Looks at what lies in one folder, `inside` in the folder at `root`,
+    /// and in none of the folders in it. Those are found as if they were
+    /// empty. The folders on the way to it are entries too, and nothing is
+    /// known of those but that they are there. Also gives which entry the
+    /// folder is.
+    pub(crate) async fn look_into(
+        session: Arc<Session>,
+        host: &str,
+        root: &str,
+        inside: &str,
+    ) -> Result<(Self, usize), Failure> {
+        let root = if root.is_empty() { "." } else { root };
+        let at = if inside.is_empty() {
+            root.to_owned()
+        } else {
+            format!("{}/{inside}", root.trim_end_matches('/'))
+        };
+        let place = format!("{host}:{at}");
+        // The place itself may be named by a link that leads to it.
+        let asked = session.ask(&if inside.is_empty() {
+            Request::Stat(at.as_bytes())
+        } else {
+            Request::Lstat(at.as_bytes())
+        });
+        let rules = Rules::default();
+        let (found, listed) = tokio::join!(
+            asked.answer(),
+            list(&session, inside, &at, host, &rules, false, &[])
+        );
+        let attrs = match found? {
+            Reply::Attrs(attrs) if attrs.kind() == Kind::Directory => attrs,
+            Reply::Attrs(_) => return Err(Failure::Changed(format!("{place} is no folder"))),
+            other => return Err(refused(&other, &place)),
+        };
+        let mut listed = listed?;
+        let above =
+            std::iter::once("").chain(inside.match_indices('/').map(|(at, _)| &inside[..at]));
+        for path in above.filter(|path| *path != inside) {
+            let found = Found {
+                path: format!("{root}/{path}"),
+                attrs: Attrs::default(),
+            };
+            let folder = (path.to_owned(), EntryKind::Directory, found);
+            listed.entries.push(folder);
+        }
+        let found = Found { path: at, attrs };
+        let folder = (inside.to_owned(), EntryKind::Directory, found);
+        listed.entries.push(folder);
+        // Nobody asks what the place is called.
+        let found = Self::of(session, host, "place".to_owned(), listed);
+        let mut entries = found.0.described.entries.iter();
+        let folder = entries.position(|(entry, _)| entry.path == inside);
+        Ok((found, folder.unwrap_or_default()))
+    }
+
+    /// What was listed over `session`, in the order of the paths.
+    fn of(session: Arc<Session>, host: &str, name: String, mut listed: Listing) -> Self {
+        listed.entries.sort_by(|a, b| a.0.cmp(&b.0));
         let mut described = Description {
             name,
             entries: Vec::with_capacity(listed.entries.len()),
@@ -178,14 +237,14 @@ impl Remote {
             ));
             found.push(at);
         }
-        Ok(Self(Arc::new(Inner {
+        Self(Arc::new(Inner {
             session,
             host: host.to_owned(),
             described,
             found,
             skipped: listed.skipped,
             unfinished: listed.unfinished,
-        })))
+        }))
     }
 
     pub(crate) fn root(&self) -> &str {
@@ -397,7 +456,7 @@ async fn list(
     path: &str,
     at: &str,
     host: &str,
-    rules: &model::filter::Rules,
+    rules: &Rules,
     follow_links: bool,
     ancestors: &[String],
 ) -> Result<Listing, Failure> {

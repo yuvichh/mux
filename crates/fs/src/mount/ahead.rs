@@ -11,7 +11,7 @@ use std::fmt;
 use std::pin::pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, OnceCell};
 
 /// How far one reader is read ahead of.
 const MOST: u64 = 32 << 20;
@@ -68,7 +68,23 @@ pub(super) struct Ahead {
     readers: Arc<Readers>,
     /// What is read in order, the last that somebody went on with last.
     runs: Mutex<Vec<Arc<Run>>>,
+    /// The last that was read of it, by whoever has some of it already.
+    last: Mutex<Option<Piece>>,
+    /// What was read of it before it became longer, and whether that is in it
+    /// still.
+    before: Option<Piece>,
+    goes_on: OnceCell<bool>,
 }
+
+/// Some bytes of a file, by where they begin.
+#[derive(Debug, Clone)]
+pub(super) struct Piece {
+    at: u64,
+    bytes: Vec<u8>,
+}
+
+/// How many bytes are kept to see whether a file is another one by now.
+const ENOUGH: usize = 256;
 
 /// Somebody who reads in order.
 struct Run {
@@ -79,13 +95,13 @@ struct Run {
 struct Now {
     at: Stretch,
     /// What is there or on its way and was not read yet, by where it begins.
-    pieces: BTreeMap<u64, Piece>,
+    pieces: BTreeMap<u64, Part>,
     /// Something did not arrive, and nothing more will.
     is_broken: bool,
     counted: Option<Counted>,
 }
 
-struct Piece {
+struct Part {
     len: u64,
     /// How much of it nobody has read yet.
     unread: u64,
@@ -123,18 +139,68 @@ impl Ahead {
             size,
             readers,
             runs: Mutex::default(),
+            last: Mutex::default(),
+            before: None,
+            goes_on: OnceCell::new(),
         }
+    }
+
+    /// The same for whoever has read `before` of it, when it was shorter.
+    pub(super) fn after(mut self, before: Option<Piece>) -> Self {
+        self.before = before;
+        self
+    }
+
+    /// The last that was read of it, if anything was.
+    pub(super) fn last_read(&self) -> Option<Piece> {
+        locked(&self.last).clone().or_else(|| self.before.clone())
+    }
+
+    /// Whether anything was read of it.
+    pub(super) fn has_begun(&self) -> bool {
+        self.last_read().is_some()
+    }
+
+    /// Whether another file has taken the place of the one that somebody has
+    /// begun to read.
+    pub(super) fn is_another(&self) -> bool {
+        self.goes_on.get() == Some(&false)
+    }
+
+    /// Sees whether what was read before the file became longer is in it
+    /// still. Something may have been written to its end, or it is another.
+    async fn go_on(&self) -> Result<(), Failure> {
+        let Some(before) = &self.before else {
+            return Ok(());
+        };
+        let still = async || {
+            let len = u32::try_from(before.bytes.len()).unwrap_or(u32::MAX);
+            let now = self.source.read(self.entry, before.at, len).await?;
+            Ok(now == before.bytes)
+        };
+        if *self.goes_on.get_or_try_init(still).await? {
+            return Ok(());
+        }
+        Err(Failure::Changed("another file has taken its place".into()))
     }
 
     /// The `len` bytes from `offset`, which lie within the file.
     pub(super) async fn read(&self, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
+        self.go_on().await?;
         let end = offset + u64::from(len);
-        if let Some(run) = self.join(offset, end)
+        let bytes = if let Some(run) = self.join(offset, end)
             && let Some(bytes) = run.wait_for(offset, end).await
         {
-            return Ok(bytes);
-        }
-        self.source.read(self.entry, offset, len).await
+            bytes
+        } else {
+            self.source.read(self.entry, offset, len).await?
+        };
+        let kept = bytes.len().saturating_sub(ENOUGH);
+        *locked(&self.last) = Some(Piece {
+            at: offset + kept as u64,
+            bytes: bytes[kept..].to_vec(),
+        });
+        Ok(bytes)
     }
 
     /// Whoever reads in order there, once it is on its way what they read
@@ -189,7 +255,7 @@ impl Ahead {
         let mut at = from;
         while at < till {
             let len = each.min(till - at);
-            let piece = Piece {
+            let piece = Part {
                 len,
                 unread: len,
                 wanted: 0,
@@ -358,7 +424,7 @@ impl Now {
     /// Drops what was read, and what was passed by.
     fn tidy(&mut self) {
         let kept = self.at.next.saturating_sub(BEHIND);
-        let is_of_use = |at: &u64, piece: &Piece| piece.unread > 0 && at + piece.len > kept;
+        let is_of_use = |at: &u64, piece: &Part| piece.unread > 0 && at + piece.len > kept;
         self.pieces
             .retain(|at, piece| piece.wanted > 0 || is_of_use(at, piece));
         if self.pieces.is_empty() {

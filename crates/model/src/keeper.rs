@@ -21,6 +21,38 @@ pub struct Shown {
     pub known: Vec<Foreknown>,
 }
 
+/// What lies in one folder of a place.
+#[derive(Debug, Clone)]
+pub struct Inside {
+    /// A tree in which the folder is, with what lies in it. The folders in
+    /// it seem to be empty: nobody has looked into them.
+    pub shown: Shown,
+    /// Which entry of the tree the folder is.
+    pub folder: usize,
+}
+
+/// What whoever shows a place has to know of its kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Manner {
+    /// A file may be written to where it is, as on a disk. Elsewhere it is
+    /// only ever replaced by another, and whoever has begun to read the one
+    /// is not to go on with the other.
+    pub in_place: bool,
+    /// A folder is there even if nothing lies in it. A bucket has none: they
+    /// are only part of the names of what lies in them.
+    pub has_folders: bool,
+}
+
+/// Looks into a place while it is shown, one folder at a time.
+pub trait Looker: Send + Sync {
+    /// Of what kind the place is.
+    fn manner(&self) -> Manner;
+
+    /// Finds out what lies in the folder at `path`, which is empty for the
+    /// place itself.
+    fn look_into<'a>(&'a self, path: &'a str) -> Pending<'a, Inside>;
+}
+
 /// Changes a place.
 ///
 /// A path is given with `/` between its names. It is one that was listed, or

@@ -60,8 +60,39 @@ pub enum Going {
     Nowhere,
 }
 
+/// What becomes of an entry when a folder is looked into again and what is
+/// there is not what was there before.
+pub struct Fates<'a, H> {
+    /// Whether it is shown even if it is not found: it is not in the place
+    /// yet. The folder it lies in is shown then too.
+    pub shown: &'a dyn Fn(&H) -> bool,
+    /// Whether it keeps its number when it is taken out: somebody has it
+    /// open.
+    pub stays: &'a dyn Fn(&H) -> bool,
+    /// Whether it is taken out as well when it is found to be of another
+    /// size, or to have something else recorded about it. What is there now
+    /// has a number of its own then, and whoever has begun to read the one
+    /// does not go on with the other. It is told whether it is a file that is
+    /// longer now.
+    pub parts: &'a dyn Fn(&H, bool) -> bool,
+}
+
+impl<H> core::fmt::Debug for Fates<'_, H> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Fates")
+    }
+}
+
 fn is_folder(kind: &EntryKind) -> bool {
     matches!(kind, EntryKind::Directory)
+}
+
+/// Whether one is a longer file than the other.
+fn is_longer(one: &EntryKind, other: &EntryKind) -> bool {
+    match (one, other) {
+        (EntryKind::File { size: one }, EntryKind::File { size: other }) => one > other,
+        _ => false,
+    }
 }
 
 /// Whether one can be shown under the number of the other.
@@ -84,12 +115,17 @@ impl<H> Numbering<H> {
     pub fn children(&self) -> &[usize] {
         &self.children
     }
+
+    /// Whether it is of this kind and size, with the same recorded about it.
+    fn is(&self, kind: &EntryKind, metadata: EntryMetadata) -> bool {
+        self.kind == *kind && self.metadata == metadata
+    }
 }
 
 impl<H: Default> Numbered<H> {
     /// Gives a number to everything in `nested`, which `hold` is told
     /// together with the number it has there.
-    pub fn of(nested: &Nested, hold: &mut dyn FnMut(&mut H, usize)) -> Self {
+    pub fn of(nested: &Nested, hold: &mut dyn FnMut(&mut H, usize, bool)) -> Self {
         let root = Numbering {
             name: String::new(),
             folder: None,
@@ -304,7 +340,8 @@ impl<H: Default> Numbered<H> {
     /// of the same kind, keeps its number. What is not there any more is
     /// taken out, unless `stays` says yes of it or of something in it: that
     /// is not in the place yet. `hold` is told each number that `now` has
-    /// for an entry, together with what is held with it.
+    /// for an entry, together with what is held with it, and whether it is
+    /// what it was: of the same size, and with the same recorded about it.
     ///
     /// Gives whether it was done. It is not if a folder was found where none
     /// was, or the other way round.
@@ -312,44 +349,90 @@ impl<H: Default> Numbered<H> {
         &mut self,
         entry: usize,
         now: &Nested,
-        hold: &mut dyn FnMut(&mut H, usize),
+        hold: &mut dyn FnMut(&mut H, usize, bool),
         stays: &dyn Fn(&H) -> bool,
     ) -> bool {
-        let found = now.entry(ROOT).map(|root| &root.kind);
-        let alike = self.get(entry).zip(found);
-        if !alike.is_some_and(|(old, new)| are_alike(&old.kind, new)) {
+        if !self.is_like(entry, now, ROOT) {
             return false;
         }
+        let fates = Fates {
+            shown: stays,
+            stays,
+            parts: &|_, _| false,
+        };
         let mut ahead = vec![(entry, ROOT)];
         while let Some((number, found)) = ahead.pop() {
-            let (Some(entry), Some(metadata)) = (now.entry(found), now.metadata(found)) else {
-                continue;
-            };
-            let Some(old) = self.all.get_mut(&number) else {
-                continue;
-            };
-            old.kind = entry.kind.clone();
-            old.metadata = metadata;
-            hold(&mut old.held, found);
-            if is_folder(&entry.kind) {
-                let children = core::mem::take(&mut old.children);
-                self.merge(number, children, now, found, stays, &mut ahead);
-            }
+            self.learn(number, now, found, hold);
+            self.merge(number, now, found, &fates, &mut ahead);
         }
         true
     }
 
+    /// Makes what lies in `folder` what lies in the folder `found` of `now`,
+    /// as [`Self::settle`] does it, but for what `fates` has to say. Nothing
+    /// was found out about what lies in the folders in it, so that is left as
+    /// it is.
+    ///
+    /// Gives whether it was done. It is not if either is no folder.
+    pub fn fill(
+        &mut self,
+        folder: usize,
+        (now, found): (&Nested, usize),
+        hold: &mut dyn FnMut(&mut H, usize, bool),
+        fates: &Fates<'_, H>,
+    ) -> bool {
+        let is_one = now.entry(found).is_some_and(|it| is_folder(&it.kind));
+        if !is_one || !self.is_like(folder, now, found) {
+            return false;
+        }
+        let mut met = Vec::new();
+        self.merge(folder, now, found, fates, &mut met);
+        for (number, found) in met {
+            self.learn(number, now, found, hold);
+        }
+        true
+    }
+
+    fn is_like(&self, entry: usize, now: &Nested, found: usize) -> bool {
+        let both = self.get(entry).zip(now.entry(found));
+        both.is_some_and(|(old, new)| are_alike(&old.kind, &new.kind))
+    }
+
+    /// Makes `entry` what is `found` in `now`, but for what lies in it.
+    fn learn(
+        &mut self,
+        entry: usize,
+        now: &Nested,
+        found: usize,
+        hold: &mut dyn FnMut(&mut H, usize, bool),
+    ) {
+        let new = now.entry(found).zip(now.metadata(found));
+        if let (Some(old), Some((new, metadata))) = (self.all.get_mut(&entry), new) {
+            let same = old.is(&new.kind, metadata);
+            old.kind = new.kind.clone();
+            old.metadata = metadata;
+            hold(&mut old.held, found, same);
+        }
+    }
+
     /// Goes through what lay in `folder` and what is `found` there now, both
-    /// in the order of the names.
+    /// in the order of the names. What is there now is put `ahead`, to be
+    /// learnt.
     fn merge(
         &mut self,
         folder: usize,
-        old: Vec<usize>,
         now: &Nested,
         found: usize,
-        stays: &dyn Fn(&H) -> bool,
+        fates: &Fates<'_, H>,
         ahead: &mut Vec<(usize, usize)>,
     ) {
+        let Some(old) = self.all.get_mut(&folder) else {
+            return;
+        };
+        if !is_folder(&old.kind) {
+            return;
+        }
+        let old = core::mem::take(&mut old.children);
         let new = now.children(found);
         let mut children = Vec::with_capacity(new.len());
         let (mut old, mut new) = (old.into_iter().peekable(), new.iter().peekable());
@@ -362,18 +445,20 @@ impl<H: Default> Numbered<H> {
             };
             let before = old.next_if(|_| order.is_le());
             let after = new.next_if(|_| order.is_ge()).copied();
-            let kind = after.and_then(|new| Some(&now.entry(new)?.kind));
-            let same = before.filter(|&old| {
-                let old = self.get(old).map(|old| &old.kind);
-                old.zip(kind).is_some_and(|(old, new)| are_alike(old, new))
+            let there = after.and_then(|new| Some((&now.entry(new)?.kind, now.metadata(new)?)));
+            let both = before.and_then(|old| self.get(old)).zip(there);
+            let is_alike = both.is_some_and(|(old, (kind, _))| are_alike(&old.kind, kind));
+            let is_another = both.is_some_and(|(old, (kind, metadata))| {
+                !old.is(kind, metadata) && (fates.parts)(&old.held, is_longer(kind, &old.kind))
             });
-            let kept = before.filter(|&old| same.is_none() && self.any_stays(old, stays));
+            let same = before.filter(|_| is_alike && !is_another);
+            let kept = before.filter(|&old| !is_alike && self.is_any(old, fates.shown));
             if let Some(gone) = before.filter(|_| same.is_none() && kept.is_none()) {
-                self.let_go(gone, stays);
+                self.let_go(gone, fates.stays);
             }
             let number = same.or(kept).or_else(|| {
-                let (kind, metadata) = (kind?.clone(), now.metadata(after?)?);
-                Some(self.number(folder, now.name(after?), kind, metadata))
+                let (kind, metadata) = there?;
+                Some(self.number(folder, now.name(after?), kind.clone(), metadata))
             });
             children.extend(number);
             if let (Some(number), Some(new), None) = (number, after, kept) {
@@ -385,11 +470,11 @@ impl<H: Default> Numbered<H> {
         }
     }
 
-    /// Whether `stays` says yes of `entry`, or of anything that lies in it.
-    fn any_stays(&self, entry: usize, stays: &dyn Fn(&H) -> bool) -> bool {
+    /// Whether `shown` says yes of `entry`, or of anything that lies in it.
+    fn is_any(&self, entry: usize, shown: &dyn Fn(&H) -> bool) -> bool {
         self.within(entry)
             .into_iter()
-            .any(|entry| self.get(entry).is_some_and(|it| stays(&it.held)))
+            .any(|entry| self.get(entry).is_some_and(|it| shown(&it.held)))
     }
 
     /// `entry` and all that lies in it.
@@ -401,6 +486,43 @@ impl<H: Default> Numbered<H> {
             next += 1;
         }
         all
+    }
+
+    /// Up to `most` folders that whoever goes through all of the place comes
+    /// to after `folder`: what lies in one before what comes after it, in the
+    /// order of the names. Only those that `wanted` says yes of, and only
+    /// among the next `among` entries.
+    pub fn after(
+        &self,
+        folder: usize,
+        most: usize,
+        among: usize,
+        wanted: &dyn Fn(&H) -> bool,
+    ) -> Vec<usize> {
+        let mut found = Vec::new();
+        // The folder that is gone through, and how much of it has been.
+        let (mut here, mut past, mut seen) = (folder, 0, 0);
+        while found.len() < most
+            && seen < among
+            && let Some(entry) = self.get(here)
+        {
+            let Some(&child) = entry.children.get(past) else {
+                let Some(up) = entry.folder else {
+                    break;
+                };
+                let (Ok(at) | Err(at)) = self.place(up, &entry.name);
+                (here, past) = (up, at + 1);
+                continue;
+            };
+            (past, seen) = (past + 1, seen + 1);
+            if let Some(it) = self.get(child).filter(|it| is_folder(&it.kind)) {
+                if wanted(&it.held) {
+                    found.push(child);
+                }
+                (here, past) = (child, 0);
+            }
+        }
+        found
     }
 
     /// Every number there is, also of what was taken out and not forgotten.
@@ -420,6 +542,7 @@ mod tests {
     #[derive(Debug, Clone, Default)]
     struct Held {
         listed: Option<usize>,
+        same: bool,
         open: bool,
     }
 
@@ -430,13 +553,20 @@ mod tests {
         modified: None,
     };
 
-    fn hold(held: &mut Held, entry: usize) {
+    fn hold(held: &mut Held, entry: usize, same: bool) {
         held.listed = Some(entry);
+        held.same = same;
     }
 
     fn is_open(held: &Held) -> bool {
         held.open
     }
+
+    const FATES: Fates<'_, Held> = Fates {
+        shown: &|held| held.listed.is_none(),
+        stays: &is_open,
+        parts: &|held, is_longer| held.open && !is_longer,
+    };
 
     fn numbered(paths: &[&str]) -> Tree {
         Tree::of(&nested(paths), &mut hold)
@@ -596,6 +726,96 @@ mod tests {
         open(&mut tree, new, false);
         assert!(tree.settle(ROOT, &nested(&["b"]), &mut hold, &is_open));
         assert_eq!(paths(&tree), ["b"]);
+    }
+
+    #[test]
+    fn a_folder_is_looked_into_by_itself() {
+        let mut tree = numbered(&["a/", "b/", "b/deep/", "b/deep/x", "b/gone", "c"]);
+        let number = |tree: &Tree, path| at(tree, path).unwrap();
+        let (b, deep) = (number(&tree, "b"), number(&tree, "b/deep"));
+        let x = number(&tree, "b/deep/x");
+        // What is listed is the way to the folder, and what lies in it.
+        let now = nested(&["b/", "b/deep/", "b/new/", "b/y"]);
+        let found = now.child(ROOT, "b").unwrap();
+        assert!(tree.fill(b, (&now, found), &mut hold, &FATES));
+        let expected = ["a", "b", "b/deep", "b/deep/x", "b/new", "b/y", "c"];
+        assert_eq!(paths(&tree), expected);
+        assert_eq!(number(&tree, "b/deep"), deep);
+        assert_eq!(number(&tree, "b/deep/x"), x);
+        let held = |tree: &Tree, path| tree.get(number(tree, path)).unwrap().held.clone();
+        assert!(held(&tree, "b/deep").same && held(&tree, "b/y").same);
+        // Or the folder is the whole of it.
+        let now = nested(&["y", "deep"]);
+        assert!(tree.fill(b, (&now, ROOT), &mut hold, &FATES));
+        assert_eq!(paths(&tree), ["a", "b", "b/deep", "b/y", "c"]);
+        assert!(tree.get(x).is_none() && number(&tree, "b/deep") != deep);
+        // It is done with folders only.
+        let y = now.child(ROOT, "y").unwrap();
+        assert!(!tree.fill(b, (&now, y), &mut hold, &FATES));
+        let c = number(&tree, "c");
+        assert!(!tree.fill(c, (&now, ROOT), &mut hold, &FATES));
+        assert!(!tree.fill(99, (&now, ROOT), &mut hold, &FATES));
+        // A file that is of another size is not what it was.
+        tree.get_mut(c).unwrap().kind = EntryKind::File { size: 9 };
+        assert!(tree.settle(ROOT, &nested(&["b/", "c"]), &mut hold, &is_open));
+        assert!(!held(&tree, "c").same && held(&tree, "b").same);
+    }
+
+    #[test]
+    fn whoever_has_something_open_keeps_what_they_have() {
+        let mut tree = numbered(&["a", "b", "c", "folder/", "folder/x", "to-save/"]);
+        let number = |tree: &Tree, path| at(tree, path).unwrap();
+        let olds = ["a", "b", "c", "folder/x"].map(|path| number(&tree, path));
+        for old in olds {
+            open(&mut tree, old, true);
+        }
+        let to_save = number(&tree, "to-save");
+        let new = tree.add(to_save, "new", EntryKind::File { size: 0 }, FILE);
+        for grown in &olds[1..3] {
+            tree.get_mut(*grown).unwrap().kind = EntryKind::File { size: 9 };
+        }
+        // Nobody has begun to read this one.
+        open(&mut tree, olds[2], false);
+        let now = nested(&["b", "c"]);
+        assert!(tree.fill(ROOT, (&now, ROOT), &mut hold, &FATES));
+        // What is not in the place yet is shown, and what is gone is not.
+        assert_eq!(paths(&tree), ["b", "c", "to-save", "to-save/new"]);
+        assert_eq!(at(&tree, "to-save/new"), new);
+        let sizes = olds.map(|old| tree.get(old).unwrap().kind.clone());
+        let is_out = olds.map(|old| tree.path(old).is_none());
+        let size = |size| EntryKind::File { size };
+        assert_eq!(sizes, [size(1), size(9), size(1), size(1)]);
+        assert_eq!(is_out, [true, true, false, true]);
+        assert_ne!(number(&tree, "b"), olds[1]);
+        // As long as it is what it was, whoever reads it goes on.
+        let b = number(&tree, "b");
+        open(&mut tree, b, true);
+        assert!(tree.fill(ROOT, (&now, ROOT), &mut hold, &FATES));
+        assert_eq!(number(&tree, "b"), b);
+        // Or if there is more of it.
+        tree.get_mut(b).unwrap().kind = EntryKind::File { size: 0 };
+        assert!(tree.fill(ROOT, (&now, ROOT), &mut hold, &FATES));
+        assert_eq!(number(&tree, "b"), b);
+    }
+
+    #[test]
+    fn whoever_goes_through_a_place_comes_to_these_folders() {
+        let tree = numbered(&["a/", "a/b/", "a/b/c/", "a/b/x", "a/d/", "e", "f/", "g/"]);
+        let number = |path: &str| at(&tree, path).unwrap();
+        let after = |path: &str, most, among| {
+            let folder = if path.is_empty() { ROOT } else { number(path) };
+            let found = tree.after(folder, most, among, &|held| held.listed != Some(2));
+            let found = found.into_iter().map(|it| tree.path(it).unwrap());
+            found.collect::<Vec<_>>()
+        };
+        // `a/b` is not wanted.
+        assert_eq!(after("", 9, 99), ["a", "a/b/c", "a/d", "f", "g"]);
+        assert_eq!(after("", 2, 99), ["a", "a/b/c"]);
+        assert_eq!(after("", 9, 5), ["a", "a/b/c", "a/d"]);
+        assert_eq!(after("a/b/c", 9, 99), ["a/d", "f", "g"]);
+        assert_eq!(after("a/d", 1, 99), ["f"]);
+        assert_eq!(after("g", 9, 99), [""; 0]);
+        assert_eq!(tree.after(99, 9, 99, &|_| true), [0; 0]);
     }
 
     #[derive(Debug, Clone)]

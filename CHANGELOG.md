@@ -5,6 +5,12 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- See a place at once with `mux mount`, however much lies in it: a folder is
+  listed when somebody looks into it. 1,110 folders on a server 20 ms away
+  are mounted in 0.06 seconds instead of 1.6. What others change in the place
+  is seen while it is mounted, and a mount goes on when the place cannot be
+  reached for a while. A link that leads out of the mount no longer keeps the
+  rest from being mounted (#253).
 - List Google Drive, OneDrive, Dropbox and WebDAV many folders at a time, as
   SSH is listed. A copy or a sync of a place with many folders begins sooner:
   1,110 folders on a server 20 ms away took 31 seconds to list, and take 2

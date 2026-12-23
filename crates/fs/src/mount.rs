@@ -1,12 +1,14 @@
-//! A place as a file system of this machine. Bytes are read on demand, and
-//! nothing can be changed through it, unless it is given a [`Keeper`] that
+//! A place as a file system of this machine. A folder is looked into when
+//! somebody wants to see what lies in it, and bytes are read on demand.
+//! Nothing can be changed through it, unless it is given a [`Keeper`] that
 //! does it.
 //!
-//! What is there and what is done to it is in `files`. Here the requests of
-//! the system are read, and answered.
+//! What is there and what is done to it is in `files`, and how that is found
+//! out in `looks`. Here the requests of the system are read, and answered.
 
 mod ahead;
 mod files;
+mod looks;
 
 use files::{Done, Facts, Files, Kind};
 use fuser::{
@@ -15,18 +17,16 @@ use fuser::{
     RenameFlags, ReplyAttr, ReplyCreate, ReplyData, ReplyDirectory, ReplyEmpty, ReplyEntry,
     ReplyOpen, ReplyStatfs, ReplyWrite, Request, TimeOrNow, WriteFlags,
 };
-use model::artifact::{EntryKind, Tree};
 use model::draft::Moment;
-use model::keeper::Keeper;
-use model::listing::nested::{Leads, Nested};
-use model::place::Source;
+use model::keeper::{Keeper, Looker, Shown};
+use model::listing::nested::Nested;
 use std::ffi::OsStr;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::{Context, Waker};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{fmt, io};
 use tokio::runtime::Handle;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Notify, RwLock};
@@ -92,31 +92,28 @@ fn sort(kind: Kind) -> FileType {
     }
 }
 
-/// Refuses a link that leads out of the mount.
-fn stay_inside(nested: &Nested) -> io::Result<()> {
-    for (i, entry) in nested.tree().entries().iter().enumerate() {
-        // A link that leads nowhere cannot lead out.
-        if let EntryKind::Symlink { target } = &entry.kind
-            && nested
-                .holder(i)
-                .is_none_or(|from| nested.walk(from, target) == Leads::Out)
-        {
-            return Err(io::Error::other(format!(
-                "Link {:?} leaves the mount or follows too many links. Fix it before mounting.",
-                entry.path
-            )));
-        }
+/// What is mounted.
+pub struct Mounted {
+    /// What there is to begin with: all of the place, or what lies in its
+    /// top folder if there is a `looker`.
+    pub shown: Shown,
+    /// What looks into its folders, each when somebody wants to see what
+    /// lies in it. Without it the place is taken to stay as it is.
+    pub looker: Option<Arc<dyn Looker>>,
+    /// What does to the place what is done in the mount. Without it nothing
+    /// can be changed.
+    pub keeper: Option<Arc<dyn Keeper>>,
+}
+
+impl fmt::Debug for Mounted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.shown.fmt(f)
     }
-    Ok(())
 }
 
 impl View {
-    fn new(
-        tree: Arc<Tree>,
-        source: &Arc<dyn Source>,
-        keeper: Option<Arc<dyn Keeper>>,
-        done: Arc<Notify>,
-    ) -> io::Result<Self> {
+    fn new(mounted: Mounted, done: Arc<Notify>) -> io::Result<Self> {
+        let Shown { tree, source, .. } = mounted.shown;
         if tree.is_file() || !source.capabilities().random_access {
             return Err(io::Error::other(
                 "Mount a folder that supports range reads. Use cp for a single file.",
@@ -124,9 +121,9 @@ impl View {
         }
         let nested = Nested::of(tree)
             .ok_or_else(|| io::Error::other("Source directory is missing. Rescan the source."))?;
-        stay_inside(&nested)?;
+        let files = Files::new(&nested, &source, mounted.looker, mounted.keeper);
         Ok(Self {
-            files: Arc::new(Files::new(&nested, source, keeper)),
+            files: Arc::new(files),
             runtime: Handle::current(),
             doing: Arc::default(),
             done,
@@ -193,27 +190,40 @@ fn end(reply: ReplyEmpty, done: Done<()>) {
 }
 
 impl Filesystem for View {
+    /// A file that others have changed is not read from what the system still
+    /// has of it, also by whoever has had it open since before.
+    #[cfg(target_os = "linux")]
+    fn init(&mut self, _: &Request, config: &mut fuser::KernelConfig) -> io::Result<()> {
+        // A system that does not know this looks when a file is opened.
+        let _ = config.add_capabilities(fuser::InitFlags::FUSE_AUTO_INVAL_DATA);
+        Ok(())
+    }
+
     fn destroy(&self) {
         self.done.notify_one();
     }
 
     fn lookup(&self, req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
-        let found = number(parent).and_then(|folder| {
-            // Nothing is there under a name that is no text.
-            let name = name.to_str().ok_or(Errno::ENOENT)?;
-            self.files.find(folder, name)
+        let (files, name, asker) = (self.files.clone(), name.to_owned(), Asker::of(req));
+        self.later(async move {
+            let found = async {
+                // Nothing is there under a name that is no text.
+                let name = name.to_str().ok_or(Errno::ENOENT)?;
+                files.find_now(number(parent)?, name).await
+            };
+            enter(reply, found.await, files.changes(), asker);
         });
-        enter(reply, found, self.files.changes(), Asker::of(req));
     }
 
     fn getattr(&self, req: &Request, ino: INodeNo, _: Option<FileHandle>, reply: ReplyAttr) {
-        match number(ino).and_then(|number| self.files.facts(number)) {
-            Ok(facts) => reply.attr(
-                &TTL,
-                &attributes(facts, self.files.changes(), Asker::of(req)),
-            ),
-            Err(error) => reply.error(error),
-        }
+        let (files, asker) = (self.files.clone(), Asker::of(req));
+        self.later(async move {
+            let facts = async { files.facts_now(number(ino)?).await };
+            match facts.await {
+                Ok(facts) => reply.attr(&TTL, &attributes(facts, files.changes(), asker)),
+                Err(error) => reply.error(error),
+            }
+        });
     }
 
     fn setattr(
@@ -477,10 +487,14 @@ impl Filesystem for View {
     }
 
     fn opendir(&self, _: &Request, ino: INodeNo, _: OpenFlags, reply: ReplyOpen) {
-        match number(ino).and_then(|folder| self.files.open_folder(folder)) {
-            Ok(handle) => reply.opened(FileHandle(handle), FopenFlags::empty()),
-            Err(error) => reply.error(error),
-        }
+        let files = self.files.clone();
+        self.later(async move {
+            let opened = async { files.open_folder(number(ino)?).await };
+            match opened.await {
+                Ok(handle) => reply.opened(FileHandle(handle), FopenFlags::empty()),
+                Err(error) => reply.error(error),
+            }
+        });
     }
 
     fn readdir(
@@ -560,28 +574,25 @@ pub fn mount_point(at: &Path) -> io::Result<PathBuf> {
 }
 
 /// Mounts a directory until the user unmounts it or interrupts mux.
-/// The callback runs after the OS has accepted the mount. What is changed
-/// in it is changed in the place by `keeper`, if there is one.
+/// The callback runs after the OS has accepted the mount.
 ///
 /// # Errors
 ///
 /// Returns an error if the folder is unsuitable or FUSE cannot mount it.
 pub async fn serve(
-    tree: Arc<Tree>,
-    source: Arc<dyn Source>,
-    keeper: Option<Arc<dyn Keeper>>,
+    mounted: Mounted,
     at: &Path,
     allow_other: bool,
     ready: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let at = mount_point(at)?;
     let done = Arc::new(Notify::new());
-    let access = if keeper.is_some() {
+    let access = if mounted.keeper.is_some() {
         MountOption::RW
     } else {
         MountOption::RO
     };
-    let view = View::new(tree, &source, keeper, done.clone())?;
+    let view = View::new(mounted, done.clone())?;
     let (files, doing) = (view.files.clone(), view.doing.clone());
     let mut config = Config::default();
     if allow_other {

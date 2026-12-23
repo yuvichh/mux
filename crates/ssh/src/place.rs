@@ -92,6 +92,23 @@ impl Machine {
         crate::Remote::over_filtered(session, &self.host, path, selection).await
     }
 
+    /// Looks at what lies in one folder, `inside` in the folder at `root`
+    /// there, and in none of the folders in it. Those are found as if they
+    /// were empty. What is found is in a tree of the folder at `root`, in
+    /// which it has the number that is given with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if nothing is there, if that is no folder, or if it
+    /// cannot be listed.
+    pub async fn look_into(
+        &self,
+        root: &str,
+        inside: &str,
+    ) -> Result<(crate::Remote, usize), Failure> {
+        crate::Remote::look_into(self.session.clone(), &self.host, root, inside).await
+    }
+
     /// Whether a folder is at `path` there. `None` if nothing is. A path
     /// that does not begin with `/` is read from the home folder, and an
     /// empty one is the home folder.

@@ -422,6 +422,50 @@ async fn no_folder_is_opened_that_lies_too_deep() {
 }
 
 #[tokio::test]
+async fn one_folder_is_looked_into_and_none_of_those_in_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("root");
+    std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+    for path in ["x", "a/x", "a/b/x", "a/b/c/x", "a/b/y.mux-part"] {
+        std::fs::write(root.join(path), path).unwrap();
+    }
+    std::os::unix::fs::symlink("../../x", root.join("a/b/inside")).unwrap();
+    std::os::unix::fs::symlink("../../../x", root.join("a/b/outside")).unwrap();
+    std::os::unix::fs::symlink("a", root.join("link")).unwrap();
+    let (session, seen) = served(Manner::default()).await;
+    let session = session.unwrap();
+    let look = async |inside: &str| {
+        let root = root.to_str().unwrap();
+        let looked = Remote::look_into(session.clone(), "host", root, inside).await?;
+        let paths: Vec<_> = looked.0.describe().await?.entries.into_iter().collect();
+        let paths = paths.into_iter().map(|(entry, _)| entry.path);
+        Ok::<_, Failure>((paths.collect::<Vec<_>>(), looked))
+    };
+    let (paths, (_, folder)) = look("").await.unwrap();
+    assert_eq!(
+        (paths, folder),
+        (["", "a", "link", "x"].map(String::from).to_vec(), 0)
+    );
+    let (paths, (found, folder)) = look("a/b").await.unwrap();
+    let expected = ["", "a", "a/b", "a/b/c", "a/b/inside", "a/b/x"];
+    assert_eq!((paths, folder), (expected.map(String::from).to_vec(), 2));
+    assert_eq!(found.read(5, 0, 5).await.unwrap(), b"a/b/x");
+    assert_eq!(seen.folders.load(Ordering::Relaxed), 2);
+    // Of the folder itself it is known what is recorded of it.
+    let described = found.describe().await.unwrap();
+    assert!(described.entries[2].1.modified.is_some());
+    for (inside, is_absent) in [("a/none", true), ("a/x", false), ("link", false)] {
+        let failure = look(inside).await.unwrap_err();
+        let is_as_expected = match failure {
+            Failure::Absent(_) => is_absent,
+            Failure::Changed(_) => !is_absent,
+            _ => false,
+        };
+        assert!(is_as_expected, "{inside}: {failure}");
+    }
+}
+
+#[tokio::test]
 async fn a_file_is_a_place_by_itself() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("notes.txt");
