@@ -331,7 +331,16 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
             let from = from.trim_start_matches('/').split_once('/').unwrap().1;
             let old = state.objects.lock().unwrap().get(from).cloned().unwrap();
             state.put(key, old.bytes, old.kept);
-            Answer {status:"200 OK",headers:vec![],body:format!("<CopyObjectResult><LastModified>{LISTED}</LastModified><ETag>copy</ETag></CopyObjectResult>").into_bytes()}
+            let tag = state.objects.lock().unwrap()[key].tag.clone();
+            let body = format!(
+                "<CopyObjectResult><LastModified>{LISTED}</LastModified><ETag>{tag}</ETag>\
+                 </CopyObjectResult>"
+            );
+            Answer {
+                status: "200 OK",
+                headers: vec![],
+                body: body.into_bytes(),
+            }
         }
         (Some(key), ..) if method == "DELETE" && !query.contains("uploadId") => {
             state.objects.lock().unwrap().remove(key);

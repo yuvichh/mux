@@ -61,6 +61,7 @@ def after (step : Step) (s d : Option (Thing C M)) : Option (Thing C M) :=
   | Step.Add => s
   | Step.Replace => s
   | Step.Remove => none
+  | Step.Move => s
   | Step.Touch =>
     match s, d with
     | some s, some d => some { d with manner := s.manner }
@@ -69,6 +70,17 @@ def after (step : Step) (s d : Option (Thing C M)) : Option (Thing C M) :=
 /-- `decide` cannot fail. -/
 theorem mirror.step.decide.total (pair : Pair) (remove : Bool) :
     ∃ step, mirror.step.decide pair remove = ok step := by
+  unfold mirror.step.decide mirror.step.same_kind mirror.step.is_directory
+  cases pair with
+  | OnlySource => simp
+  | OnlyDestination => cases remove <;> simp
+  | Both source destination same_content same_manner =>
+    cases source <;> cases destination <;> cases same_content <;> cases same_manner <;>
+      cases remove <;> simp
+
+/-- `decide` never moves anything: it knows of one path only. -/
+theorem mirror.step.decide.never_moves (pair : Pair) (remove : Bool) :
+    mirror.step.decide pair remove ≠ ok Step.Move := by
   unfold mirror.step.decide mirror.step.same_kind mirror.step.is_directory
   cases pair with
   | OnlySource => simp

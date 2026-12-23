@@ -491,6 +491,7 @@ impl Source for Pulled {
         Capabilities {
             random_access: self.parts,
             multiplexed: false,
+            near: false,
         }
     }
 

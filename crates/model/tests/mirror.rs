@@ -2,9 +2,12 @@
 //! a plain model: a map from each path to what is there.
 
 use model::artifact::{
-    Entry, EntryKind, EntryMetadata, MIN_CHUNK_SIZE, PERMISSION_BITS, Timestamp, Tree,
+    Entry, EntryKind, EntryMetadata, FileDigest, HardLink, MIN_CHUNK_SIZE, PERMISSION_BITS,
+    Timestamp, Tree,
 };
+use model::mirror::pair::Updates;
 use model::mirror::{Plan, Step, plan};
+use model::place::Precision;
 use proptest::collection::vec;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -108,7 +111,8 @@ fn paths(plan: &Plan, source: &Tree, destination: &Tree) -> Vec<String> {
             let ours = path(source, planned.source);
             let theirs = path(destination, planned.destination);
             if let (Some(ours), Some(theirs)) = (&ours, &theirs) {
-                assert_eq!(ours, theirs, "two paths were paired");
+                let is_one = ours == theirs;
+                assert_eq!(is_one, planned.step != Step::Move, "two paths were paired");
             }
             ours.or(theirs).expect("a step is about a path")
         })
@@ -120,7 +124,8 @@ fn carried_out(plan: &Plan, paths: &[String], source: &Map, destination: &Map) -
     let mut after = destination.clone();
     for (planned, path) in plan.steps.iter().zip(paths) {
         match planned.step {
-            Step::Keep | Step::Blocked => {}
+            // What is moved is moved before anything else is done.
+            Step::Keep | Step::Blocked | Step::Move => {}
             Step::Add | Step::Replace => {
                 after.insert(path.clone(), source[path].clone());
             }
@@ -131,6 +136,24 @@ fn carried_out(plan: &Plan, paths: &[String], source: &Map, destination: &Map) -
                 after.remove(path);
             }
         }
+    }
+    after
+}
+
+/// Moves what the plan moves. Nothing may be where a file goes, and it has to
+/// be able to go there.
+fn moved(plan: &Plan, source: &Tree, destination: &Tree, there: &Map) -> Map {
+    let mut after = there.clone();
+    for step in plan.steps.iter().filter(|step| step.step == Step::Move) {
+        let to = &source.entries()[step.source.unwrap()].path;
+        let from = &destination.entries()[step.destination.unwrap()].path;
+        for (end, _) in to.match_indices('/') {
+            let above = after.get(&to[..end]);
+            assert!(above.is_none_or(|(kind, _)| *kind == EntryKind::Directory));
+        }
+        let mut file = after.remove(from).expect("a file is moved once");
+        file.1.mode = source.metadata(step.source.unwrap()).unwrap().mode;
+        assert_eq!(after.insert(to.clone(), file), None);
     }
     after
 }
@@ -215,6 +238,57 @@ proptest! {
             prop_assert!(matches!(step.step, Step::Keep | Step::Blocked), "{:?}", step);
         }
         prop_assert_eq!(again.count(Step::Blocked), planned.count(Step::Blocked));
+    }
+
+    /// Moving what may have been moved comes to the same as adding and
+    /// removing it, if it holds the same. Nothing is left to be sent that
+    /// is there with the same size and time and is to go.
+    #[test]
+    fn what_was_moved_is_moved(source in tree(), destination in tree()) {
+        let (ours, theirs) = (tree_of(&source), tree_of(&destination));
+        let mut planned = plan(&ours, Some(&theirs), true);
+        let (added, removed) = (planned.count(Step::Add), planned.count(Step::Remove));
+        let found = planned.perhaps_moved(&ours, &theirs, Precision::Seconds);
+        planned.move_instead(&found);
+        prop_assert_eq!(planned.count(Step::Move), found.len());
+        prop_assert_eq!(planned.count(Step::Add) + found.len(), added);
+        prop_assert_eq!(planned.count(Step::Remove) + found.len(), removed);
+
+        let after = moved(&planned, &ours, &theirs, &destination);
+        let paths = paths(&planned, &ours, &theirs);
+        prop_assert_eq!(carried_out(&planned, &paths, &source, &after), source);
+    }
+
+    /// Of two folders that were compared by their digests it is known what was
+    /// moved, whatever the times say.
+    #[test]
+    fn what_was_moved_is_known_by_its_digest(source in tree(), destination in tree()) {
+        // What a file holds is its size here.
+        let digests = |map: &Map| -> BTreeMap<String, FileDigest> {
+            let files = map.iter().filter_map(|(path, (kind, _))| match kind {
+                EntryKind::File { size } => {
+                    let digest = FileDigest::Sha256([u8::try_from(*size).unwrap(); 32]);
+                    Some((path.clone(), digest))
+                }
+                _ => None,
+            });
+            files.collect()
+        };
+        let (ours, theirs) = (tree_of(&source), tree_of(&destination));
+        let updates = Updates {
+            files: digests(&source),
+            replace: BTreeMap::new(),
+            remove: digests(&destination),
+        };
+        let mut planned = plan(&ours, Some(&theirs), true);
+        let found = planned.surely_moved(&ours, &theirs, &updates);
+        prop_assert!(found.len() >= planned.perhaps_moved(&ours, &theirs, Precision::Seconds).len());
+        planned.move_instead(&found);
+        for step in planned.steps.iter().filter(|step| step.step == Step::Move) {
+            let (new, old) = (step.source.unwrap(), step.destination.unwrap());
+            prop_assert_eq!(ours.entries()[new].size(), theirs.entries()[old].size());
+        }
+        moved(&planned, &ours, &theirs, &destination);
     }
 
     /// With nothing at the destination, everything is added, and the bytes
@@ -412,4 +486,82 @@ fn compare_modes_handle_size_only_update_ignore_existing_and_checksum() {
     assert_eq!(candidates, vec![(0, 0, 0)]);
     planned.apply_checksums(&older, &newer_same_size, &[(0, true)], true);
     assert_eq!(planned.steps[0].step, Step::Keep);
+}
+
+/// A folder of files with a time and as many bytes as the number says.
+fn files(all: &[(&str, u64, i64)]) -> Tree {
+    let mut map = Map::from([(String::new(), directory(0o755, 1))]);
+    for &(path, size, seconds) in all {
+        for (end, _) in path.match_indices('/') {
+            map.insert(path[..end].to_owned(), directory(0o755, 1));
+        }
+        let modified = Some(Timestamp { seconds, nanos: 0 });
+        let mode = 0o644;
+        let file = (EntryKind::File { size }, EntryMetadata { mode, modified });
+        map.insert(path.to_owned(), file);
+    }
+    tree_of(&map)
+}
+
+/// Where each file that is moved comes from and goes to.
+fn moves(source: &Tree, destination: &Tree) -> Vec<(String, String)> {
+    let mut planned = plan(source, Some(destination), true);
+    let found = planned.perhaps_moved(source, destination, Precision::Seconds);
+    planned.move_instead(&found);
+    let steps = planned.steps.iter().filter(|step| step.step == Step::Move);
+    let path = |tree: &Tree, entry: Option<usize>| tree.entries()[entry.unwrap()].path.clone();
+    steps
+        .map(|step| {
+            (
+                path(destination, step.destination),
+                path(source, step.source),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_file_that_kept_its_name_goes_before_one_that_did_not() {
+    let pairs = |all: &[(&str, &str)]| -> Vec<(String, String)> {
+        let all = all.iter();
+        all.map(|&(a, b)| (a.to_owned(), b.to_owned())).collect()
+    };
+    // All of these look alike.
+    let there = files(&[("old/a", 5, 9), ("old/b", 5, 9), ("old/c", 5, 9)]);
+    let here = files(&[("new/b", 5, 9), ("new/c", 5, 9), ("new/d", 5, 9)]);
+    assert_eq!(
+        moves(&here, &there),
+        pairs(&[("old/b", "new/b"), ("old/c", "new/c"), ("old/a", "new/d")])
+    );
+    // One that is left where it is, is not taken from there.
+    let here = files(&[("new/a", 5, 9), ("old/a", 5, 9), ("old/b", 5, 9)]);
+    assert_eq!(moves(&here, &there), pairs(&[("old/c", "new/a")]));
+    // Another size, another time and no bytes at all.
+    let here = files(&[("a", 6, 9), ("b", 5, 8), ("c", 0, 9)]);
+    let there = files(&[("d", 5, 9), ("e", 0, 9)]);
+    assert_eq!(moves(&here, &there), []);
+}
+
+#[test]
+fn a_file_is_not_moved_onto_one_whose_name_differs_only_in_its_letters() {
+    // Where `a` and `A` are one name, `A` still stands there.
+    let there = files(&[("A", 7, 1), ("b", 5, 9)]);
+    assert_eq!(moves(&files(&[("a", 5, 9)]), &there), []);
+    // The file itself does not stand in its own way.
+    let there = files(&[("Photo.JPG", 5, 9)]);
+    let expected = [("Photo.JPG".to_owned(), "photo.jpg".to_owned())];
+    assert_eq!(moves(&files(&[("photo.jpg", 5, 9)]), &there), expected);
+}
+
+#[test]
+fn a_file_that_shares_its_bytes_with_another_name_is_not_moved() {
+    let there = files(&[("old", 5, 9)]);
+    let here = files(&[("a", 5, 9), ("b", 5, 9)]);
+    assert_eq!(moves(&here, &there).len(), 1);
+    let links = vec![HardLink {
+        alias: 2,
+        target: 1,
+    }];
+    let linked = here.with_hard_links(links).unwrap();
+    assert_eq!(moves(&linked, &there), []);
 }

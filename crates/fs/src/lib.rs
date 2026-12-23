@@ -42,7 +42,7 @@ pub use index::{
     Indexed, Scanned, as_kept, as_kept_under, index, index_filtered, measure, measure_filtered,
     scan, scan_filtered,
 };
-pub use trash::{Trash, remove, touch};
+pub use trash::{Trash, move_file, remove, touch};
 
 use model::location::Protocol;
 use std::path::{Path, PathBuf};

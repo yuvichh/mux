@@ -654,6 +654,31 @@ itself, three times each, the middle value:
 Reading 16 files at a time takes memory: `mux check` of 16 files of 48 MiB
 against a bucket held 41 MiB at most, where it held 11.
 
+### Files that were moved
+
+2026-12-23, the same machine. A folder with one file of 256 MiB and 300 small
+ones was renamed and synced again with `--delete`. That sent all of it and
+removed what was there. Now the files are compared where they are, and moved.
+20 ms away with 1 Gbit/s, two or three times each, the mean; the bucket is
+`rclone serve s3`, and `rclone` is 1.76.1 with `--track-renames`:
+
+| Destination | sent again | moved | rclone |
+| --- | --- | --- | --- |
+| a machine over SSH | 127 s | 6.4 s | |
+| a bucket | 46.8 s | 4.4 s | 5.1 s |
+| a folder in memory, no delay | 126 ms | 199 ms | 691 ms |
+
+Over SSH 3.4 of the seconds go into finding out that the files are the same. A
+move first took four round trips, one after another: is the file still as it
+was, is nothing at the new path, both once more in the function that renames,
+and the renaming. It takes two now, as both paths are looked at together, and
+the whole went from 9.2 s to 6.0 s.
+
+What did not get faster is the folder in memory: two files are read where one was
+read and written. On a disk it is the other way round, as what was written is read
+again to check it. One renamed file of 2 GiB on an Apple M4 with APFS, three
+times each, the middle value: 3.6 s sent again, 2.5 s moved.
+
 ## Serving a folder
 
 2026-12-23, an Apple M4, macOS 26.7, everything on loopback and in the page

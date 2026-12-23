@@ -2,17 +2,16 @@
 //! objects before writing. Remove extras only after all transfers succeed.
 
 use super::{
-    Error, Input, Looked, Options, SourceOfSync, Synced, all_of, has_chunks, now, to_bring,
+    Error, Input, Looked, Options, SourceOfSync, Synced, all_of, has_chunks, moves, now, to_bring,
 };
 use crate::artifact::{DEFAULT_CHUNK_SIZE, DigestKind, EntryKind, FileDigest, Tree};
 #[cfg(feature = "cloud")]
 use crate::cloud::{self, Store, Stored};
 use crate::engine;
 use crate::filter::{Rules, Selection};
+use crate::mirror::pairing;
 use crate::mirror::{self, Compare, Match, Step};
-#[cfg(feature = "cloud")]
-use crate::place::Precision;
-use crate::place::{Failure, Observer, Said};
+use crate::place::{Failure, Observer, Precision, Said};
 #[cfg(feature = "ssh")]
 use crate::ssh::{self, Machine, RemoteFolder};
 use std::collections::BTreeMap;
@@ -167,7 +166,7 @@ impl Destination {
     }
 
     /// What the destination says of a file without its being read.
-    fn said(&self, tree: &Tree, file: usize) -> Said {
+    pub(super) fn said(&self, tree: &Tree, file: usize) -> Said {
         match &self.backend {
             #[cfg(feature = "cloud")]
             Backend::Cloud { inventory, .. } => inventory.said(&tree.entries()[file].path),
@@ -201,7 +200,66 @@ impl Destination {
         }
     }
 
-    async fn read_chunk(
+    /// How finely it keeps the time of a file.
+    pub(super) fn precision(&self) -> Precision {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { inventory, .. } => inventory.precision(),
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { .. } => Precision::Seconds,
+        }
+    }
+
+    /// As [`Self::digest`], of a file that is not fetched if it is large.
+    pub(super) async fn digest_at_hand(
+        &self,
+        kind: DigestKind,
+        tree: &Tree,
+        file: usize,
+    ) -> Result<Option<FileDigest>, Failure> {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { .. } => {
+                if !pairing::may_read(false, tree.entries()[file].size()) {
+                    return Ok(None);
+                }
+                self.digest(kind, tree, file).await.map(Some)
+            }
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { inventory, .. } => {
+                let Some(source) = inventory.source() else {
+                    return Ok(None);
+                };
+                (engine::inspect::side_at_hand(source, tree, &[], file).read)(kind).await
+            }
+        }
+    }
+
+    /// Makes a folder that files are moved into.
+    pub(super) async fn make_folder(&self, path: &str) -> Result<(), Failure> {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { inventory, .. } => inventory.make_folder(path).await,
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { inventory, .. } => inventory.make_folder(path).await,
+        }
+    }
+
+    /// Moves a file to a path where nothing is. Gives what tells its version
+    /// from another, if that is said.
+    pub(super) async fn move_file(&self, from: &str, to: &str) -> Result<Option<Vec<u8>>, Failure> {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { inventory, .. } => inventory.move_file(from, to).await,
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { inventory, .. } => {
+                inventory.move_file(from, to).await?;
+                Ok(None)
+            }
+        }
+    }
+
+    pub(super) async fn read_chunk(
         &self,
         tree: &Tree,
         file: usize,
@@ -336,6 +394,7 @@ impl Input<'_> {
         if let Some(why) = synced.looked.stopped(options.force) {
             return Err(Error::Stopped(why));
         }
+        synced.validators = moves::move_there(to, &synced.looked).await?;
         if options.trash {
             synced.trash = back_up(to, &synced.looked, backup, &options.suffix).await?;
         }
@@ -368,7 +427,7 @@ impl Input<'_> {
                         .bring(picked, name, open, limits, observer, force_replace)
                         .await?;
                     if let Some(place) = made.get() {
-                        synced.validators = place.validators().into_iter().collect();
+                        synced.validators.extend(place.validators());
                     }
                     copied
                 }
@@ -454,6 +513,10 @@ impl Input<'_> {
         }
         self.select(&mut plan, &wanted, was.as_ref(), &to.excluded)
             .await?;
+        if let Some(was) = &was {
+            let source = (&wanted, source_plan.as_ref());
+            self.recognise_there(&mut plan, source, was, to).await?;
+        }
         let looked = Looked {
             skipped_acls: 0,
             plan,

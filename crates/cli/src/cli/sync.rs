@@ -14,9 +14,9 @@ use mux::Location;
 use mux::artifact::Tree;
 use mux::engine;
 use mux::filter::{Rules, Selection};
-use mux::mirror::Step;
 use mux::mirror::pair::Policy;
 use mux::mirror::reconcile::Conflict;
+use mux::mirror::{Plan, Step};
 use mux::place::Source;
 use mux::sync::{Input, Looked, Options};
 use std::borrow::Cow;
@@ -339,7 +339,7 @@ async fn from_source(
         args,
         json,
         &destination,
-        Input::places(&sources),
+        Input::places(&sources).moves(args.vault.is_none()),
         &protected,
     )
     .await?;
@@ -667,6 +667,7 @@ fn word(step: Step) -> &'static str {
         Step::Replace => "replace",
         Step::Touch => "touch",
         Step::Remove => "remove",
+        Step::Move => "move",
         Step::Blocked => "blocked",
     }
 }
@@ -678,29 +679,36 @@ fn path_of(tree: Option<&Tree>, entry: Option<usize>) -> Option<&str> {
 
 fn say_steps(vault: Option<&Vault>, json: bool, looked: &Looked) {
     let (plan, wanted, was) = (&looked.plan, &looked.wanted, looked.was.as_ref());
-    let mut steps = Vec::new();
-    for planned in &plan.steps {
-        if planned.step == Step::Keep {
-            continue;
-        }
-        let path =
-            path_of(Some(wanted), planned.source).or_else(|| path_of(was, planned.destination));
+    let known_as = |path| {
         // The root has no path of its own.
         let path = match path {
             None | Some("") => ".",
             Some(path) => path,
         };
-        let known_as = vault.and_then(|vault| vault.plain(path));
-        let path = known_as.map_or(Cow::Borrowed(path), Cow::Owned);
-        steps.push((path, word(planned.step)));
+        let readable = vault.and_then(|vault| vault.plain(path));
+        readable.map_or(Cow::Borrowed(path), Cow::Owned)
+    };
+    let mut steps = Vec::new();
+    for planned in &plan.steps {
+        if planned.step == Step::Keep {
+            continue;
+        }
+        let old = path_of(was, planned.destination);
+        let path = path_of(Some(wanted), planned.source).or(old);
+        let from = (planned.step == Step::Move).then(|| known_as(old));
+        steps.push((known_as(path), word(planned.step), from));
     }
     if vault.is_some() {
         // They are in the order of the encrypted names.
         steps.sort();
     }
-    for (path, step) in steps {
+    for (path, step, from) in steps {
+        let from = from.as_deref();
         if json {
-            tell::say(&Line::Step { step, path: &path });
+            let path = &path;
+            tell::say(&Line::Step { step, path, from });
+        } else if let Some(from) = from {
+            println!("{step}\t{path}\tfrom {from}");
         } else {
             println!("{step}\t{path}");
         }
@@ -728,6 +736,35 @@ fn say_excluded(args: &Args, json: bool, looked: &Looked) {
     );
 }
 
+/// The counts of a plan for a person, as what was done or as what would be.
+fn in_all(plan: &Plan, bytes: u64, told: Told<'_>) -> String {
+    let words = match told {
+        Told::Done { .. } => ["added", "replaced", "moved", "touched", "removed"],
+        Told::Planned => ["would add", "replace", "move", "touch", "remove"],
+    };
+    let transfer = match told {
+        Told::Done { fetched, kept, .. } => {
+            format!("{} fetched, {} reused", ui::bytes(fetched), ui::bytes(kept))
+        }
+        Told::Planned => format!("{} to bring", ui::bytes(bytes)),
+    };
+    let steps = [
+        Step::Add,
+        Step::Replace,
+        Step::Move,
+        Step::Touch,
+        Step::Remove,
+    ];
+    let mut counts = words
+        .iter()
+        .zip(steps)
+        .map(|(word, step)| format!("{word} {}", plan.count(step)));
+    let last = counts.next_back().unwrap_or_default();
+    let counts = counts.collect::<Vec<_>>().join(", ");
+    let kept = plan.count(Step::Keep);
+    format!("{counts} and {last}, and kept {kept}  ({transfer})")
+}
+
 /// Says what there was to do: a line for each path where there was
 /// something, and then how much of each.
 fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
@@ -741,7 +778,8 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
     if json {
         let (source, destination) = (args.source.as_str(), args.destination.as_str());
         let (add, replace, touch) = (count(Step::Add), count(Step::Replace), count(Step::Touch));
-        let (remove, keep) = (count(Step::Remove), count(Step::Keep));
+        let (remove, moved) = (count(Step::Remove), count(Step::Move));
+        let keep = count(Step::Keep);
         let blocked = count(Step::Blocked);
         tell::say(&match told {
             Told::Done {
@@ -755,6 +793,7 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
                 destination,
                 add,
                 replace,
+                moved,
                 touch,
                 remove,
                 keep,
@@ -771,6 +810,7 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
                 destination,
                 add,
                 replace,
+                moved,
                 touch,
                 remove,
                 keep,
@@ -794,29 +834,7 @@ fn say(args: &Args, json: bool, looked: &Looked, told: Told<'_>) {
         eprintln!("nothing to do: {} already matches", args.destination);
         return;
     }
-    // The same counts, as what was done or as what would be.
-    let words = match told {
-        Told::Done { .. } => ["added", "replaced", "touched", "removed"],
-        Told::Planned => ["would add", "replace", "touch", "remove"],
-    };
-    let transfer = match told {
-        Told::Done { fetched, kept, .. } => {
-            format!("{} fetched, {} reused", ui::bytes(fetched), ui::bytes(kept))
-        }
-        Told::Planned => format!("{} to bring", ui::bytes(bytes)),
-    };
-    eprintln!(
-        "{} {}, {} {}, {} {} and {} {}, and kept {}  ({transfer})",
-        words[0],
-        count(Step::Add),
-        words[1],
-        count(Step::Replace),
-        words[2],
-        count(Step::Touch),
-        words[3],
-        count(Step::Remove),
-        count(Step::Keep),
-    );
+    eprintln!("{}", in_all(plan, bytes, told));
     match told {
         Told::Done {
             trash: Some(trash), ..
@@ -854,6 +872,7 @@ mod tests {
             Step::Replace,
             Step::Touch,
             Step::Remove,
+            Step::Move,
             Step::Blocked,
         ];
         let said: Vec<&str> = every

@@ -8,14 +8,17 @@
 //!
 //! Nothing here touches a disk. A plan is carried out elsewhere.
 
+mod moves;
 pub mod pair;
+pub mod pairing;
 pub mod reconcile;
 pub mod step;
 
+pub use moves::Moved;
 pub use step::{Kind, Pair, Step};
 
 use crate::artifact::path::precedes;
-use crate::artifact::{Entry, EntryKind, EntryMetadata, Timestamp, Tree};
+use crate::artifact::{Acls, Attributes, Entry, EntryKind, EntryMetadata, Owners, Timestamp, Tree};
 use crate::place::Precision;
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeSet;
@@ -78,7 +81,8 @@ pub struct Planned {
 }
 
 /// What to do so that a destination holds what a source holds: one step for
-/// each path that either of them has, in the order of the paths.
+/// each path that either of them has, in the order of the paths. A file that
+/// is moved has one step for both of its paths, where the new one is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The steps.
@@ -89,18 +93,13 @@ impl Plan {
     /// Stage changed file attributes and ownership on a fresh inode, since the previous
     /// one may also be a backup. Directories are updated after their children.
     pub fn preserve_metadata(&mut self, source: &Tree, destination: &Tree) {
-        let attrs = source.attributes().zip(destination.attributes());
-        let owners = source.owners().zip(destination.owners());
-        let acls = source.acls().zip(destination.acls());
-        if attrs.is_none() && owners.is_none() && acls.is_none() {
+        let Some(kept) = Kept::by(source, destination) else {
             return;
-        }
+        };
         for step in &mut self.steps {
             if matches!(step.step, Step::Keep | Step::Touch)
                 && let (Some(i), Some(j)) = (step.source, step.destination)
-                && (attrs.is_some_and(|(a, b)| !a.matches(i, b, j))
-                    || acls.is_some_and(|(a, b)| a.at(i) != b.at(j))
-                    || owners.is_some_and(|(a, b)| a.at(i) != b.at(j)))
+                && !kept.is_same(i, j)
             {
                 step.step = if source.entries()[i].is_file() {
                     Step::Replace
@@ -293,6 +292,34 @@ impl Plan {
             let manner_ok = !local_manner || of_ours[a].mode == of_theirs[b].mode;
             planned.step = if manner_ok { Step::Keep } else { Step::Touch };
         }
+    }
+}
+
+/// What both of two trees record of their entries besides what every tree
+/// does.
+struct Kept<'a> {
+    attrs: Option<(&'a Attributes, &'a Attributes)>,
+    owners: Option<(&'a Owners, &'a Owners)>,
+    acls: Option<(&'a Acls, &'a Acls)>,
+}
+
+impl<'a> Kept<'a> {
+    /// `None` if there is nothing of the kind.
+    fn by(a: &'a Tree, b: &'a Tree) -> Option<Self> {
+        let kept = Self {
+            attrs: a.attributes().zip(b.attributes()),
+            owners: a.owners().zip(b.owners()),
+            acls: a.acls().zip(b.acls()),
+        };
+        let is_any = kept.attrs.is_some() || kept.owners.is_some() || kept.acls.is_some();
+        is_any.then_some(kept)
+    }
+
+    /// Whether it is the same of entry `i` of the one and `j` of the other.
+    fn is_same(&self, i: usize, j: usize) -> bool {
+        self.attrs.is_none_or(|(a, b)| a.matches(i, b, j))
+            && self.acls.is_none_or(|(a, b)| a.at(i) == b.at(j))
+            && self.owners.is_none_or(|(a, b)| a.at(i) == b.at(j))
     }
 }
 

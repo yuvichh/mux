@@ -476,6 +476,7 @@ mod tests {
             Capabilities {
                 random_access: true,
                 multiplexed: self.0.is_shared,
+                near: false,
             }
         }
 

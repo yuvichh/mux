@@ -588,6 +588,7 @@ impl Source for Broken {
         model::place::Capabilities {
             random_access: true,
             multiplexed: false,
+            near: false,
         }
     }
 

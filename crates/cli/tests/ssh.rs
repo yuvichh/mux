@@ -749,6 +749,67 @@ fn a_large_file_on_another_machine_is_not_fetched_to_be_compared() {
     assert_eq!(has_a_shell, has_none);
 }
 
+/// The other machine says that a file is the one that was moved, and moves it.
+/// A large one is sent if it does not say so.
+#[test]
+fn what_was_moved_in_the_source_is_moved_on_another_machine() {
+    let Some(trial) = Trial::new() else { return };
+    let to = format!("server:{}", trial.path("there").display());
+    trial.site();
+    std::fs::remove_file(trial.path("site/latest")).unwrap();
+    let sync = |more: &[&str]| {
+        let output = trial.mux(&[&["sync", "site", &to, "--delete"], more].concat());
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    let number = |path: &str| {
+        let found = std::fs::metadata(trial.path("there").join(path)).unwrap();
+        std::os::unix::fs::MetadataExt::ino(&found)
+    };
+    let rename = |from: &str, to: &str| {
+        std::fs::rename(trial.path("site").join(from), trial.path("site").join(to)).unwrap();
+        on_the_second(&trial.path("site"));
+    };
+    sync(&[]);
+    let (big, note) = (number("assets/big.bin"), number("assets/note.txt"));
+
+    std::fs::create_dir_all(trial.path("site/a/b")).unwrap();
+    rename("assets/big.bin", "a/b/large.bin");
+    rename("assets/note.txt", "a/note.txt");
+    let steps = [
+        "move\ta/b/large.bin\tfrom assets/big.bin",
+        "move\ta/note.txt\tfrom assets/note.txt",
+    ];
+    let moves = |told: &str| -> Vec<String> {
+        let lines = told.lines().filter(|line| line.starts_with("move"));
+        lines.map(str::to_owned).collect()
+    };
+    let planned = sync(&["--dry-run"]);
+    assert_eq!(moves(&planned), steps);
+    assert_eq!(number("assets/big.bin"), big);
+    assert_eq!(sync(&[]), planned);
+    assert_eq!((number("a/b/large.bin"), number("a/note.txt")), (big, note));
+    assert_same_tree(&trial.path("site"), &trial.path("there"));
+    assert!(!trial.path("there/.mux-trash").exists());
+    assert_eq!(sync(&[]), "");
+
+    // A name that differs only in its letters may be the same name there.
+    rename("a/note.txt", "a/Note.txt");
+    assert_eq!(moves(&sync(&[])), ["move\ta/Note.txt\tfrom a/note.txt"]);
+    assert_eq!(number("a/Note.txt"), note);
+
+    let script = std::fs::read_to_string(trial.path("ssh")).unwrap();
+    std::fs::write(trial.path("ssh"), script.replace("exec sh ;;", "exit 1 ;;")).unwrap();
+    rename("a/b/large.bin", "a/b/big.bin");
+    rename("a/Note.txt", "a/b/Note.txt");
+    let told = sync(&["--no-trash"]);
+    assert_eq!(moves(&told), ["move\ta/b/Note.txt\tfrom a/Note.txt"]);
+    assert!(told.contains("add\ta/b/big.bin\n"), "{told}");
+    assert_ne!(number("a/b/big.bin"), big);
+    let [here, there] = ["site", "there"].map(|at| trial.path(at).join("a/b/big.bin"));
+    assert_eq!(std::fs::read(here).unwrap(), std::fs::read(there).unwrap());
+}
+
 #[test]
 fn ssh_file_management_commands_and_moves_work() {
     let Some(trial) = Trial::new() else { return };

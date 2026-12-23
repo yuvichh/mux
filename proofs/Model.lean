@@ -22,6 +22,7 @@ public import Model.Draft
 public import Model.Fresh
 public import Model.Listing
 public import Model.Mirror
+public import Model.Pairing
 public import Model.Reconcile
 public import Model.Object
 public import Model.Retry

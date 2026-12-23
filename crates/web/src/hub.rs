@@ -278,6 +278,7 @@ impl Source for Snapshot {
         Capabilities {
             random_access: true,
             multiplexed: false,
+            near: false,
         }
     }
 

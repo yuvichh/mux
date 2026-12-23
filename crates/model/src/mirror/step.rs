@@ -56,6 +56,10 @@ pub enum Step {
     Touch,
     /// Take away what the destination has. The source has nothing there.
     Remove,
+    /// Give a file that the destination has the path that the source has it
+    /// under. [`decide`] never says this, as it looks at one path: it is
+    /// found among what is to be added and what is to be removed.
+    Move,
     /// Nothing, though the two differ: the destination has a directory
     /// where the source has something else, and nothing is to be removed.
     /// Putting the source's there would remove what the directory holds.

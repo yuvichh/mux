@@ -59,25 +59,14 @@ impl Trash {
     }
 
     fn paths(&self, relative: &str) -> io::Result<(PathBuf, PathBuf)> {
-        let mut from = self.root.clone();
-        let mut to = self.at.clone();
         if !model::artifact::is_safe_component(&format!("file{}", self.suffix)) {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "Use a filename suffix without separators.",
             ));
         }
-        for part in relative.split('/') {
-            if !model::artifact::is_safe_component(part) {
-                return Err(io::Error::new(
-                    ErrorKind::InvalidInput,
-                    "Give a relative backup path.",
-                ));
-            }
-            from.push(part);
-            to.push(part);
-        }
-        Ok((from, to))
+        let to = below(&self.at, relative)?;
+        Ok((below(&self.root, relative)?, to))
     }
 
     // A previous backup can itself contain links. Check every parent
@@ -86,15 +75,8 @@ impl Trash {
         if let Some(parent) = self.at.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut dir = self.at.clone();
-        ensure_directory(&dir)?;
-        if let Some((parents, _)) = relative.rsplit_once('/') {
-            for part in parents.split('/') {
-                dir.push(part);
-                ensure_directory(&dir)?;
-            }
-        }
-        Ok(())
+        ensure_directory(&self.at)?;
+        ensure_parents(&self.at, relative)
     }
 
     fn with_file_suffix(&self, path: PathBuf) -> PathBuf {
@@ -174,6 +156,68 @@ impl Trash {
         }
         fs_io::copy_independent(&from, &to)
     }
+}
+
+/// Where `relative` is, a path below `root` with `/` between its parts.
+fn below(root: &Path, relative: &str) -> io::Result<PathBuf> {
+    let mut path = root.to_owned();
+    for part in relative.split('/') {
+        if !model::artifact::is_safe_component(part) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                "Give a relative path without `.` or `..`.",
+            ));
+        }
+        path.push(part);
+    }
+    Ok(path)
+}
+
+/// Makes sure that everything between `root` and what is at `relative` is a
+/// directory.
+fn ensure_parents(root: &Path, relative: &str) -> io::Result<()> {
+    let mut dir = root.to_owned();
+    if let Some((parents, _)) = relative.rsplit_once('/') {
+        for part in parents.split('/') {
+            dir.push(part);
+            ensure_directory(&dir)?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves the file at `from` to `to`, where nothing is, and gives it the
+/// permissions `mode`. Both are paths below `root`, with `/` between their
+/// parts. The folders that `to` needs are made.
+///
+/// # Errors
+///
+/// Returns an error if the file is not the one that was found, which had
+/// `size` bytes and was `modified` then, if something is at `to`, or if the
+/// file cannot be moved.
+pub fn move_file(
+    root: &Path,
+    [from, to]: [&str; 2],
+    (size, modified): (u64, Option<Timestamp>),
+    mode: u16,
+) -> io::Result<()> {
+    let (old, new) = (below(root, from)?, below(root, to)?);
+    let there = old.symlink_metadata()?;
+    if !there.is_file() || there.len() != size || fs_io::modified_of(&there) != modified {
+        return Err(io::Error::other(
+            "it changed during the sync. Check it and run the sync again",
+        ));
+    }
+    // Where `a` and `A` are one name, the file is there under both.
+    if new.symlink_metadata().is_ok() && from.to_lowercase() != to.to_lowercase() {
+        return Err(io::Error::new(
+            ErrorKind::AlreadyExists,
+            format!("something was put at {} during the sync", new.display()),
+        ));
+    }
+    ensure_parents(root, to)?;
+    std::fs::rename(&old, &new)?;
+    fs_io::set_mode_at(&new, mode)
 }
 
 /// Takes away what is at `path` for good: a file, a link, or a folder with

@@ -57,6 +57,25 @@ impl Updates {
         self.remove.insert(path.into(), old);
     }
 
+    /// How many files are taken away, and their bytes with them. One whose
+    /// bytes are put under a new path is moved, and not among them.
+    pub fn lost(&self) -> usize {
+        let mut brought: BTreeMap<FileDigest, usize> = BTreeMap::new();
+        for (path, digest) in &self.files {
+            if !self.replace.contains_key(path) {
+                *brought.entry(*digest).or_default() += 1;
+            }
+        }
+        let is_lost = |digest: &&FileDigest| match brought.get_mut(digest) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                false
+            }
+            _ => true,
+        };
+        self.remove.values().filter(is_lost).count()
+    }
+
     /// Restrict an ordinary sync plan to this direction. A digest takes
     /// precedence over size and time. A new name must still be free, and a
     /// scheduled removal must still exist as a file.

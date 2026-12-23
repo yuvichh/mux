@@ -167,6 +167,7 @@ impl Supply for Link {
             random_access: true,
             // Each request is a stream of the one connection to the peer.
             multiplexed: true,
+            near: false,
         }
     }
 }

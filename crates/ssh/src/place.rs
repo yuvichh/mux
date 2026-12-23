@@ -331,6 +331,11 @@ impl Machine {
                 self.host
             )));
         }
+        self.rename_found(from, to).await
+    }
+
+    /// Gives what was found at `from` the path `to`.
+    async fn rename_found(&self, from: &str, to: &str) -> Result<(), Failure> {
         let request = if self.session.greeting().replaces {
             Request::Replace {
                 from: from.as_bytes(),
@@ -1217,6 +1222,7 @@ impl Source for RemoteFolder {
             random_access: true,
             // Every request is a packet of the one connection.
             multiplexed: true,
+            near: false,
         }
     }
 
@@ -1264,6 +1270,7 @@ impl Sink for RemoteFolder {
         Capabilities {
             random_access: true,
             multiplexed: true,
+            near: false,
         }
     }
 

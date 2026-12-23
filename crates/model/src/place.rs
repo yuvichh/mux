@@ -75,6 +75,9 @@ pub struct Capabilities {
     /// the route has room for ([`crate::pace`]), where otherwise it keeps
     /// to a set number. It means nothing without `random_access`.
     pub multiplexed: bool,
+    /// The bytes are on this machine, and no connection carries them when
+    /// they are read.
+    pub near: bool,
 }
 
 /// What is known about a file before any of it has been read, when the

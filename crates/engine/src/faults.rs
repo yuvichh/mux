@@ -263,6 +263,7 @@ impl Supply for Reached {
         Capabilities {
             random_access: !self.made.script.in_order,
             multiplexed: self.made.script.multiplexed,
+            near: false,
         }
     }
 }
@@ -1550,6 +1551,7 @@ impl Source for Watched {
         Capabilities {
             random_access: self.random_access,
             multiplexed: false,
+            near: false,
         }
     }
 

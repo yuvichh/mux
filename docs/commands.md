@@ -1314,6 +1314,7 @@ with a tab between the step and the path. `.` is the destination itself.
 | `replace` | The destination had something else there. |
 | `touch` | It held the same, with other permissions or another time. |
 | `remove` | The source has nothing there. Only with `--delete`. |
+| `move` | The destination had the file under [another path](#files-that-were-moved), which the line ends with: `from` and that path. Only with `--delete`. |
 | `blocked` | The destination has a folder where the source has a file or a link. Without `--delete` nothing is removed, so it is left as it is, and the command ends with 1. |
 
 | Option | Meaning |
@@ -1342,6 +1343,36 @@ with a tab between the step and the path. `.` is the destination itself.
 | `--streams`, `--stall-timeout`, `--bwlimit` | As for `cp`. |
 | `--listen`, `--relay`, `--no-relay`, `--congestion` | How to reach the peers of a ticket, as for `cp`. |
 | `--json` | Write for a program: a `step` line for each step, the lines of the copy, and a `synced` line at the end, or `sync_plan` with `--dry-run`. |
+
+### Files that were moved
+
+```console
+$ mux sync ./photos server:/srv/photos --delete
+remove	2025
+add	old
+move	old/film.mov	from 2025/film.mov
+```
+
+A file that got another name or another folder in the source is moved at the
+destination, in builds after 0.5.0. It is not sent again and not counted as
+removed, and nothing of it goes to the trash. There is nothing to ask for,
+but with `--delete` only: without it nothing is taken from where it is.
+
+Two files are taken for one that was moved if they have the same size, the same
+time and the same bytes. The bytes are compared by their digests, which are
+worked out where the file is. A file on this machine is read, a machine reached
+by SSH [is asked](#digests-over-ssh), and a bucket or a drive
+[says it](#digests). No file of more than 1 MiB is fetched to find out. One is
+sent again if
+
+- the machine allows only SFTP, or the store does not say a digest. A bucket
+  does not for an object that was sent in parts, and WebDAV and Azure never do.
+- the destination keeps no times, as [WebDAV](#webdav), or is
+  [encrypted](#encrypted-places).
+- it shares its bytes with another name, and hard links are kept.
+
+With `--two-way --delete` it is known what every file holds, and what was moved
+in one folder is moved in the other.
 
 ### Keep a destination in sync
 
@@ -1456,7 +1487,8 @@ sync leaves the last comparison unchanged.
   removed by `mux`. Delete it when it is not wanted, or pass `--no-trash`.
 - **A sync that would remove more than half of what the destination has
   stops** before it changes anything, and says so. That is what a sync
-  from a folder that is empty by mistake looks like. `--force` goes on.
+  from a folder that is empty by mistake looks like. `--force` goes on. A
+  file that is [moved](#files-that-were-moved) is not removed.
 - **A file has its final name only when it is whole,** as with `cp`.
 - **A sync that is interrupted is run again.** It looks at the two places
   as they are and does what is left.
@@ -1604,9 +1636,9 @@ field away or changes what one means.
 | `probe` | The answer of `mux probe`. | `place`, `name`, `kind`, `bytes`, `files`, optional `hard_links` (additional names), `xattrs` (user attribute count), `owners` (paths with ownership records) and `acls` (paths with explicit ACLs), `checked`, `parts`, and `digests`, a list of `path` and `digest`. For a ticket also `swarm`, whether its holders fetch from each other; `holders`, a list of `node` and `bytes`: how much of it that machine has, or `null` if it could not be asked; and `origins`, a list of `address` and `unused`: why a copy would not read from that web address, or `null` if it would |
 | `offer` | A path is offered to other machines: by `send`, by `cp` to `peer:`, by `seed`, or after a copy with `--seed`. | `ticket`, `name`, `bytes`, `files`, and `code`, the four words, if the offer has them |
 | `sent` | What was offered to one machine has arrived there whole, and the command ends. | `bytes` uploaded, `machines` |
-| `step` | One thing a sync does, or would do with `--dry-run`. | `step` and `path`, as on standard output without `--json` |
-| `synced` | A sync is finished. | `source`, `destination`, how many paths got each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files added or replaced, `fetched` bytes read from suppliers, `kept` bytes reused in those files, `trash` holding replacements and deletions (or `null`), and optional `skipped_owners` and `skipped_acls` counting paths where ownership or ACLs were not applied |
-| `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files to add or replace, and `stopped` with the reason a safety check would halt the sync or null |
+| `step` | One thing a sync does, or would do with `--dry-run`. | `step` and `path`, as on standard output without `--json`, and `from` where a file is moved |
+| `synced` | A sync is finished. | `source`, `destination`, how many paths got each step (`add`, `replace`, `move`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files added or replaced, `fetched` bytes read from suppliers, `kept` bytes reused in those files, `trash` holding replacements and deletions (or `null`), and optional `skipped_owners` and `skipped_acls` counting paths where ownership or ACLs were not applied |
+| `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `move`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files to add or replace, and `stopped` with the reason a safety check would halt the sync or null |
 | `entry` | An item listed by `mux ls` or `mux tree`. | `path`, `kind`, `bytes` |
 | `size` | The totals computed by `mux du`. | `place`, `bytes`, `files`, `folders`, `links` |
 | `created` | A directory created by `mux mkdir`. | `place` |

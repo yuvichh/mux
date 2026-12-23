@@ -168,6 +168,7 @@ impl Source for Origin {
             random_access: self.is_random_access(),
             // Each request is a connection to the server.
             multiplexed: false,
+            near: false,
         }
     }
 

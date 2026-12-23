@@ -3303,6 +3303,243 @@ def listing.fate.is_left_out (fate : listing.fate.Fate) : Result Bool := do
   | listing.fate.Fate.Twice => ok true
   | listing.fate.Fate.InTheWay => ok true
 
+/-- [model::mirror::pairing::SMALL]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 15:0-15:29 -/
+@[global_simps, irreducible] def mirror.pairing.SMALL : Std.U64 := 1048576#u64
+
+/-- [model::mirror::pairing::{impl core::clone::Clone for model::mirror::pairing::Traits}::clone]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:9-18:14
+    Visibility: public -/
+def mirror.pairing.Traits.Insts.CoreCloneClone.clone
+  (self : mirror.pairing.Traits) : Result mirror.pairing.Traits := do
+  ok self
+
+/-- Trait implementation: [model::mirror::pairing::{impl core::clone::Clone for model::mirror::pairing::Traits}]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:9-18:14 -/
+@[reducible]
+def mirror.pairing.Traits.Insts.CoreCloneClone : core.clone.Clone
+  mirror.pairing.Traits := {
+  clone := mirror.pairing.Traits.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::mirror::pairing::{impl core::marker::Copy for model::mirror::pairing::Traits}]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:16-18:20 -/
+@[reducible]
+def mirror.pairing.Traits.Insts.CoreMarkerCopy : core.marker.Copy
+  mirror.pairing.Traits := {
+  cloneInst := mirror.pairing.Traits.Insts.CoreCloneClone
+}
+
+/-- [model::mirror::pairing::{impl core::fmt::Debug for model::mirror::pairing::Traits}::fmt]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:22-18:27
+    Visibility: public -/
+def mirror.pairing.Traits.Insts.CoreFmtDebug.fmt
+  (self : mirror.pairing.Traits) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  let dyn := Dyn.mk _ core.fmt.DebugU64 self.size
+  let dyn1 := Dyn.mk _ core.fmt.DebugI64 self.seconds
+  let dyn2 := Dyn.mk _ core.fmt.DebugU32 self.nanos
+  let dyn3 := Dyn.mk _ (core.fmt.DebugShared core.fmt.DebugUsize) self.label
+  core.fmt.Formatter.debug_struct_field4_finish f (toStr "Traits") (toStr
+    "size") dyn (toStr "seconds") dyn1 (toStr "nanos") dyn2 (toStr "label")
+    dyn3
+
+/-- Trait implementation: [model::mirror::pairing::{impl core::fmt::Debug for model::mirror::pairing::Traits}]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:22-18:27 -/
+@[reducible]
+def mirror.pairing.Traits.Insts.CoreFmtDebug : core.fmt.Debug
+  mirror.pairing.Traits := {
+  fmt := mirror.pairing.Traits.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::mirror::pairing::{impl core::marker::StructuralPartialEq for model::mirror::pairing::Traits}]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:29-18:38 -/
+@[reducible]
+def mirror.pairing.Traits.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq mirror.pairing.Traits := {
+}
+
+/-- [model::mirror::pairing::{impl core::cmp::PartialEq<model::mirror::pairing::Traits> for model::mirror::pairing::Traits}::eq]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:29-18:38
+    Visibility: public -/
+def mirror.pairing.Traits.Insts.CoreCmpPartialEqTraits.eq
+  (self : mirror.pairing.Traits) (other : mirror.pairing.Traits) :
+  Result Bool
+  := do
+  if self.size = other.size
+  then
+    if self.seconds = other.seconds
+    then
+      if self.nanos = other.nanos
+      then ok (self.label = other.label)
+      else ok false
+    else ok false
+  else ok false
+
+/-- Trait implementation: [model::mirror::pairing::{impl core::cmp::PartialEq<model::mirror::pairing::Traits> for model::mirror::pairing::Traits}]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:29-18:38 -/
+@[reducible]
+def mirror.pairing.Traits.Insts.CoreCmpPartialEqTraits : core.cmp.PartialEq
+  mirror.pairing.Traits mirror.pairing.Traits := {
+  eq := mirror.pairing.Traits.Insts.CoreCmpPartialEqTraits.eq
+}
+
+/-- [model::mirror::pairing::{impl core::cmp::Eq for model::mirror::pairing::Traits}::assert_fields_are_eq]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:40-18:42
+    Visibility: public -/
+def mirror.pairing.Traits.Insts.CoreCmpEq.assert_fields_are_eq
+  (self : mirror.pairing.Traits) : Result Unit := do
+  ok ()
+
+/-- Trait implementation: [model::mirror::pairing::{impl core::cmp::Eq for model::mirror::pairing::Traits}]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:40-18:42 -/
+@[reducible]
+def mirror.pairing.Traits.Insts.CoreCmpEq : core.cmp.Eq mirror.pairing.Traits
+  := {
+  partialEqInst := mirror.pairing.Traits.Insts.CoreCmpPartialEqTraits
+  assert_fields_are_eq :=
+    mirror.pairing.Traits.Insts.CoreCmpEq.assert_fields_are_eq
+}
+
+/-- [model::mirror::pairing::{impl core::cmp::Ord for model::mirror::pairing::Traits}::cmp]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:56-18:59
+    Visibility: public -/
+def mirror.pairing.Traits.Insts.CoreCmpOrd.cmp
+  (self : mirror.pairing.Traits) (other : mirror.pairing.Traits) :
+  Result Ordering
+  := do
+  let o ← lift (core.cmp.impls.OrdU64.cmp self.size other.size)
+  match o with
+  | Ordering.lt => ok Ordering.lt
+  | Ordering.eq =>
+    let o1 ← lift (core.cmp.impls.OrdI64.cmp self.seconds other.seconds)
+    match o1 with
+    | Ordering.lt => ok Ordering.lt
+    | Ordering.eq =>
+      let o2 ← lift (core.cmp.impls.OrdU32.cmp self.nanos other.nanos)
+      match o2 with
+      | Ordering.lt => ok Ordering.lt
+      | Ordering.eq => ok (core.cmp.impls.OrdUsize.cmp self.label other.label)
+      | Ordering.gt => ok Ordering.gt
+    | Ordering.gt => ok Ordering.gt
+  | Ordering.gt => ok Ordering.gt
+
+/-- [model::mirror::pairing::{impl core::cmp::PartialOrd<model::mirror::pairing::Traits> for model::mirror::pairing::Traits}::partial_cmp]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:44-18:54
+    Visibility: public -/
+def mirror.pairing.Traits.Insts.CoreCmpPartialOrdTraits.partial_cmp
+  (self : mirror.pairing.Traits) (other : mirror.pairing.Traits) :
+  Result (Option Ordering)
+  := do
+  let o ← mirror.pairing.Traits.Insts.CoreCmpOrd.cmp self other
+  ok (some o)
+
+/-- Trait implementation: [model::mirror::pairing::{impl core::cmp::PartialOrd<model::mirror::pairing::Traits> for model::mirror::pairing::Traits}]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:44-18:54 -/
+@[reducible]
+def mirror.pairing.Traits.Insts.CoreCmpPartialOrdTraits : core.cmp.PartialOrd
+  mirror.pairing.Traits mirror.pairing.Traits := {
+  partialEqInst := mirror.pairing.Traits.Insts.CoreCmpPartialEqTraits
+  partial_cmp :=
+    mirror.pairing.Traits.Insts.CoreCmpPartialOrdTraits.partial_cmp
+}
+
+/-- Trait implementation: [model::mirror::pairing::{impl core::cmp::Ord for model::mirror::pairing::Traits}]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 18:56-18:59 -/
+@[reducible]
+def mirror.pairing.Traits.Insts.CoreCmpOrd : core.cmp.Ord mirror.pairing.Traits
+  := {
+  eqInst := mirror.pairing.Traits.Insts.CoreCmpEq
+  partialOrdInst := mirror.pairing.Traits.Insts.CoreCmpPartialOrdTraits
+  cmp := mirror.pairing.Traits.Insts.CoreCmpOrd.cmp
+}
+
+/-- [model::mirror::pairing::precedes]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 31:0-41:1 -/
+def mirror.pairing.precedes
+  (a : mirror.pairing.Traits) (b : mirror.pairing.Traits) : Result Bool := do
+  if a.size != b.size
+  then ok (a.size < b.size)
+  else
+    if a.seconds != b.seconds
+    then ok (a.seconds < b.seconds)
+    else
+      if a.nanos != b.nanos
+      then ok (a.nanos < b.nanos)
+      else ok (a.label < b.label)
+
+/-- [model::mirror::pairing::pair_off]: loop body 0:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 50:4-60:5
+    Visibility: public -/
+@[rust_loop_body]
+def mirror.pairing.pair_off_loop.body
+  (added : Slice mirror.pairing.Traits) (removed : Slice mirror.pairing.Traits)
+  (pairs : alloc.vec.Vec (Std.Usize × Std.Usize)) (new : Std.Usize)
+  (old : Std.Usize) :
+  Result (ControlFlow ((alloc.vec.Vec (Std.Usize × Std.Usize)) × Std.Usize ×
+    Std.Usize) (alloc.vec.Vec (Std.Usize × Std.Usize)))
+  := do
+  let i := Slice.len added
+  if new < i
+  then
+    let i1 := Slice.len removed
+    if old < i1
+    then
+      let t ← Slice.index_usize added new
+      let t1 ← Slice.index_usize removed old
+      let b ← mirror.pairing.precedes t t1
+      if b
+      then let new1 ← new + 1#usize
+           ok (cont (pairs, new1, old))
+      else
+        let b1 ← mirror.pairing.precedes t1 t
+        if b1
+        then let old1 ← old + 1#usize
+             ok (cont (pairs, new, old1))
+        else
+          let pairs1 ← alloc.vec.Vec.push pairs (new, old)
+          let new1 ← new + 1#usize
+          let old1 ← old + 1#usize
+          ok (cont (pairs1, new1, old1))
+    else ok (done pairs)
+  else ok (done pairs)
+
+/-- [model::mirror::pairing::pair_off]: loop 0:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 50:4-60:5
+    Visibility: public -/
+@[rust_loop]
+def mirror.pairing.pair_off_loop
+  (added : Slice mirror.pairing.Traits) (removed : Slice mirror.pairing.Traits)
+  (pairs : alloc.vec.Vec (Std.Usize × Std.Usize)) (new : Std.Usize)
+  (old : Std.Usize) :
+  Result (alloc.vec.Vec (Std.Usize × Std.Usize))
+  := do
+  loop
+    (fun (pairs1, new1, old1) => mirror.pairing.pair_off_loop.body added
+      removed pairs1 new1 old1)
+    (pairs, new, old)
+
+/-- [model::mirror::pairing::pair_off]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 46:0-62:1
+    Visibility: public -/
+@[reducible]
+def mirror.pairing.pair_off
+  (added : Slice mirror.pairing.Traits) (removed : Slice mirror.pairing.Traits)
+  :
+  Result (alloc.vec.Vec (Std.Usize × Std.Usize))
+  := do
+  mirror.pairing.pair_off_loop added removed (alloc.vec.Vec.new (Std.Usize ×
+    Std.Usize)) 0#usize 0#usize
+
+/-- [model::mirror::pairing::may_read]:
+    Source: 'crates/model/src/mirror/pairing.rs', lines 66:0-68:1
+    Visibility: public -/
+def mirror.pairing.may_read (near : Bool) (size : Std.U64) : Result Bool := do
+  if near
+  then ok true
+  else ok (size <= mirror.pairing.SMALL)
+
 /-- [model::mirror::reconcile::{impl core::clone::Clone for model::mirror::reconcile::State}::clone]:
     Source: 'crates/model/src/mirror/reconcile.rs', lines 4:9-4:14
     Visibility: public -/
@@ -4193,6 +4430,7 @@ def mirror.step.Step.Insts.CoreFmtDebug.fmt
     core.fmt.Formatter.write_str f (toStr "Replace")
   | mirror.step.Step.Touch => core.fmt.Formatter.write_str f (toStr "Touch")
   | mirror.step.Step.Remove => core.fmt.Formatter.write_str f (toStr "Remove")
+  | mirror.step.Step.Move => core.fmt.Formatter.write_str f (toStr "Move")
   | mirror.step.Step.Blocked =>
     core.fmt.Formatter.write_str f (toStr "Blocked")
 
@@ -4237,7 +4475,7 @@ impl_def mirror.step.Step.Insts.CoreCmpEq : core.cmp.Eq mirror.step.Step := {
 }
 
 /-- [model::mirror::step::same_kind]:
-    Source: 'crates/model/src/mirror/step.rs', lines 66:0-71:1 -/
+    Source: 'crates/model/src/mirror/step.rs', lines 70:0-75:1 -/
 def mirror.step.same_kind
   (a : mirror.step.Kind) (b : mirror.step.Kind) : Result Bool := do
   match a with
@@ -4258,7 +4496,7 @@ def mirror.step.same_kind
     | mirror.step.Kind.Link => ok true
 
 /-- [model::mirror::step::is_directory]:
-    Source: 'crates/model/src/mirror/step.rs', lines 73:0-75:1 -/
+    Source: 'crates/model/src/mirror/step.rs', lines 77:0-79:1 -/
 def mirror.step.is_directory (kind : mirror.step.Kind) : Result Bool := do
   match kind with
   | mirror.step.Kind.File => ok false
@@ -4266,7 +4504,7 @@ def mirror.step.is_directory (kind : mirror.step.Kind) : Result Bool := do
   | mirror.step.Kind.Link => ok false
 
 /-- [model::mirror::step::decide]:
-    Source: 'crates/model/src/mirror/step.rs', lines 80:0-111:1
+    Source: 'crates/model/src/mirror/step.rs', lines 84:0-115:1
     Visibility: public -/
 def mirror.step.decide
   (pair : mirror.step.Pair) (remove : Bool) : Result mirror.step.Step := do
