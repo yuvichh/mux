@@ -482,7 +482,12 @@ async fn current_with<P: Sink + 'static>(
             };
             let theirs = inspect::Side {
                 said: dest.said,
-                read: |kind| inspect::digest_chunks(kind, dest.size, read),
+                read: |kind| async move {
+                    match place.digest_existing(file, kind).await? {
+                        Some(digest) => Ok(digest),
+                        None => inspect::digest_chunks(kind, dest.size, read).await,
+                    }
+                },
             };
             let ours = inspect::side(source.as_ref(), tree, known, file);
             there[file] = inspect::same(ours, theirs).await?;

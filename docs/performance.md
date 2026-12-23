@@ -596,6 +596,29 @@ the MD5 a bucket gives is used to compare files and not to check copies.
 Comparing 1 GiB with a bucket takes 1.3 s of MD5 here, and used to take a
 download.
 
+### Digests over SSH
+
+2026-12-23, the small Linux machine of [a mounted place](#a-mounted-place). A
+machine reached by SSH is stood for by OpenSSH's `sftp-server` and by a shell,
+each behind `netem`, and by a fifth of a second for the second `ssh`. Before,
+all of a file came over the connection. Now the other machine is asked for its
+digest. Twice each, the mean:
+
+| | 20 ms, 1 Gbit/s | | 40 ms, 200 Mbit/s | |
+| --- | --- | --- | --- | --- |
+| | read | asked for | read | asked for |
+| `mux hash` of 256 MiB | 13.2 s | 1.3 s | 30.9 s | 1.5 s |
+| `mux cp --checksum` of 256 MiB that are there | 27.2 s | 1.4 s | 56 s | 1.6 s |
+| `mux check` of 100 small files | 15.2 s | 6.6 s | 24.2 s | 12.4 s |
+
+Small files are still compared one after another, and most of that time is
+waiting.
+
+| Change | Result |
+| --- | --- |
+| The answer is written in three pieces: the listing, the digest and the end | First version. 0.12 s for each small file at 20 ms: every piece waits until the one before has arrived. |
+| It is written all at once | Kept. 0.07 s. |
+
 ## Serving a folder
 
 2026-12-23, an Apple M4, macOS 26.7, everything on loopback and in the page

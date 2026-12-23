@@ -12,7 +12,9 @@
 //! A place is opened for one tree: the entries of one artifact. A file is
 //! named by its position among those entries.
 
-use crate::artifact::{Bitfield, Entry, EntryMetadata, FileDigest, Hash, Timestamp, Tree};
+use crate::artifact::{
+    Bitfield, DigestKind, Entry, EntryMetadata, FileDigest, Hash, Timestamp, Tree,
+};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -175,6 +177,13 @@ pub trait Source: fmt::Debug + Send + Sync {
 
     /// Says what is here.
     fn describe(&self) -> Pending<'_, Description>;
+
+    /// Has the place work out the digest of `file` where the file is. `None`
+    /// from a place that cannot, or where reading the file takes no longer.
+    /// Whoever wants it then reads the file.
+    fn digest(&self, _file: usize, _kind: DigestKind) -> Pending<'_, Option<FileDigest>> {
+        Box::pin(core::future::ready(Ok(None)))
+    }
 
     /// Opens `file` to be read in order: the `len` bytes from `offset`,
     /// which lie within the file.
@@ -471,6 +480,12 @@ pub trait Sink: fmt::Debug + Send + Sync {
     fn existing(&self, file: usize) -> Result<Option<Existing>, Failure> {
         let _ = file;
         Ok(None)
+    }
+
+    /// Has the place work out the digest of a file that is already committed
+    /// at `file`, as [`Source::digest`] does. `None` if it is to be read.
+    fn digest_existing(&self, _file: usize, _kind: DigestKind) -> Pending<'_, Option<FileDigest>> {
+        Box::pin(core::future::ready(Ok(None)))
     }
 
     /// Read `len` bytes starting at `offset` from an already-committed file at

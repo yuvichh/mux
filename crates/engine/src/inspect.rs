@@ -55,7 +55,8 @@ async fn stream_as(
 }
 
 /// Returns the SHA-256 of `file`, reusing a provider-supplied SHA-256 from
-/// `known` when available instead of downloading the file bytes.
+/// `known` when available, or one that the place works out itself, instead of
+/// downloading the file bytes.
 ///
 /// # Errors
 ///
@@ -69,7 +70,22 @@ pub async fn digest(
     if let Some(FileDigest::Sha256(bytes)) = known.get(file).and_then(|k| k.digest) {
         return Ok(FileDigest::Sha256(bytes));
     }
-    stream(source, tree, file, |_| Ok(())).await
+    worked_out(DigestKind::Sha256, source, tree, file).await
+}
+
+/// The digest of `file` that its place works out, or else what reading it
+/// gives.
+async fn worked_out(
+    kind: DigestKind,
+    source: &dyn Source,
+    tree: &Tree,
+    file: usize,
+) -> Result<FileDigest, Failure> {
+    let said = source.digest(file, kind).await?;
+    match said.filter(|digest| digest.kind() == kind) {
+        Some(digest) => Ok(digest),
+        None => stream_as(kind, source, tree, file, |_| Ok(())).await,
+    }
 }
 
 /// Computes the digest of `size` bytes obtained in bounded ranges from
@@ -153,9 +169,7 @@ pub fn side<'a>(
 ) -> Side<impl Fn(DigestKind) -> Digesting<'a>> {
     Side {
         said: known.get(file).map(Foreknown::said).unwrap_or_default(),
-        read: move |kind| -> Digesting<'a> {
-            Box::pin(stream_as(kind, source, tree, file, |_| Ok(())))
-        },
+        read: move |kind| -> Digesting<'a> { Box::pin(worked_out(kind, source, tree, file)) },
     }
 }
 
