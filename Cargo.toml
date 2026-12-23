@@ -37,6 +37,9 @@ exacl = "0.13"
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false }
 fuser = "0.20"
+# How much room a disk has, on systems other than those of Apple, whose own
+# numbers are too small for a large one unless they are asked for as `nix` does.
+fs4 = { version = "1.1", default-features = false }
 gungraun = "0.20"
 http = "1"
 http-body = "1"

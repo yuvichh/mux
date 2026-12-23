@@ -616,6 +616,31 @@ async fn objects_from_drive_exposes_native_sha256_and_reads_ranges() {
 }
 
 #[tokio::test]
+async fn drive_says_how_much_is_used_and_how_much_may_be() {
+    let (drive, listener) = server().await;
+    let replies = tokio::spawn(async move {
+        let about = "GET /drive/v3/about?fields=storageQuota ";
+        for body in [
+            r#"{"storageQuota":{"limit":"100","usage":"30","usageInDrive":"10"}}"#,
+            r#"{"storageQuota":{"usage":"30","usageInDrive":"10"}}"#,
+            r#"{"storageQuota":{"limit":"20","usage":"30"}}"#,
+        ] {
+            answer(&listener, about, 200, "", body).await;
+        }
+    });
+    let store = drive_store(drive);
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        let room = store.room("a folder").await.unwrap().unwrap();
+        said.push((room.total, room.used, room.free));
+    }
+    let used = Some(30);
+    let whole = (Some(100), used, Some(70));
+    assert_eq!(said, [whole, (None, used, None), (Some(20), used, Some(0))]);
+    replies.await.unwrap();
+}
+
+#[tokio::test]
 async fn drive_touch_and_server_side_move_use_native_api() {
     let (drive, listener) = server().await;
     let replies = tokio::spawn(async move {

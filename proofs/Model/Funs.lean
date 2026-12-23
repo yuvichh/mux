@@ -5779,6 +5779,58 @@ def rolling.Rolling.roll
   let i4 ← lift (core.num.U64.wrapping_add i2 i3)
   ok { self with hash := i4 }
 
+/-- [model::room::times]:
+    Source: 'crates/model/src/room.rs', lines 12:0-18:1
+    Visibility: public -/
+def room.times
+  (blocks : Std.U64) (size : Std.U64) : Result (Option Std.U64) := do
+  if size > 0#u64
+  then
+    let i ← core.num.U64.MAX / size
+    if blocks > i
+    then ok none
+    else let i1 ← blocks * size
+         ok (some i1)
+  else let i ← blocks * size
+       ok (some i)
+
+/-- [model::room::sum]:
+    Source: 'crates/model/src/room.rs', lines 21:0-32:1
+    Visibility: public -/
+def room.sum
+  (one : Option Std.U64) (other : Option Std.U64) :
+  Result (Option Std.U64)
+  := do
+  match one with
+  | none => ok none
+  | some one1 =>
+    match other with
+    | none => ok none
+    | some other1 =>
+      let i ← core.num.U64.MAX - other1
+      if one1 > i
+      then ok none
+      else let i1 ← one1 + other1
+           ok (some i1)
+
+/-- [model::room::rest]:
+    Source: 'crates/model/src/room.rs', lines 36:0-47:1
+    Visibility: public -/
+def room.rest
+  (total : Option Std.U64) (part : Option Std.U64) :
+  Result (Option Std.U64)
+  := do
+  match total with
+  | none => ok none
+  | some total1 =>
+    match part with
+    | none => ok none
+    | some part1 =>
+      if part1 > total1
+      then ok (some 0#u64)
+      else let i ← total1 - part1
+           ok (some i)
+
 /-- [model::schedule::{impl core::clone::Clone for model::schedule::ChunkState}::clone]:
     Source: 'crates/model/src/schedule.rs', lines 14:9-14:14
     Visibility: public -/

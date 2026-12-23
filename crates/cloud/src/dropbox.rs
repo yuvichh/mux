@@ -12,7 +12,7 @@ use crate::reach::Said;
 use crate::stored::PART;
 use crate::upload::{Upload, remember};
 use model::artifact::{DigestKind, FileDigest, Timestamp};
-use model::place::{Arrived, Failure, Pending, Precision};
+use model::place::{Arrived, Failure, Pending, Precision, Room};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, header};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -312,6 +312,30 @@ impl Native for Dropbox {
             let what = "users/get_current_account";
             let found: Result<Account, No> = self.call(what, &Value::Null, "").await?;
             Ok(found.map_err(|no| Self::failed(&no, ""))?.account_id)
+        })
+    }
+
+    fn room(&self) -> Pending<'_, Room> {
+        #[derive(Deserialize)]
+        struct Usage {
+            used: u64,
+            allocation: Allocation,
+        }
+        // One of a team shares the room of the team, and what is used of it.
+        #[derive(Deserialize)]
+        struct Allocation {
+            allocated: Option<u64>,
+            used: Option<u64>,
+        }
+        Box::pin(async move {
+            let what = "users/get_space_usage";
+            let found: Result<Usage, No> = self.call(what, &Value::Null, "").await?;
+            let Usage { used, allocation } = found.map_err(|no| Self::failed(&no, ""))?;
+            Ok(Room {
+                total: allocation.allocated,
+                used: allocation.used.or(Some(used)),
+                free: None,
+            })
         })
     }
 

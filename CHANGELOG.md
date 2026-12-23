@@ -5,6 +5,9 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Say how much room a place has and how much of it is free with `mux df`: the
+  disk of a folder here or on a machine reached by SSH, Google Drive, Dropbox,
+  OneDrive, and WebDAV servers that say it (#269).
 - Compare large files with a bucket in S3 without fetching them. The tag of an
   object that was sent in parts is worked out from the file that is here, so
   `mux check`, `--checksum` and moves by `mux sync --delete` need no download:

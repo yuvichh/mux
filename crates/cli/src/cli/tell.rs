@@ -164,6 +164,12 @@ pub(super) enum Line<'a> {
         folders: u64,
         links: u64,
     },
+    Room {
+        place: &'a str,
+        total: Option<u64>,
+        used: Option<u64>,
+        free: Option<u64>,
+    },
     Created {
         place: &'a str,
     },
@@ -510,7 +516,7 @@ mod tests {
         lines
     }
 
-    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 18] {
+    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 19] {
         [
             Line::Entry {
                 path,
@@ -580,6 +586,12 @@ mod tests {
                 open: false,
                 write: false,
             },
+            Line::Room {
+                place: source,
+                total: Some(10),
+                used: Some(7),
+                free: None,
+            },
         ]
     }
 
@@ -614,6 +626,7 @@ mod tests {
             Line::Error { .. } => 26,
             Line::Excluded { .. } => 27,
             Line::Serving { .. } => 28,
+            Line::Room { .. } => 29,
             Line::SignIn { .. } => 23,
             Line::SignedIn { .. } => 24,
             Line::SignedOut { .. } => 25,
@@ -670,7 +683,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=28).collect::<Vec<_>>(),
+            (0..=29).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

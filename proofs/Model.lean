@@ -27,5 +27,6 @@ public import Model.Reconcile
 public import Model.Object
 public import Model.Retry
 public import Model.Rolling
+public import Model.Room
 public import Model.Schedule
 public import Model.Sealed

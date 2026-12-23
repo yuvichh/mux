@@ -162,6 +162,13 @@ fn a_folder_rclone_encrypted_is_read() {
             "file\t4\treport-v2001-02-03-040506-123.txt",
         ]
     );
+    // It takes room where it is.
+    let room = |place| mux(&["df", place]).stdout;
+    let (sealed, plain) = (room("crypt:theirs"), room("theirs"));
+    let total = |line: &[u8]| line.split(|&b| b == b'\t').next().map(<[u8]>::to_vec);
+    assert_eq!(total(&sealed), total(&plain));
+    assert!(sealed.ends_with(b"\tcrypt:theirs\n"));
+
     let beach = mux(&["cat", "crypt:theirs//2026 été/beach.jpg"]);
     assert_eq!(beach.stdout, b"sand\n", "{}", said(&beach));
     // What is added has the name rclone would look for.

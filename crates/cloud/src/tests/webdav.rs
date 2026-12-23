@@ -3,7 +3,7 @@
 use super::bucket::{decoded, read_head};
 use super::{Asked, Cloud, Hash, Objects, Sample, Store, Stored, Tree, check, check_source, paths};
 use crate::webdav::Dav;
-use model::place::{Failure, Source};
+use model::place::{Failure, Room, Source};
 use opendal::raw::percent_encode_path;
 use std::collections::BTreeMap;
 use std::fmt::Write;
@@ -151,6 +151,11 @@ async fn answer(mut socket: TcpStream, files: Arc<Mutex<Files>>) {
             }
             "PROPFIND" if depth && key == "denied" => (403, vec![]),
             "PROPFIND" if key == "private" => (401, b"sensitive error page".to_vec()),
+            "PROPFIND" if String::from_utf8_lossy(&sent).contains("quota-") => {
+                assert_eq!(header("depth"), Some("0"));
+                assert!(path.ends_with('/') == file.is_none(), "{path}");
+                (207, files["quota"].clone().unwrap())
+            }
             "PROPFIND" if files.contains_key(key) => (207, properties(&files, key, depth)),
             "MKCOL" | "PUT" => {
                 files.insert(key.to_owned(), (method == "PUT").then_some(sent));
@@ -198,6 +203,61 @@ async fn answer(mut socket: TcpStream, files: Arc<Mutex<Files>>) {
     );
     socket.write_all(head.as_bytes()).await.unwrap();
     socket.write_all(&body).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_says_how_much_room_there_is() {
+    let (store, files) = share().await;
+    let says = |known: &str, unknown: &str| {
+        let part = |props: &str, status: &str| {
+            format!(
+                "<d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 {status}</d:status>\
+                 </d:propstat>"
+            )
+        };
+        let (known, unknown) = (part(known, "200 OK"), part(unknown, "404 Not Found"));
+        let xml = format!(
+            "<?xml version=\"1.0\"?><d:multistatus xmlns:d=\"DAV:\"><d:response>\
+             <d:href>/share/</d:href>{unknown}{known}</d:response></d:multistatus>"
+        );
+        let mut files = files.lock().unwrap();
+        files.insert("quota".into(), Some(xml.into_bytes()));
+        files.insert("folder".into(), None);
+        files.insert("folder/file".into(), Some(b"abc".to_vec()));
+    };
+    let used = "<d:quota-used-bytes>30</d:quota-used-bytes>";
+    let free = "<d:quota-available-bytes>70</d:quota-available-bytes>";
+    says(&format!("{used}{free}"), "");
+    let whole = Room {
+        total: Some(100),
+        used: Some(30),
+        free: Some(70),
+    };
+    for path in ["", "folder", "folder/file"] {
+        assert_eq!(store.room(path).await, Ok(Some(whole)), "{path}");
+    }
+
+    // Nextcloud has -3 for a folder without a limit.
+    let no_limit = "<d:quota-available-bytes>-3</d:quota-available-bytes>";
+    for (known, unknown) in [
+        (format!("{used}{no_limit}"), ""),
+        (used.to_owned(), "<d:quota-available-bytes/>"),
+    ] {
+        says(&known, unknown);
+        let only_used = Room {
+            used: Some(30),
+            ..Room::default()
+        };
+        assert_eq!(store.room("folder").await, Ok(Some(only_used)));
+    }
+
+    says("", "<d:quota-available-bytes/><d:quota-used-bytes/>");
+    let nothing = store.room("folder").await.unwrap_err().to_string();
+    assert!(nothing.contains("does not say"), "{nothing}");
+    let absent = store.room("nowhere").await;
+    assert!(matches!(absent, Err(Failure::Absent(_))), "{absent:?}");
+    let refused = store.room("private").await.unwrap_err().to_string();
+    assert!(!refused.contains("sensitive"), "{refused}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

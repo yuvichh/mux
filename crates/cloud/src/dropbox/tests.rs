@@ -128,6 +128,10 @@ pub(crate) fn answer(world: &mut World, request: &Request, _host: &str) -> Reply
             assert_eq!(args, Value::Null);
             Reply::json(200, &json!({"account_id": "whose"}))
         }
+        "users/get_space_usage" => {
+            assert_eq!(args, Value::Null);
+            Reply::json(200, &world.quota)
+        }
         "files/get_metadata" => {
             assert_ne!(args["path"], "");
             match world.find(&key(&args["path"])) {

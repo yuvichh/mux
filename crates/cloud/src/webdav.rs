@@ -10,7 +10,7 @@ use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use model::artifact::{Hash, is_safe_component};
 use model::filter::Selection;
 use model::location::Cloud;
-use model::place::{Arrived, Failure};
+use model::place::{Arrived, Failure, Room};
 use opendal::raw::{
     format_authorization_by_basic, format_authorization_by_bearer, percent_encode_path,
 };
@@ -20,6 +20,7 @@ use opendal::{
 };
 use opendal_http_transport_reqwest::ReqwestTransport;
 use reqwest::{Client, RequestBuilder, Url};
+use serde::Deserialize;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -161,19 +162,44 @@ impl Dav {
         })?;
         match response.status() {
             StatusCode::OK | StatusCode::CREATED | StatusCode::NO_CONTENT => Ok(()),
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(Failure::Fatal(format!(
-                "Access refused at webdav://{key}. {AUTH}"
-            ))),
-            StatusCode::PRECONDITION_FAILED => Err(Failure::Changed(format!(
-                "webdav://{key} changed or the destination exists. Inspect both paths and retry."
-            ))),
-            status if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS => Err(
-                Failure::Unreachable(format!("webdav://{key} returned {status}. Retry later.")),
-            ),
-            status => Err(Failure::Fatal(format!(
-                "webdav://{key} returned {status}. Check the path and server permissions."
-            ))),
+            status => Err(refused(status, key)),
         }
+    }
+
+    /// How much room there is where `key` is, if the server says it.
+    pub(crate) async fn room(&self, operator: &Operator, key: &str) -> Result<Room, Failure> {
+        let found = stat(operator, key).await?.ok_or_else(|| absent(key))?;
+        // A server may not know a folder without its `/`.
+        let name = if found.is_dir() {
+            crate::prefix(key)
+        } else {
+            key.to_owned()
+        };
+        let request = self
+            .request("PROPFIND", &name, None)?
+            .header("Depth", "0")
+            .header(header::CONTENT_TYPE, "application/xml")
+            .body(ASK_FOR_ROOM);
+        let failed = |e: reqwest::Error| {
+            Failure::Unreachable(format!("Check the connection to webdav://{key}: {e}"))
+        };
+        let response = request.send().await.map_err(failed)?;
+        if response.status() != StatusCode::MULTI_STATUS {
+            return Err(refused(response.status(), key));
+        }
+        let said = response.text().await.map_err(failed)?;
+        let said: Properties = quick_xml::de::from_str(&said).map_err(|_| incomplete(key))?;
+        // What the server does not know comes empty, and some say with a
+        // number below zero that there is no limit.
+        let of = |what: fn(Quota) -> Option<String>| {
+            let mut all = said.response.iter().flat_map(|one| one.propstat.clone());
+            all.find_map(|part| what(part.prop)?.trim().parse().ok())
+        };
+        Ok(Room {
+            total: None,
+            used: of(|prop| prop.used),
+            free: of(|prop| prop.free),
+        })
     }
 
     pub(crate) async fn touch(&self, store: &Store, key: &str) -> Result<(), Failure> {
@@ -317,6 +343,54 @@ impl HttpTransport for Transport {
             }
         }
         Ok(response)
+    }
+}
+
+/// The question of RFC 4331.
+const ASK_FOR_ROOM: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?><D:propfind xmlns:D=\"DAV:\">\
+    <D:prop><D:quota-available-bytes/><D:quota-used-bytes/></D:prop></D:propfind>";
+
+/// The answer to it.
+#[derive(Deserialize)]
+struct Properties {
+    #[serde(default)]
+    response: Vec<Answer>,
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    #[serde(default)]
+    propstat: Vec<Part>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Part {
+    prop: Quota,
+}
+
+#[derive(Clone, Deserialize)]
+struct Quota {
+    #[serde(rename = "quota-available-bytes")]
+    free: Option<String>,
+    #[serde(rename = "quota-used-bytes")]
+    used: Option<String>,
+}
+
+/// What an answer means that is not what was asked for.
+fn refused(status: StatusCode, key: &str) -> Failure {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            Failure::Fatal(format!("Access refused at webdav://{key}. {AUTH}"))
+        }
+        StatusCode::PRECONDITION_FAILED => Failure::Changed(format!(
+            "webdav://{key} changed or the destination exists. Inspect both paths and retry."
+        )),
+        status if status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS => {
+            Failure::Unreachable(format!("webdav://{key} returned {status}. Retry later."))
+        }
+        status => Failure::Fatal(format!(
+            "webdav://{key} returned {status}. Check the path and server permissions."
+        )),
     }
 }
 

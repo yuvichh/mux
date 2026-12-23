@@ -18,6 +18,7 @@ mod mount;
 mod page;
 mod probe;
 mod reached;
+mod room;
 mod seed;
 mod send;
 #[cfg(feature = "web")]
@@ -315,6 +316,12 @@ enum Command {
         #[command(flatten)]
         filters: filters::Args,
     },
+    /// Say how much room a place has, and how much of it is free
+    Df {
+        /// Folders, machines reached by SSH, or drives
+        #[arg(required = true, value_name = "PLACE")]
+        places: Vec<String>,
+    },
     /// Display a folder as an indented tree
     Tree {
         place: String,
@@ -422,6 +429,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Mkdir { places } => manage::mkdir(&places, cli.json).await,
         Command::Rmdir { places } => manage::rmdir(&places, cli.json).await,
         Command::Touch { places } => manage::touch(&places, cli.json).await,
+        Command::Df { places } => room::df(&places, cli.json).await,
         Command::Ls {
             place,
             max_depth,

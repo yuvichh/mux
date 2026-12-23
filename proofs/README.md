@@ -91,6 +91,10 @@ object of S3 makes as many parts as it has, and one is found whenever a whole
 number of MiB does. That the store has the parts it said it has
 is up to the store, and is tested against one that forgets them.
 
+`Model/Room.lean` proves the sums of `mux df`: blocks are counted in bytes
+exactly or not at all, what is free is never less than nothing, and a number
+is worked out only from two that are known.
+
 `Model/HardLink.lean` proves exactly when each row of the version 2
 hard-link table is accepted. Both entry indices are in bounds, the target
 is earlier and is not the root, and the alias follows the previous alias.

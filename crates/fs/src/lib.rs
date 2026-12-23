@@ -19,6 +19,7 @@ mod io;
 #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
 pub mod mount;
 mod owner;
+mod room;
 mod trash;
 #[cfg(feature = "watch")]
 mod watch;
@@ -29,6 +30,7 @@ pub use acl::native_acl;
 pub use disk::{Disk, record};
 pub use error::{Error, Result};
 pub use folder::Folder;
+pub use room::room;
 /// Resolve a sender's account names to IDs on this machine for comparison.
 ///
 /// # Errors
