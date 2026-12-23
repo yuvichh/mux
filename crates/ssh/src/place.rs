@@ -122,6 +122,7 @@ impl Machine {
     }
 
     /// Create `path` and any missing parent directories on the remote host.
+    /// A symbolic link to a directory counts as that directory.
     ///
     /// # Errors
     ///
@@ -139,9 +140,9 @@ impl Machine {
                 current.push('/');
             }
             current.push_str(part);
-            match self.lstat_opt(&current).await? {
-                Some(attrs) if attrs.kind() == Kind::Directory => {}
-                Some(_) => {
+            match self.is_folder(&current).await? {
+                Some(true) => {}
+                Some(false) => {
                     return Err(Failure::Fatal(format!(
                         "{}:{current} already exists and is not a directory.",
                         self.host

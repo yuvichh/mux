@@ -3021,6 +3021,15 @@ fn mkdir_rmdir_touch_rm_and_mv_manage_local_files() {
 
     // mkdir creates nested directories; touch creates and updates mtime without truncating.
     assert!(run(&["mkdir", "a/b/c", "--json"]).status.success());
+    #[cfg(unix)]
+    {
+        // A link to a folder is that folder, and one to nothing is in the way.
+        std::os::unix::fs::symlink("a", root.join("way")).unwrap();
+        std::os::unix::fs::symlink("gone", root.join("lost")).unwrap();
+        assert!(run(&["mkdir", "way"]).status.success());
+        assert!(!run(&["mkdir", "lost"]).status.success());
+        assert!(!root.join("gone").exists());
+    }
     assert!(root.join("a/b/c").is_dir());
     assert!(run(&["touch", "a/b/c/file.txt"]).status.success());
     assert_eq!(std::fs::read(root.join("a/b/c/file.txt")).unwrap(), b"");

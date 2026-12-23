@@ -172,8 +172,8 @@ fn apply_local(raw: &str, path: &str, op: SingleOp) -> anyhow::Result<()> {
     match op {
         SingleOp::Mkdir => {
             let target = check_local_target(path)?;
-            if let Ok(meta) = std::fs::symlink_metadata(&target) {
-                if meta.is_symlink() || !meta.is_dir() {
+            if let Ok(meta) = std::fs::metadata(&target) {
+                if !meta.is_dir() {
                     bail!("{raw} already exists and is not a directory.");
                 }
             } else {

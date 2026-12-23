@@ -736,6 +736,50 @@ fn ssh_file_management_commands_and_moves_work() {
     assert_eq!(std::fs::read(trial.path("pulled.txt")).unwrap(), b"hello");
 }
 
+/// A link to a folder is a way to that folder, there as here. One to a file
+/// or to nothing is in the way.
+#[test]
+fn ssh_folders_are_made_and_moved_into_through_a_link() {
+    let Some(trial) = Trial::new() else { return };
+    std::fs::create_dir(trial.path("release")).unwrap();
+    std::fs::write(trial.path("a.txt"), b"hello").unwrap();
+    for (target, link) in [("release", "current"), ("a.txt", "file"), ("gone", "lost")] {
+        std::os::unix::fs::symlink(target, trial.path(link)).unwrap();
+    }
+    let at = |path: &str| format!("server:{}", trial.path(path).display());
+    for args in [
+        vec!["mkdir".to_owned(), at("current")],
+        vec!["mkdir".to_owned(), at("current/new/deep")],
+        vec!["mv".to_owned(), at("a.txt"), at("current/b.txt")],
+        vec![
+            "mv".to_owned(),
+            at("current/b.txt"),
+            at("current/new/a.txt"),
+        ],
+    ] {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = trial.mux(&args);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            text(&output.stderr)
+        );
+    }
+    assert!(trial.path("release/new/deep").is_dir());
+    let moved = trial.path("release/new/a.txt");
+    assert_eq!(std::fs::read(&moved).unwrap(), b"hello");
+    // The link is still one, and leads to where it did.
+    let current = std::fs::read_link(trial.path("current")).unwrap();
+    assert_eq!(current, Path::new("release"));
+
+    std::fs::copy(&moved, trial.path("a.txt")).unwrap();
+    for link in ["file", "file/new", "lost", "lost/new"] {
+        let output = trial.mux(&["mkdir", &at(link)]);
+        assert!(!output.status.success(), "{link}");
+        assert!(!trial.path("gone").exists(), "{link}");
+    }
+}
+
 #[test]
 fn ssh_backup_rejects_an_absolute_alias_of_a_relative_destination() {
     let Some(trial) = Trial::new() else { return };
