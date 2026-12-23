@@ -5249,6 +5249,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "model",
+ "quick-xml",
  "reqwest",
  "ring",
  "rustls",

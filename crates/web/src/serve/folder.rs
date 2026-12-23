@@ -1,7 +1,9 @@
 //! What a folder is shown as: a page for a person, and a list for a program
 //! that speaks WebDAV.
 
+use super::ask::Property;
 use super::file::{Version, kind};
+use super::locks::{Lock, Locks};
 use super::reply::Reply;
 use super::shelf::{Found, Item, Listing};
 use hyper::StatusCode;
@@ -78,17 +80,18 @@ pub(super) fn page(listing: &Listing, folder: usize, path: &str) -> Reply {
 ///
 /// All that is known is sent whatever was asked for. Clients take from it
 /// what they want.
-pub(super) fn properties(listing: &Listing, found: Found, path: &str, deep: bool) -> Reply {
-    let mut list = String::from(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n",
-    );
+pub(super) fn properties(
+    listing: &Listing,
+    found: Found,
+    path: &str,
+    deep: bool,
+    locks: Option<&Locks>,
+) -> Reply {
+    let mut list = String::from(BEGUN);
     let name = path.rsplit('/').next().filter(|name| !name.is_empty());
     let name = name.unwrap_or_else(|| listing.nested.tree().name());
-    let mut address = String::new();
-    for step in path.split('/').filter(|step| !step.is_empty()) {
-        let _ = write!(address, "/{}", encoded(step));
-    }
-    describe(&mut list, listing, found, &address, name);
+    let address = address_of(path);
+    describe(&mut list, listing, found, &address, name, locks);
     if let Found::Folder(folder) = found
         && deep
     {
@@ -99,18 +102,83 @@ pub(super) fn properties(listing: &Listing, found: Found, path: &str, deep: bool
                 continue;
             }
             let address = format!("{address}/{}", encoded(item.name));
-            describe(&mut list, listing, item.found, &address, item.name);
+            describe(&mut list, listing, item.found, &address, item.name, locks);
         }
     }
-    list.push_str("</D:multistatus>\n");
-    Reply::written(
-        StatusCode::MULTI_STATUS,
-        "application/xml; charset=utf-8",
-        list,
-    )
+    ended(list)
 }
 
-fn describe(list: &mut String, listing: &Listing, found: Found, address: &str, name: &str) {
+/// How a list of what is known of things begins.
+const BEGUN: &str =
+    "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n";
+
+fn ended(mut list: String) -> Reply {
+    list.push_str("</D:multistatus>\n");
+    Reply::written(StatusCode::MULTI_STATUS, XML, list)
+}
+
+const XML: &str = "application/xml; charset=utf-8";
+
+/// The address of `path`, without the host and without a `/` at its end.
+fn address_of(path: &str) -> String {
+    let mut address = String::new();
+    for step in path.split('/').filter(|step| !step.is_empty()) {
+        let _ = write!(address, "/{}", encoded(step));
+    }
+    address
+}
+
+/// Says of each property that it cannot be set.
+pub(super) fn unset(path: &str, properties: &[Property]) -> Reply {
+    let address = address_of(path);
+    let address = if address.is_empty() { "/" } else { &address };
+    let mut list = format!("{BEGUN}<D:response><D:href>{address}</D:href><D:propstat><D:prop>");
+    for Property { space, name } in properties {
+        let (space, name) = (escaped(space), escaped(name));
+        let _ = write!(list, "<P:{name} xmlns:P=\"{space}\"/>");
+    }
+    list.push_str(
+        "</D:prop><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:response>\n",
+    );
+    ended(list)
+}
+
+/// Says which lock a client holds from now on.
+pub(super) fn lock_given(status: StatusCode, lock: &Lock) -> Reply {
+    let mut text =
+        String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:prop xmlns:D=\"DAV:\">");
+    held(&mut text, Some(lock));
+    text.push_str("</D:prop>\n");
+    Reply::written(status, XML, text)
+}
+
+/// Says what lock there is on something.
+fn held(list: &mut String, lock: Option<&Lock>) {
+    list.push_str("<D:lockdiscovery>");
+    if let Some(lock) = lock {
+        let _ = write!(
+            list,
+            "<D:activelock><D:locktype><D:write/></D:locktype>\
+             <D:lockscope><D:exclusive/></D:lockscope><D:depth>{}</D:depth>\
+             <D:owner>{}</D:owner><D:timeout>Second-{}</D:timeout>\
+             <D:locktoken><D:href>{}</D:href></D:locktoken></D:activelock>",
+            if lock.deep { "infinity" } else { "0" },
+            escaped(&lock.owner),
+            lock.lasts.as_secs(),
+            escaped(&lock.token),
+        );
+    }
+    list.push_str("</D:lockdiscovery>");
+}
+
+fn describe(
+    list: &mut String,
+    listing: &Listing,
+    found: Found,
+    address: &str,
+    name: &str,
+    locks: Option<&Locks>,
+) {
     let (entry, slash) = match found {
         Found::Folder(entry) => (entry, "/"),
         Found::File(entry) => (entry, ""),
@@ -143,6 +211,14 @@ fn describe(list: &mut String, listing: &Listing, found: Found, address: &str, n
             time.written
         );
     }
+    if let Some(locks) = locks {
+        list.push_str(
+            "<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope>\
+             <D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>",
+        );
+        let path = listing.entry(entry).map_or("", |entry| &entry.path);
+        held(list, locks.on(path).as_ref());
+    }
     list.push_str("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n");
 }
 
@@ -151,7 +227,7 @@ fn describe(list: &mut String, listing: &Listing, found: Found, address: &str, n
 pub(super) fn too_deep() -> Reply {
     Reply::written(
         StatusCode::FORBIDDEN,
-        "application/xml; charset=utf-8",
+        XML,
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
          <D:error xmlns:D=\"DAV:\"><D:propfind-finite-depth/></D:error>\n"
             .to_owned(),

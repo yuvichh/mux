@@ -1108,6 +1108,7 @@ reached by SSH, in a bucket, in a drive, on the Hugging Face Hub.
 mux serve gdrive://Films
 mux serve server:/srv/site --exclude '*.key'
 MUX_SERVE_LOGIN=ann:secret mux serve ./photos --address :8080
+mux serve ./inbox --write
 ```
 
 - **A browser** shows each folder as a page of links, or as its own
@@ -1119,11 +1120,12 @@ MUX_SERVE_LOGIN=ann:secret mux serve ./photos --address :8080
 - **A file manager** opens the same address as a WebDAV folder. In the Finder
   that is Go, Connect to Server. With `MUX_WEBDAV_ENDPOINT` set to it, mux
   reads the whole folder as [`webdav://`](#webdav).
-- Nothing can be changed through it.
+- Nothing can be changed through it, unless you pass `--write`.
 
 | Flag | |
 | --- | --- |
 | `--address <ADDRESS>` | Where to answer: a port, an address of this machine, or both. The default is `8080`, which only this machine reaches. `:8080` is reached from any. `0` takes a port that is free. |
+| `--write` | Let clients save, move, copy and remove files and folders too: see below. |
 | `-L`, `--copy-links` | Follow symbolic links on local and SSH sources. |
 | `--include`, `--exclude`, `--exclude-from` | Show only some of a folder: see [Filter a folder](#filter-a-folder). What is left out cannot be fetched either. |
 
@@ -1140,6 +1142,43 @@ to make. A file that has changed since is looked up again before it is sent.
 A link inside the folder is followed. One that leads out of it is not there,
 and WebDAV leaves out a link to a folder, because a program that goes through
 all folders could go round for ever.
+
+### Write to a place through it
+
+With `--write` a client can also save files, make folders, and move, copy and
+remove them, by WebDAV or with plain `PUT` and `DELETE`:
+
+```sh
+mux serve ./inbox --write
+curl -T report.pdf http://127.0.0.1:8080/
+mux serve s3://my-bucket/shared --write
+mux serve crypt:server:backup// --write
+```
+
+The place can be a folder on this machine, one reached by SSH, a bucket, a
+drive, a WebDAV server, or any of them [encrypted](#encrypted-places). So a
+program that speaks nothing but WebDAV can keep its files in any of them.
+
+- **A file is replaced whole or not at all.** It gets its name once all of it
+  has arrived. If the client hangs up, what was there stays as it is. Until
+  then the file is in the folder it goes to, or on its way to another place,
+  in the folder that `MUX_STAGING` names. That needs room for it.
+- **Everyone sees a change at once**, without the place being listed again.
+- **Clients do not write over each other.** They can lock a file or a folder
+  for themselves, as WebDAV has it, or save it only if it is still the
+  version they read. Locks are forgotten when the server ends.
+- A file keeps the time that a client gives it in `X-OC-Mtime`, as rclone and
+  Nextcloud's programs do, where the place can say it again later. A bucket
+  and a WebDAV server cannot.
+- What is saved at a link is saved in the file it leads to, if that is in the
+  folder. Removing or moving a link leaves that file alone.
+- Not every client can do all that it would like. Properties that it makes up
+  are not kept, and a lock is for one client and not for several.
+
+`--write` lets anyone change the place who can read it, so with an address
+that other machines reach it needs `MUX_SERVE_LOGIN`. It does not go with a
+filter or with `--copy-links`: a client could save what it would not see
+then, or write to somewhere else.
 
 ## `mux sync`
 
@@ -1489,7 +1528,7 @@ field away or changes what one means.
 | `hash` | A digest from `mux hash`. | `path`, `digest` |
 | `comparison` | A path compared by `mux check`. | `path`, `equal` |
 | `mounted` | The filesystem is ready. | `place`, `path`, `read_only`, `allow_other` |
-| `serving` | `mux serve` answers from now on. | `place`, `url`, `login`: whether a name and a password are asked for, and `open`: whether other machines may reach it |
+| `serving` | `mux serve` answers from now on. | `place`, `url`, `login`: whether a name and a password are asked for, `open`: whether other machines may reach it, and `write`: whether clients may change it |
 | `protocol` | One row from `mux protocols`. | `scheme`, `reads`, `writes`, `about` |
 | `id` | The public node ID of this machine. | `node` |
 | `sign_in` | `mux login` waits for someone to open a page. | `drive`, `page` |

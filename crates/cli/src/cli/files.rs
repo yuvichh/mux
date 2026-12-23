@@ -31,7 +31,15 @@ pub(super) async fn open(
     rules: &Rules,
     copy_links: bool,
 ) -> anyhow::Result<Opened> {
-    let place = mux::locate(text)?;
+    open_place(&mux::locate(text)?, listing, rules, copy_links).await
+}
+
+pub(super) async fn open_place(
+    place: &mux::Location,
+    listing: Listing,
+    rules: &Rules,
+    copy_links: bool,
+) -> anyhow::Result<Opened> {
     if !rules.is_empty() && matches!(place, mux::Location::Ticket(_) | mux::Location::Web(_)) {
         return misuse(
             "Filters require folder places. Remove the filter flags or inspect a folder.",
@@ -39,9 +47,9 @@ pub(super) async fn open(
     }
     let mut selection = Selection::with_links(rules, copy_links);
     let sources = if listing == Listing::Complete {
-        cp::sync_filtered(&place, None, cp::Listing::Complete, &mut selection, false).await?
+        cp::sync_filtered(place, None, cp::Listing::Complete, &mut selection, false).await?
     } else {
-        cp::read_sources(&place, None, None, &[], listing, &mut selection).await?
+        cp::read_sources(place, None, None, &[], listing, &mut selection).await?
     };
     let plan = engine::plan(&sources, None, DEFAULT_CHUNK_SIZE).await?;
     let known = plan.known().to_vec();

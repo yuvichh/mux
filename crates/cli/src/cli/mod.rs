@@ -6,12 +6,15 @@ mod exit;
 mod files;
 mod filters;
 mod get;
+#[cfg(feature = "web")]
+mod keeper;
 #[cfg(feature = "cloud")]
 mod login;
 mod manage;
 #[cfg(test)]
 mod page;
 mod probe;
+mod reached;
 mod seed;
 mod send;
 #[cfg(feature = "web")]

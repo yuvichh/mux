@@ -121,11 +121,12 @@ Use FUSE on Linux or macFUSE 5.5 or later with FSKit on macOS 27 or later.
 
 [Show any place](docs/commands.md#mux-serve) to a browser, a media player or a
 file manager, over HTTP and WebDAV. Only this machine can reach it unless you
-say otherwise.
+say otherwise, and only with `--write` can anything be changed through it.
 
 ```sh
 mux serve gdrive://Films
 MUX_SERVE_LOGIN=ann:secret mux serve ./photos --address :8080
+mux serve crypt:server:backup// --write
 ```
 
 [Encrypt a folder](docs/commands.md#encrypted-places) before it leaves this

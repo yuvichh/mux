@@ -1,18 +1,25 @@
 //! A place shown over the web: to a browser, to a program that fetches
 //! files, and to one that opens a folder over WebDAV.
 //!
-//! Nothing can be changed through it. What a request for a file is
-//! answered with is decided in [`model::answer`]; here the request is read
-//! and the answer is written.
+//! Nothing can be changed through it, unless the server is given a
+//! [`Keeper`] that does it. What a request for a file is answered with is
+//! decided in [`model::answer`], and what comes of one that wants to change
+//! something in [`model::change`]; here the request is read and the answer
+//! is written.
 
+mod ask;
+mod change;
 mod file;
 mod folder;
+mod locks;
 mod reply;
 mod shelf;
 
 use crate::headers;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+pub use change::Keeper;
+use change::Writing;
 use hyper::body::Incoming;
 use hyper::header::{AUTHORIZATION, HOST, HeaderMap, HeaderValue, LOCATION};
 use hyper::server::conn::http1;
@@ -156,9 +163,11 @@ impl Server {
     }
 
     /// Answers requests for `shown` until it is dropped. As time goes by the
-    /// place is listed again with `list`. It ends by itself only if `shown`
-    /// is not a tree that can be walked, and gives what is wrong with it.
-    pub async fn run(self, shown: Shown, list: Lister) -> Failure {
+    /// place is listed again with `list`. What clients want to change is
+    /// done by `keeper`, and refused without one. It ends by itself only if
+    /// `shown` is not a tree that can be walked, and gives what is wrong
+    /// with it.
+    pub async fn run(self, shown: Shown, list: Lister, keeper: Option<Arc<dyn Keeper>>) -> Failure {
         let first = match Shelf::new(shown, list) {
             Ok(first) => first,
             Err(failure) => return failure,
@@ -167,6 +176,7 @@ impl Server {
             shelf: first,
             only_here: !self.is_open() && self.login.is_none(),
             login: self.login,
+            writing: keeper.map(Writing::new),
         });
         let mut connections = JoinSet::new();
         loop {
@@ -234,12 +244,14 @@ struct Desk {
     login: Option<Login>,
     /// Only this machine reaches the server, and it asks for no password.
     only_here: bool,
+    writing: Option<Writing>,
 }
 
 impl Desk {
-    async fn answer(&self, request: Request<Incoming>) -> Response {
+    async fn answer(self: &Arc<Self>, request: Request<Incoming>) -> Response {
         let (head, body) = request.into_parts();
-        let (method, path) = (head.method, head.uri.path());
+        let (method, path) = (&head.method, head.uri.path());
+        let writes = self.writing.is_some();
         let reply = if self.only_here && !names_this_machine(&head.headers) {
             Reply::text(
                 StatusCode::MISDIRECTED_REQUEST,
@@ -253,20 +265,29 @@ impl Desk {
         {
             Reply::log_in()
         } else if method == Method::OPTIONS {
-            Reply::what_is_possible(StatusCode::OK)
+            Reply::what_is_possible(StatusCode::OK, writes)
         } else if method == Method::GET || method == Method::HEAD {
             self.fetched(path, &head.headers, method == Method::HEAD)
                 .await
         } else if method.as_str() == "PROPFIND" {
-            if reply::read_past(body).await {
-                self.listed(path, &head.headers).await
-            } else {
-                Reply::text(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large.")
+            // All that is known is told, whatever is asked for. But a
+            // client that did not write what it meant to learns that.
+            match reply::read_all(body).await {
+                Some(body) if body.is_empty() || ask::is_xml(&body) => {
+                    self.listed(path, &head.headers).await
+                }
+                Some(_) => Reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "What came with the request is not XML.",
+                ),
+                None => Reply::text(StatusCode::PAYLOAD_TOO_LARGE, "The request is too large."),
             }
         } else {
-            Reply::what_is_possible(StatusCode::METHOD_NOT_ALLOWED)
+            let changed = self.changed(&head, body).await;
+            changed
+                .unwrap_or_else(|| Reply::what_is_possible(StatusCode::METHOD_NOT_ALLOWED, writes))
         };
-        let response = reply.finish(method == Method::HEAD);
+        let response = reply.finish(*method == Method::HEAD);
         tracing::info!("{method} {path} {}", response.status().as_u16());
         response
     }
@@ -320,7 +341,10 @@ impl Desk {
         };
         let listing: Arc<Listing> = self.shelf.current().await;
         match listing.find(&asked.path) {
-            Some(found) => folder::properties(&listing, found, &asked.path, deep),
+            Some(found) => {
+                let locks = self.writing.as_ref().map(|writing| &writing.locks);
+                folder::properties(&listing, found, &asked.path, deep, locks)
+            }
             None => Reply::nothing_there(),
         }
     }

@@ -1,3 +1,5 @@
+mod changes;
+
 use super::*;
 use crate::{Options, Origin};
 use engine::conformance::{Memory, Sample, check_source};
@@ -5,6 +7,7 @@ use futures_util::future::join_all;
 use model::artifact::{
     Entry, EntryKind, EntryMetadata, FileDigest, MIN_CHUNK_SIZE, PERMISSION_BITS, Timestamp,
 };
+use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -99,7 +102,7 @@ impl Running {
             count.fetch_add(1, Ordering::Relaxed);
             Box::pin(std::future::ready(list.lock().unwrap().clone()))
         });
-        tokio::spawn(server.run(shown, list));
+        tokio::spawn(server.run(shown, list, None));
         Self { at, next, times }
     }
 
@@ -108,7 +111,21 @@ impl Running {
     }
 
     async fn ask_as(&self, host: &str, method: &str, path: &str, headers: &[&str]) -> Answered {
+        self.send(host, method, path, headers, b"").await
+    }
+
+    async fn send(
+        &self,
+        host: &str,
+        method: &str,
+        path: &str,
+        headers: &[&str],
+        body: &[u8],
+    ) -> Answered {
         let mut request = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
+        if !body.is_empty() {
+            let _ = write!(request, "Content-Length: {}\r\n", body.len());
+        }
         for header in headers.iter().chain(&["Connection: close"]) {
             request.push_str(header);
             request.push_str("\r\n");
@@ -118,6 +135,8 @@ impl Running {
             .write_all((request + "\r\n").as_bytes())
             .await
             .unwrap();
+        // One that is refused may be answered before all of it is sent.
+        let _ = stream.write_all(body).await;
         let mut answer = Vec::new();
         // An answer that is broken off resets the connection.
         let _ = stream.read_to_end(&mut answer).await;

@@ -119,6 +119,50 @@ structure assembly.Assembly where
   held : artifact.bitfield.Bitfield
   missing : alloc.vec.Vec Std.U64
 
+/-- [model::change::There]
+    Source: 'crates/model/src/change.rs', lines 15:0-22:1
+    Visibility: public -/
+@[discriminant isize]
+inductive change.There where
+| Nothing : change.There
+| File : change.There
+| Folder : change.There
+
+/-- [model::change::Spot]
+    Source: 'crates/model/src/change.rs', lines 26:0-39:1
+    Visibility: public -/
+structure change.Spot where
+  there : change.There
+  in_folder : Bool
+  locked : Bool
+  «only» : object.Told
+  held : object.Told
+
+/-- [model::change::Verdict]
+    Source: 'crates/model/src/change.rs', lines 43:0-60:1
+    Visibility: public -/
+@[discriminant isize]
+inductive change.Verdict where
+| Made : change.Verdict
+| Done : change.Verdict
+| Absent : change.Verdict
+| NoFolder : change.Verdict
+| Taken : change.Verdict
+| Itself : change.Verdict
+| Locked : change.Verdict
+| Refused : change.Verdict
+
+/-- [model::change::Lies]
+    Source: 'crates/model/src/change.rs', lines 135:0-146:1
+    Visibility: public -/
+@[discriminant isize]
+inductive change.Lies where
+| Apart : change.Lies
+| Here : change.Lies
+| Holds : change.Lies
+| Above : change.Lies
+| Below : change.Lies
+
 /-- [model::listing::fate::Fate]
     Source: 'crates/model/src/listing/fate.rs', lines 13:0-27:1
     Visibility: public -/

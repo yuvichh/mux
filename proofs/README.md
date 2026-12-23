@@ -38,6 +38,13 @@ file has, a part never reaches past the end, and a client that wants the
 rest of a version that is gone is never sent a part of another. Reading
 the headers and comparing the versions they name is tested.
 
+`Model/Change.lean` proves when `mux serve --write` changes something: exactly
+when it can be done, nobody else holds a lock on it, and every condition of
+the request is met. What is there is replaced by what is moved or copied only
+with leave, and "something new is there" is said exactly when nothing was. A
+lock on a folder is on all that lies in it if it was taken so. Finding out
+what is there, and doing what was decided, is tested.
+
 `Model/Sealed.lean` proves where the bytes of a file are in its encrypted
 form. Two sizes never have encrypted forms of one size, so a file whose end
 is missing anywhere but between two blocks is found out by its size. The

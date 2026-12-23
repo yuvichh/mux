@@ -9,6 +9,7 @@
 //!
 //! Nothing here touches a store: what a place lists is handed in.
 
+pub mod blocks;
 pub mod fate;
 pub mod nested;
 pub mod pinned;

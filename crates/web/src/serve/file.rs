@@ -35,7 +35,7 @@ pub(super) struct Changed {
 impl Version {
     pub(super) fn of(listing: &Listing, entry: usize) -> Self {
         let size = listing.entry(entry).map_or(0, model::artifact::Entry::size);
-        let modified = listing.nested.tree().metadata(entry);
+        let modified = listing.nested.metadata(entry);
         let modified = modified.and_then(|metadata| metadata.modified);
         let known = listing.known(entry);
         let given = known.map_or(&[][..], |known| &known.validator);
@@ -64,6 +64,17 @@ impl Version {
                 })
             }),
         }
+    }
+
+    /// Says in `reply` which version there is.
+    pub(super) fn told_in(self, mut reply: Reply) -> Reply {
+        let modified = self.modified.map(|modified| modified.written);
+        for (name, value) in [(ETAG, self.tag), (LAST_MODIFIED, modified)] {
+            if let Some(value) = value.and_then(|value| HeaderValue::try_from(value).ok()) {
+                reply = reply.with(name, value);
+            }
+        }
+        reply
     }
 
     /// Whether a list of entity tags, or the `*` that stands for any, has
@@ -99,22 +110,34 @@ impl Version {
     }
 }
 
-/// Holds a request against the version that is there. A tag is believed
-/// before a time, which is not looked at where there is a tag.
-fn held_against(version: &Version, headers: &HeaderMap, head_only: bool) -> answer::Asked {
+/// The version a request wants and no other, held against the one that is
+/// there. A tag is believed before a time, which is not looked at where
+/// there is a tag.
+pub(super) fn only(version: &Version, headers: &HeaderMap) -> Told {
     let said = |name| text(headers, &name);
-    let only = match (said(IF_MATCH), said(IF_UNMODIFIED_SINCE)) {
+    match (said(IF_MATCH), said(IF_UNMODIFIED_SINCE)) {
         (Some(tags), _) => version.listed(tags, |tag| tag),
         (None, Some(date)) => version.since(date),
         (None, None) => Told::Unsaid,
-    };
-    let held = match (said(IF_NONE_MATCH), said(IF_MODIFIED_SINCE)) {
-        (Some(tags), _) => version.listed(tags, |tag| tag.strip_prefix("W/").unwrap_or(tag)),
-        (None, Some(date)) => version.since(date),
-        (None, None) => Told::Unsaid,
+    }
+}
+
+/// The version a request wants not to be there, by its tag.
+pub(super) fn but(version: &Version, headers: &HeaderMap) -> Told {
+    text(headers, &IF_NONE_MATCH).map_or(Told::Unsaid, |tags| {
+        version.listed(tags, |tag| tag.strip_prefix("W/").unwrap_or(tag))
+    })
+}
+
+/// Holds a request for a file against the version that is there.
+fn held_against(version: &Version, headers: &HeaderMap, head_only: bool) -> answer::Asked {
+    let said = |name| text(headers, &name);
+    let held = match (but(version, headers), said(IF_MODIFIED_SINCE)) {
+        (Told::Unsaid, Some(date)) => version.since(date),
+        (told, _) => told,
     };
     answer::Asked {
-        only,
+        only: only(version, headers),
         held,
         rest_of: said(IF_RANGE).map_or(Told::Unsaid, |given| version.rest_of(given)),
         // What is said of a file is said of the whole of it.
@@ -151,12 +174,7 @@ pub(super) async fn answer(
         // It is asked each time whether the file is still the same.
         .with(CACHE_CONTROL, is("no-cache"))
         .with(ACCEPT_RANGES, is("bytes"));
-    let modified = version.modified.map(|modified| modified.written);
-    for (name, value) in [(ETAG, version.tag), (LAST_MODIFIED, modified)] {
-        if let Some(value) = value.and_then(|value| HeaderValue::try_from(value).ok()) {
-            reply = reply.with(name, value);
-        }
-    }
+    reply = version.told_in(reply);
     let (offset, len) = match answer {
         Answer::Whole => (0, size),
         Answer::Part { offset, len } => {
@@ -183,7 +201,10 @@ pub(super) async fn answer(
     if head_only || len == 0 {
         return Ok(reply.of_length(len));
     }
-    let reader = listing.source.open(entry, offset, len).await?;
+    let Some((source, own)) = listing.source(entry) else {
+        return Ok(Reply::nothing_there());
+    };
+    let reader = source.open(own, offset, len).await?;
     let path = if file.path.is_empty() {
         name
     } else {
