@@ -15,7 +15,7 @@ use mux::filter::{Rules, Selection};
 use mux::place::{Failure, Source};
 use mux::{Crypt, Location};
 use std::collections::BTreeSet;
-use std::path::MAIN_SEPARATOR;
+use std::path::{MAIN_SEPARATOR, Path};
 use std::sync::{Arc, OnceLock};
 
 /// Where the password is read from. An argument would show it to every
@@ -191,6 +191,9 @@ impl Vault {
     async fn some_names(&self) -> anyhow::Result<Vec<String>> {
         match &*self.place.root {
             Location::Local(path) => {
+                if Path::new(path).is_file() {
+                    return self.is_a_file();
+                }
                 let listed = match std::fs::read_dir(path) {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
                     listed => listed.with_context(|| format!("Cannot list {path}")),
@@ -205,7 +208,10 @@ impl Vault {
             Location::Remote(remote) => {
                 let how = cp::how_to_reach();
                 let machine = mux::ssh::Machine::reach(&remote.host, remote.port, &how).await?;
-                Ok(machine.names(&remote.path).await?)
+                match machine.names(&remote.path).await? {
+                    Some(names) => Ok(names),
+                    None => self.is_a_file(),
+                }
             }
             #[cfg(feature = "cloud")]
             Location::Cloud(cloud) => {
@@ -227,6 +233,13 @@ impl Vault {
             Some(false) if !fit.any(|fits| fits) => self.another_password(),
             _ => Ok(()),
         }
+    }
+
+    fn is_a_file<T>(&self) -> anyhow::Result<T> {
+        misuse(format!(
+            "{} is a file. Name the folder that is encrypted, and the file in it after `//`.",
+            self.place.root
+        ))
     }
 
     fn another_password<T>(&self) -> anyhow::Result<T> {
@@ -297,12 +310,20 @@ pub(super) async fn read(
     } = vault.sort(&selection.excluded);
     selection.excluded = by_the_rules;
     let listed = match listed {
-        // Under another password everything has another name.
-        Err(error) if Exit::of(&error) == Exit::Absent => {
-            vault.fits().await?;
-            return Err(Failure::Absent(format!("Nothing is at {place}.")).into());
+        // Under another password everything has another name. And a file in
+        // place of the folder is absent to one system and an error to
+        // another, since its path is given with a slash at the end.
+        Err(error) => {
+            let absent = Exit::of(&error) == Exit::Absent;
+            if absent || matches!(*vault.place.root, Location::Local(_)) {
+                vault.fits().await?;
+            }
+            if absent {
+                return Err(Failure::Absent(format!("Nothing is at {place}.")).into());
+            }
+            return Err(error);
         }
-        listed => listed?,
+        Ok(listed) => listed,
     };
     let name = place_name(&vault.place);
     let mut sources: Vec<Arc<dyn Source>> = Vec::with_capacity(listed.len());
@@ -313,10 +334,7 @@ pub(super) async fn read(
         cut_off.extend(left_out.cut_off);
         let entries = opened.entries();
         if vault.is_all_of_it() && entries.first().is_none_or(|(root, _)| root.is_file()) {
-            return misuse(format!(
-                "{} is a file. Name the folder that is encrypted, and the file in it after `//`.",
-                vault.place.root
-            ));
+            return vault.is_a_file();
         }
         if entries.is_empty() {
             return Err(Failure::Corrupt(format!(

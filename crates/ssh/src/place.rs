@@ -86,15 +86,17 @@ impl Machine {
         }
     }
 
-    /// The names of what is in the folder `path`. None if there is no such
-    /// folder.
+    /// The names of what is in the folder `path`: none if nothing is there,
+    /// and `None` if what is there is no folder.
     ///
     /// # Errors
     ///
     /// Returns a failure if the folder cannot be read.
-    pub async fn names(&self, path: &str) -> Result<Vec<String>, Failure> {
-        if self.is_folder(path).await? != Some(true) {
-            return Ok(Vec::new());
+    pub async fn names(&self, path: &str) -> Result<Option<Vec<String>>, Failure> {
+        match self.is_folder(path).await? {
+            Some(true) => {}
+            Some(false) => return Ok(None),
+            None => return Ok(Some(Vec::new())),
         }
         let at = if path.is_empty() { "." } else { path };
         let place = format!("{}:{path}", self.host);
@@ -102,9 +104,8 @@ impl Machine {
         let names = entries
             .into_iter()
             .filter(|e| e.name != b"." && e.name != b"..");
-        Ok(names
-            .map(|entry| String::from_utf8_lossy(&entry.name).into_owned())
-            .collect())
+        let names = names.map(|entry| String::from_utf8_lossy(&entry.name).into_owned());
+        Ok(Some(names.collect()))
     }
 
     async fn lstat_opt(&self, path: &str) -> Result<Option<Attrs>, Failure> {

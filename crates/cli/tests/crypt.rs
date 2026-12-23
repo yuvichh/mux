@@ -436,6 +436,7 @@ fn what_cannot_be_done_with_an_encrypted_place_says_what_can() {
         (&["mv", "site", "crypt:vault"], "mux cp site crypt:vault"),
         (&["mv", "crypt:vault", "crypt:other//"], "without `crypt:`"),
         (&["ls", "crypt:site/empty"], "is a file"),
+        (&["cp", "site/index.html", "crypt:site/empty"], "is a file"),
         (&["rm", "crypt:vault"], "Pass -r"),
     ] {
         let (code, why) = trial.refused(args);
@@ -563,6 +564,15 @@ fn an_encrypted_folder_can_be_on_another_machine() {
         trial.ok(&["ls", "crypt:vault"]),
         ["file\t0\te", "folder\t0\tsite", "file\t13\tsite/index.html"]
     );
+    // A file there is no encrypted folder, to read or to write.
+    for args in [
+        ["ls", "crypt:server:site/empty", "--json"],
+        ["cp", "site/index.html", "crypt:server:site/empty"],
+    ] {
+        let output = mux(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(said(&output).contains("is a file"), "{args:?}");
+    }
     // Another password for the folder there, and one for all of home.
     for (password, vault) in [("tomato", &*vault), ("potato", "crypt:server:")] {
         let mut wrong = trial.command(&["cp", "site", vault]);
