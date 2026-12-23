@@ -4,7 +4,9 @@
 
 use model::artifact::path::is_safe_path;
 use model::artifact::{EntryKind, MIN_CHUNK_SIZE, Timestamp, Tree};
-use model::listing::{FILE_MODE, FOLDER_MODE, Listed, Made, folder};
+use model::listing::{
+    FILE_MODE, FOLDER_MODE, Listed, Made, folder, folders_above, removable, rounds,
+};
 use proptest::collection::vec;
 use proptest::prelude::*;
 use std::collections::BTreeSet;
@@ -72,6 +74,61 @@ fn shape(made: &Made) -> Vec<String> {
 }
 
 proptest! {
+    /// Each entry is removed once, what lies in a folder before the folder, and
+    /// all that is no folder in the first round.
+    #[test]
+    fn what_lies_in_a_folder_is_removed_in_an_earlier_round(
+        listing in vec(listed(), 0..40),
+        kept in vec(any::<prop::sample::Index>(), 0..3),
+    ) {
+        let tree = Tree::new("top", MIN_CHUNK_SIZE, folder(&listing).entries).unwrap();
+        let entries = tree.entries();
+        let kept = kept.iter().map(|at| entries[at.index(entries.len())].path.clone());
+        let picked = removable(&tree, &kept.collect(), true);
+        let rounds = rounds(&tree, picked.iter().copied());
+
+        let all: Vec<usize> = rounds.iter().flatten().copied().collect();
+        prop_assert_eq!(all.len(), picked.len());
+        prop_assert_eq!(
+            all.iter().collect::<BTreeSet<_>>(),
+            picked.iter().collect::<BTreeSet<_>>()
+        );
+        let when = |at: usize| rounds.iter().position(|round| round.contains(&at));
+        for &inner in &all {
+            if entries[inner].kind != EntryKind::Directory {
+                prop_assert_eq!(when(inner), Some(0));
+            }
+            for &outer in &all {
+                let above = &entries[outer].path;
+                let is_in = inner != outer
+                    && (above.is_empty() || entries[inner].path.starts_with(&format!("{above}/")));
+                prop_assert!(!is_in || when(inner) < when(outer));
+            }
+        }
+    }
+
+    /// Every folder on the way to a path is made once, and after the one it
+    /// lies in.
+    #[test]
+    fn a_folder_is_made_in_a_later_round_than_the_one_it_lies_in(
+        paths in vec("[ab]{1,2}(/[ab]{1,2}){0,3}", 0..12),
+    ) {
+        let rounds = folders_above(paths.iter().map(String::as_str));
+        let mut wanted = BTreeSet::new();
+        for path in &paths {
+            wanted.extend(path.match_indices('/').map(|(end, _)| &path[..end]));
+        }
+        let made: Vec<&str> = rounds.iter().flatten().copied().collect();
+        prop_assert_eq!(made.len(), wanted.len());
+        prop_assert_eq!(made.into_iter().collect::<BTreeSet<_>>(), wanted);
+        for (at, round) in rounds.iter().enumerate() {
+            prop_assert!(!round.is_empty());
+            for folder in round {
+                prop_assert_eq!(folder.matches('/').count(), at);
+            }
+        }
+    }
+
     /// Whatever a store lists, what is made of it is a tree.
     #[test]
     fn what_is_made_is_always_a_tree(listing in vec(listed(), 0..40)) {

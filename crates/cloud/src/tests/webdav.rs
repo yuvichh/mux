@@ -332,6 +332,7 @@ async fn webdav_checks_collections_ranges_and_versions_before_removal() {
     let inv = store.inventory("root", "dir").await.unwrap();
     assert!(inv.directories());
     assert_eq!(inv.read("a %é#", 1, 2).await.unwrap(), b"ne");
+    inv.make_folder_at("saved").await.unwrap();
     inv.backup("a %é#", "saved/old").await.unwrap();
     assert_eq!(files.lock().unwrap()["saved/old"], Some(b"one".to_vec()));
     files

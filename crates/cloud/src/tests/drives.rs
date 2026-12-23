@@ -683,6 +683,7 @@ async fn a_sync_keeps_what_it_replaces_and_removes_only_what_it_saw() {
         assert_eq!(listed.read("keep", 3, 4).await.unwrap(), b"keep");
         assert_eq!(listed.read("keep", 0, 0).await.unwrap(), b"");
 
+        listed.make_folder_at(".mux-trash/2/sub").await.unwrap();
         listed
             .backup("sub/old", ".mux-trash/2/sub/old")
             .await

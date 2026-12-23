@@ -664,20 +664,55 @@ removed what was there. Now the files are compared where they are, and moved.
 
 | Destination | sent again | moved | rclone |
 | --- | --- | --- | --- |
-| a machine over SSH | 127 s | 6.4 s | |
-| a bucket | 46.8 s | 4.4 s | 5.1 s |
+| a machine over SSH | 127 s | 3.4 s | |
+| a bucket | 46.8 s | 3.2 s | 5.1 s |
 | a folder in memory, no delay | 126 ms | 199 ms | 691 ms |
 
-Over SSH 3.4 of the seconds go into finding out that the files are the same. A
-move first took four round trips, one after another: is the file still as it
-was, is nothing at the new path, both once more in the function that renames,
-and the renaming. It takes two now, as both paths are looked at together, and
-the whole went from 9.2 s to 6.0 s.
+Moving a file over SSH first took four round trips, one after another: is the
+file still as it was, is nothing at the new path, both once more in the function
+that renames, and the renaming. It takes two now, as both paths are looked at
+together. That took the whole from 9.2 s to 6.0 s with `sftp-server` behind a TCP
+connection. With OpenSSH itself, as in the table, it was 4.2 s, and 3.4 s once 64
+files were moved at a time instead of 16.
 
 What did not get faster is the folder in memory: two files are read where one was
 read and written. On a disk it is the other way round, as what was written is read
 again to check it. One renamed file of 2 GiB on an Apple M4 with APFS, three
 times each, the middle value: 3.6 s sent again, 2.5 s moved.
+
+### Many files saved and removed
+
+2026-12-23, the same machine. What a sync replaces or removes was saved in the
+trash and removed one file after another, with every folder on the way there
+looked at for each of them. `mux rm -r` and `mux mv` in a bucket went on in the
+same way. Now the folders are made first, and then 64 files are asked for at a
+time over SSH, 32 in a bucket and 16 in a drive. 300 small files in four folders,
+20 ms away with 1 Gbit/s, twice each, the mean. The other machine is reached
+by OpenSSH 10.6, the bucket is `rclone serve s3`, and `rclone` is 1.76.1:
+
+| | one after another | many at a time | rclone |
+| --- | --- | --- | --- |
+| `mux sync --delete` that takes them away, over SSH | 93.6 s | 1.7 s | |
+| `mux rm -r` over SSH | 17.3 s | 1.3 s | |
+| `mux sync --delete` that takes them away, in a bucket | 40.8 s | 1.9 s | 5.0 s, `--backup-dir` |
+| `mux rm -r` in a bucket | 16.5 s | 0.94 s | 1.1 s, `purge` |
+| `mux mv` of their folder in a bucket | 24.0 s | 0.91 s | 8.0 s, `moveto` |
+
+How many at a time, for the sync that takes them away:
+
+| At a time | over SSH | in a bucket |
+| --- | --- | --- |
+| 16 | 3.2 s | 3.1 s |
+| 32 | 2.2 s | 1.9 s |
+| 64 | 1.7 s | 1.2 s |
+| 128 | 1.5 s | 0.9 s |
+
+`sftp` of OpenSSH has 64 requests on their way, too. A bucket takes a connection
+for each, so it stays at the 32 that mux has elsewhere.
+
+What did not help: writing the requests that wait to `ssh` in one piece. It is 8%
+faster if they go straight to a TCP connection, and makes no difference with
+`ssh`, which puts them together itself.
 
 ## Serving a folder
 

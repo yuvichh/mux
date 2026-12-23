@@ -478,7 +478,7 @@ fn ssh_sync_refuses_a_trash_link_before_replacing_any_file() {
     let out = trial.mux(&["sync", "from", &to]);
     assert!(!out.status.success());
     assert!(
-        text(&out.stderr).contains("trash path"),
+        text(&out.stderr).contains(".mux-trash\" is not a directory"),
         "{}",
         text(&out.stderr)
     );

@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Save, remove and move many files at a time over SSH, in buckets and in
+  drives. A sync that takes away 300 files on a machine 20 ms away takes 1.7
+  seconds instead of 94, and 1.9 instead of 41 in a bucket. `mux rm -r` takes
+  1.3 seconds instead of 17 there, and 0.9 instead of 17 in a bucket, and `mux
+  mv` of the folder in the bucket 0.9 instead of 24 (#264).
 - Remove all of a folder with `mux rm -r`. It stopped halfway if there was a
   pipe, a link that leads out of the folder, an unfinished copy or the trash of
   an earlier sync in it, and over SSH at any link. In Google Drive, what `mux
@@ -16,8 +21,8 @@ first. Each line names the pull request that made the change.
 - Move what was moved with `mux sync --delete`: a file that is in another
   folder or has another name now is moved at the destination, and not sent
   again and removed there. A renamed folder with a file of 256 MiB and 300
-  small ones on a machine 20 ms away took 127 seconds, and takes 6; in a bucket
-  it took 47, and takes 4. A sync in both directions does the same for what
+  small ones on a machine 20 ms away took 127 seconds, and takes 3; so it does
+  in a bucket, where it took 47. A sync in both directions does the same for what
   was moved on either side (#259).
 - Compare many files at a time: `mux check`, `mux hash`, `--checksum` and a
   sync no longer wait for one file before they look at the next. Checking 300

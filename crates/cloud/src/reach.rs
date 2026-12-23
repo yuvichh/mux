@@ -432,21 +432,31 @@ impl Store {
             )));
         }
         if !dry_run {
-            for (src_key, dst_key) in &pairs {
-                let made = if src_key.ends_with('/') {
-                    self.operator.create_dir(dst_key).await
+            let failed = |e: &opendal::Error, key: &str, done: &str| {
+                crate::objects::failure(e, &self.named(key), done, self.refused)
+            };
+            let pairs = &pairs;
+            let copied = (0..pairs.len()).map(|at| async move {
+                let (from, to) = &pairs[at];
+                let made = if from.ends_with('/') {
+                    self.operator.create_dir(to).await
                 } else {
-                    self.operator.copy(src_key, dst_key).await.map(drop)
+                    self.operator.copy(from, to).await.map(drop)
                 };
-                made.map_err(|e| {
-                    crate::objects::failure(&e, &self.named(src_key), "moved", self.refused)
-                })?;
-            }
+                made.map_err(|e| failed(&e, from, "moved"))
+            });
+            at_once(copied).await?;
             // What is in a folder goes before the folder.
-            for (src_key, _) in pairs.iter().rev() {
-                self.operator.delete(src_key).await.map_err(|e| {
-                    crate::objects::failure(&e, &self.named(src_key), "removed", self.refused)
-                })?;
+            let order = (0..pairs.len()).rev();
+            let (folders, files): (Vec<_>, Vec<_>) =
+                order.partition(|&at| pairs[at].0.ends_with('/'));
+            for round in [files, folders] {
+                let removed = round.into_iter().map(|at| async move {
+                    let from = &pairs[at].0;
+                    let removed = self.operator.delete(from).await;
+                    removed.map_err(|e| failed(&e, from, "removed"))
+                });
+                at_once(removed).await?;
             }
         }
         Ok(pairs
@@ -454,6 +464,15 @@ impl Store {
             .map(|(a, b)| (self.named(&a), self.named(&b)))
             .collect())
     }
+}
+
+/// Has several requests answered at a time, and stops at the first that fails.
+async fn at_once<W>(asked: impl Iterator<Item = W>) -> Result<(), Failure>
+where
+    W: Future<Output = Result<(), Failure>>,
+{
+    let answers = futures_util::stream::iter(asked).buffered(crate::stored::ASKED_AT_ONCE);
+    answers.try_for_each(|()| std::future::ready(Ok(()))).await
 }
 
 fn check_cloud_path(path: &str) -> Result<&str, Failure> {

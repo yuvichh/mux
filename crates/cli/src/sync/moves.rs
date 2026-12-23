@@ -7,10 +7,13 @@
 use super::{Clearing, Error, Input, Looked, Moves, SourceOfSync, all_of, cut_short, has_chunks};
 use crate::artifact::{DigestKind, Entry, FileDigest, Tree};
 use crate::engine::{self, inspect};
+use crate::listing::folders_above;
 use crate::mirror::{Plan, Step, pairing};
 use crate::place::{Failure, Precision, Source};
 use crate::store;
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(feature = "ssh", feature = "cloud"))]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -161,11 +164,6 @@ fn moved(looked: &Looked) -> impl Iterator<Item = (usize, &Entry, usize, &Entry)
     })
 }
 
-/// The folders above `path`, the innermost last.
-fn above(path: &str) -> impl Iterator<Item = &str> {
-    path.match_indices('/').map(|(end, _)| &path[..end])
-}
-
 /// Moves files in a folder of this machine, and takes away the folders that
 /// nothing is left in for that.
 pub(super) async fn move_here(looked: &Looked, clearing: &Clearing) -> Result<(), Error> {
@@ -173,7 +171,6 @@ pub(super) async fn move_here(looked: &Looked, clearing: &Clearing) -> Result<()
         return Ok(());
     };
     let mut moves = Vec::new();
-    let mut left = BTreeSet::new();
     for (old, from, new, to) in moved(looked) {
         let found = was.metadata(old).and_then(|found| found.modified);
         let mode = looked.wanted.metadata(new).map_or(0o644, |new| new.mode);
@@ -183,20 +180,19 @@ pub(super) async fn move_here(looked: &Looked, clearing: &Clearing) -> Result<()
             (from.size(), found),
             mode,
         ));
-        left.extend(above(&from.path).map(str::to_owned));
     }
     if moves.is_empty() {
         return Ok(());
     }
+    let left = folders_above(moved(looked).map(|(_, from, _, _)| from.path.as_str()));
     let steps = looked.plan.steps.iter();
     let removed: BTreeSet<&str> = steps
         .filter(|planned| planned.step == Step::Remove)
         .filter_map(|planned| Some(was.entries().get(planned.destination?)?.path.as_str()))
         .collect();
-    left.retain(|folder| removed.contains(folder.as_str()));
-
+    let left = left.iter().flatten().filter(|path| removed.contains(*path));
+    let left: Vec<_> = left.map(|folder| clearing.on_disk(folder)).collect();
     let root = clearing.root.clone();
-    let left: Vec<_> = left.iter().map(|folder| clearing.on_disk(folder)).collect();
     let work = tokio::task::spawn_blocking(move || {
         for (from, to, found, mode) in moves {
             store::move_file(&root, [&from, &to], found, mode).map_err(|source| Error::Change {
@@ -230,24 +226,16 @@ pub(super) async fn move_there(
     }
     let entries = was.entries().iter();
     let there: BTreeSet<&str> = entries.map(|entry| entry.path.as_str()).collect();
-    // Those that lie in one another are made one after another.
-    let mut folders: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
-    for (_, _, _, new) in moved(looked) {
-        for (depth, folder) in above(&new.path).enumerate() {
-            if !there.contains(folder) {
-                folders.entry(depth).or_default().insert(folder);
-            }
-        }
-    }
-    for folders in folders.into_values() {
-        let made = folders.into_iter().map(|folder| to.make_folder(folder));
-        inspect::in_order(made, |()| Ok(())).await?;
+    for folders in folders_above(moved(looked).map(|(_, _, _, new)| new.path.as_str())) {
+        let missing = folders.into_iter().filter(|path| !there.contains(path));
+        let made = missing.map(|folder| to.make_folder(folder));
+        inspect::at_once(to.at_once(), made, |()| Ok(())).await?;
     }
     let moves = moved(looked).map(|(_, old, _, new)| async move {
         let validator = to.move_file(&old.path, &new.path).await?;
         Ok::<_, Failure>((&new.path, validator))
     });
-    let done = inspect::in_order(moves, |(path, validator)| {
+    let done = inspect::at_once(to.at_once(), moves, |(path, validator)| {
         validators.extend(validator.map(|validator| (path.clone(), validator)));
         Ok(())
     });

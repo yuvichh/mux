@@ -9,7 +9,7 @@ use crate::artifact::{DEFAULT_CHUNK_SIZE, DigestKind, EntryKind, FileDigest, Tre
 use crate::cloud::{self, Store, Stored};
 use crate::engine;
 use crate::filter::{Rules, Selection};
-use crate::mirror::pairing;
+use crate::listing;
 use crate::mirror::{self, Compare, Match, Step};
 use crate::place::{Failure, Observer, Precision, Said};
 #[cfg(feature = "ssh")]
@@ -171,7 +171,10 @@ impl Destination {
             #[cfg(feature = "cloud")]
             Backend::Cloud { inventory, .. } => inventory.said(&tree.entries()[file].path),
             #[cfg(feature = "ssh")]
-            Backend::Ssh { .. } => Said::default(),
+            Backend::Ssh { .. } => {
+                let _ = (tree, file);
+                Said::default()
+            }
         }
     }
 
@@ -220,7 +223,7 @@ impl Destination {
         match &self.backend {
             #[cfg(feature = "cloud")]
             Backend::Cloud { .. } => {
-                if !pairing::may_read(false, tree.entries()[file].size()) {
+                if !mirror::pairing::may_read(false, tree.entries()[file].size()) {
                     return Ok(None);
                 }
                 self.digest(kind, tree, file).await.map(Some)
@@ -232,6 +235,16 @@ impl Destination {
                 };
                 (engine::inspect::side_at_hand(source, tree, &[], file).read)(kind).await
             }
+        }
+    }
+
+    /// How many files it is asked to do something with at a time.
+    pub(super) fn at_once(&self) -> usize {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { inventory, .. } => inventory.at_once(),
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { inventory, .. } => inventory.at_once(),
         }
     }
 
@@ -303,6 +316,39 @@ impl Destination {
         PathBuf::from(shown)
     }
 
+    /// Makes the folder `dir` that what is taken away is saved in, and the
+    /// folders in it that `paths` lie in.
+    async fn begin_backup(
+        &self,
+        dir: &str,
+        custom: bool,
+        paths: impl Iterator<Item = &str>,
+    ) -> Result<(), Failure> {
+        match &self.backend {
+            #[cfg(feature = "cloud")]
+            Backend::Cloud { inventory, .. } => {
+                let _ = custom;
+                inventory.make_folder_at(dir).await?;
+            }
+            #[cfg(feature = "ssh")]
+            Backend::Ssh { inventory, .. } => inventory.begin_backup(dir, custom).await?,
+        }
+        for folders in listing::folders_above(paths) {
+            let made = folders.into_iter().map(|folder| async move {
+                let folder = format!("{dir}/{folder}");
+                match &self.backend {
+                    #[cfg(feature = "cloud")]
+                    Backend::Cloud { inventory, .. } => inventory.make_folder_at(&folder).await,
+                    #[cfg(feature = "ssh")]
+                    Backend::Ssh { inventory, .. } => inventory.make_folder_at(&folder).await,
+                }
+            });
+            engine::inspect::at_once(self.at_once(), made, |()| Ok(())).await?;
+        }
+        Ok(())
+    }
+
+    /// Saves a file at `to`, in a folder that is there.
     async fn backup(&self, path: &str, to: &str, custom: bool) -> Result<(), Failure> {
         match &self.backend {
             #[cfg(feature = "cloud")]
@@ -311,13 +357,7 @@ impl Destination {
                 inventory.backup(path, to).await
             }
             #[cfg(feature = "ssh")]
-            Backend::Ssh { inventory, .. } => {
-                if custom {
-                    inventory.backup_to(path, to).await
-                } else {
-                    inventory.backup(path, to).await
-                }
-            }
+            Backend::Ssh { inventory, .. } => inventory.backup(path, to, custom).await,
         }
     }
 
@@ -444,17 +484,13 @@ impl Input<'_> {
             });
         }
         if let Some(was) = &synced.looked.was {
-            for step in synced
-                .looked
-                .plan
-                .steps
-                .iter()
-                .rev()
-                .filter(|s| s.step == Step::Remove)
-            {
-                if let Some(entry) = step.destination.and_then(|i| was.entries().get(i)) {
-                    to.remove(entry, options.trash).await?;
-                }
+            let steps = synced.looked.plan.steps.iter().rev();
+            let removed = steps.filter(|planned| planned.step == Step::Remove);
+            let removed = removed.filter_map(|planned| planned.destination);
+            for round in listing::rounds(was, removed) {
+                let gone = round.into_iter().map(|at| &was.entries()[at]);
+                let gone = gone.map(|entry| to.remove(entry, options.trash));
+                engine::inspect::at_once(to.at_once(), gone, |()| Ok(())).await?;
             }
         }
         Ok(synced)
@@ -622,19 +658,28 @@ async fn back_up(
             false,
         )
     };
-    let mut saved = false;
-    for step in &looked.plan.steps {
-        if matches!(step.step, Step::Remove | Step::Replace)
-            && let Some(entry) = step.destination.and_then(|i| was.entries().get(i))
-            && entry.is_file()
-        {
-            let path = if was.is_file() { below } else { &entry.path };
-            to.backup(&entry.path, &format!("{dir}/{path}{suffix}"), custom)
-                .await?;
-            saved = true;
-        }
+    let steps = looked.plan.steps.iter();
+    let taken = steps.filter(|planned| matches!(planned.step, Step::Remove | Step::Replace));
+    let taken = taken.filter_map(|planned| was.entries().get(planned.destination?));
+    let taken = taken.filter(|entry| entry.is_file());
+    let saved: Vec<(&str, &str)> = taken
+        .map(|entry| match entry.path.as_str() {
+            "" => ("", below),
+            path => (path, path),
+        })
+        .collect();
+    if saved.is_empty() {
+        return Ok(None);
     }
-    Ok(saved.then(|| to.trash_name(dir)))
+    let paths = saved.iter().map(|(_, path)| *path);
+    to.begin_backup(&dir, custom, paths).await?;
+    let dir_of = &dir;
+    let kept = saved.into_iter().map(|(from, path)| async move {
+        let at = format!("{dir_of}/{path}{suffix}");
+        to.backup(from, &at, custom).await
+    });
+    engine::inspect::at_once(to.at_once(), kept, |()| Ok(())).await?;
+    Ok(Some(to.trash_name(dir)))
 }
 
 fn check_source(to: &Destination, wanted: &Tree) -> Result<(), Error> {

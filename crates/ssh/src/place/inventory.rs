@@ -5,6 +5,10 @@ use crate::wire::{Kind, Request};
 use model::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Tree, is_safe_component};
 use model::filter::Selection;
 use model::place::{Failure, Source};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Tells the names apart that files have before they replace another.
+static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 /// A snapshot of the destination, with the connection used to inspect it.
 #[derive(Debug)]
@@ -90,6 +94,12 @@ impl Inventory {
         self.tree.as_ref()
     }
 
+    /// How many files the other machine is asked to do something with at a
+    /// time. As many requests are on their way with `sftp` of OpenSSH.
+    pub fn at_once(&self) -> usize {
+        64
+    }
+
     /// Readable source over the same snapshot, for checksum verification.
     pub fn source(&self) -> Option<&dyn Source> {
         self.remote.as_ref().map(|r| r as &dyn Source)
@@ -159,39 +169,22 @@ impl Inventory {
         Ok(())
     }
 
-    /// Link the old file into the trash before replacing it. Verify that
-    /// the trash and each component below it is a real directory.
+    /// Make the folder `dir` that what is taken away is saved in, and those it
+    /// lies in. No link may be on the way: from the trash on, or from the top
+    /// if the folder is a `custom` one.
     ///
     /// # Errors
     ///
-    /// Refuses links, changed files and servers lacking hard links.
-    pub async fn backup(&self, path: &str, to: &str) -> Result<(), Failure> {
-        self.backup_inner(path, to, false).await
-    }
-
-    /// Link the old file into a custom backup directory on the same host
-    /// before replacing or removing it.
-    ///
-    /// # Errors
-    ///
-    /// Refuses links, changed files, parent traversal, and servers lacking
-    /// hard links.
-    pub async fn backup_to(&self, path: &str, to: &str) -> Result<(), Failure> {
-        self.backup_inner(path, to, true).await
-    }
-
-    async fn backup_inner(&self, path: &str, to: &str, custom: bool) -> Result<(), Failure> {
-        let (from, kind) = self.checked(path).await?;
-        let (dir, _) = to
-            .rsplit_once('/')
-            .ok_or_else(|| Failure::Fatal("Missing SSH backup directory.".into()))?;
-        if kind != Kind::File
-            || (!custom && !dir.split('/').any(|n| n == model::mirror::TRASH))
-            || (custom && to.split('/').any(|n| n == ".."))
-        {
-            return Err(Failure::Fatal(
-                "Choose a regular file and a valid sync backup path.".into(),
-            ));
+    /// Refuses links and parent traversal, and fails if the server does.
+    pub async fn begin_backup(&self, dir: &str, custom: bool) -> Result<(), Failure> {
+        let mut names = dir.split('/');
+        let is_valid = if custom {
+            names.all(|name| name != "..")
+        } else {
+            names.any(|name| name == model::mirror::TRASH)
+        };
+        if !is_valid {
+            return Err(Failure::Fatal("Choose a valid sync backup path.".into()));
         }
         let mut part = String::new();
         // The way to the destination was gone already, whatever links it has.
@@ -205,23 +198,24 @@ impl Inventory {
             if name.is_empty() || name == "." || !is_below {
                 continue;
             }
-            match self.machine.lstat_opt(&part).await? {
-                Some(attrs) if attrs.kind() == Kind::Directory => {}
-                None => {
-                    let reply = self
-                        .machine
-                        .session
-                        .ask(&Request::Mkdir(part.as_bytes()))
-                        .answer()
-                        .await?;
-                    done(&reply, "create trash directory", &part)?;
-                }
-                Some(_) => {
-                    return Err(Failure::Fatal(format!(
-                        "SSH trash path {part:?} is not a directory. Move it aside and retry."
-                    )));
-                }
-            }
+            self.make_folder_at(&part).await?;
+        }
+        Ok(())
+    }
+
+    /// Link the old file to `to` on the same host before replacing or removing
+    /// it, in a folder that is there. If the folder is a `custom` one, an older
+    /// file there may be replaced.
+    ///
+    /// # Errors
+    ///
+    /// Refuses links, changed files and servers lacking hard links.
+    pub async fn backup(&self, path: &str, to: &str, custom: bool) -> Result<(), Failure> {
+        let (from, kind) = self.checked(path).await?;
+        if kind != Kind::File || to.split('/').any(|name| name == "..") {
+            return Err(Failure::Fatal(
+                "Choose a regular file and a valid sync backup path.".into(),
+            ));
         }
         if custom && let Some(existing) = self.machine.lstat_opt(to).await? {
             if existing.kind() != Kind::File {
@@ -230,7 +224,9 @@ impl Inventory {
                 )));
             }
             // Only replace an older backup after the new link succeeds.
-            let temp = format!("{dir}/.mux-backup-{}", std::process::id());
+            let (dir, _) = to.rsplit_once('/').unwrap_or((".", to));
+            let number = TEMPORARY.fetch_add(1, Ordering::Relaxed);
+            let temp = format!("{dir}/.mux-backup-{}-{number}", std::process::id());
             self.link(&from, &temp).await?;
             let result = self.machine.rename(&temp, to).await;
             if result.is_err() {
@@ -267,16 +263,25 @@ impl Inventory {
     ///
     /// Fails if the server refuses, unless the folder is there already.
     pub async fn make_folder(&self, path: &str) -> Result<(), Failure> {
-        let target = format!("{}/{path}", self.root);
+        self.make_folder_at(&self.target(path)).await
+    }
+
+    /// As [`Self::make_folder`], of a path on the other machine.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server refuses, or if something else is there, also a link.
+    pub async fn make_folder_at(&self, target: &str) -> Result<(), Failure> {
         let asked = self.machine.session.ask(&Request::Mkdir(target.as_bytes()));
-        let made = done(&asked.answer().await?, "create directory", &target);
-        if let Err(why) = made {
-            let there = self.machine.lstat_opt(&target).await?;
-            if there.is_none_or(|there| there.kind() != Kind::Directory) {
-                return Err(why);
-            }
+        let made = done(&asked.answer().await?, "create directory", target);
+        let Err(why) = made else { return Ok(()) };
+        match self.machine.lstat_opt(target).await? {
+            Some(there) if there.kind() == Kind::Directory => Ok(()),
+            Some(_) => Err(Failure::Fatal(format!(
+                "SSH path {target:?} is not a directory. Move it aside and retry."
+            ))),
+            None => Err(why),
         }
-        Ok(())
     }
 
     /// Move a listed file to `to`, where nothing was listed.
