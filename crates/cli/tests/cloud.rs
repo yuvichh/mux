@@ -516,7 +516,8 @@ async fn a_copy_to_a_bucket_that_was_cut_off_sends_the_parts_that_are_missing() 
     assert_eq!(cut_off.status.code(), Some(1), "{}", said(&cut_off));
     assert_eq!(trial.bucket.object("copy/large"), None);
     let there = trial.bucket.arriving();
-    assert_eq!(there.iter().map(Vec::len).collect::<Vec<_>>(), [2]);
+    let there = there.iter().map(Vec::len).collect::<Vec<_>>();
+    assert_eq!(there, [2], "{}", said(&cut_off));
 
     trial.bucket.take_all();
     let before = trial.bucket.asked().len();

@@ -12,7 +12,7 @@ use model::place::Failure;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// One thing that is written down.
@@ -70,8 +70,7 @@ impl Record {
 
     /// The lines at `path`, if there are any, and what they say.
     pub(super) fn open(path: &Path) -> Result<Option<(Self, Earlier)>, Failure> {
-        let file = OpenOptions::new().read(true).append(true).open(path);
-        let file = match file {
+        let file = match Self::options().open(path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             file => file.map_err(|e| unsaved(&e))?,
         };
@@ -82,20 +81,25 @@ impl Record {
             .read_to_end(&mut text)
             .map_err(|e| unsaved(&e))?;
         let (earlier, good) = read(&text);
-        record.file.set_len(good).map_err(|e| unsaved(&e))?;
+        record.cut(good)?;
         Ok(Some((record, earlier)))
     }
 
     /// Starts afresh at `path`.
     pub(super) fn create(path: &Path) -> Result<Self, Failure> {
         let made = path.parent().map_or(Ok(()), std::fs::create_dir_all);
-        let file = made.and_then(|()| {
-            let mut options = OpenOptions::new();
-            options.read(true).append(true).create(true).open(path)
-        });
-        let record = Self::locked(path, file.map_err(|e| unsaved(&e))?)?;
-        record.file.set_len(0).map_err(|e| unsaved(&e))?;
+        let file = made.and_then(|()| Self::options().create(true).open(path));
+        let mut record = Self::locked(path, file.map_err(|e| unsaved(&e))?)?;
+        record.cut(0)?;
         Ok(record)
+    }
+
+    /// How the file is opened. Not to append to it: Windows makes no file
+    /// shorter that was opened so, and the lock keeps the others out.
+    fn options() -> OpenOptions {
+        let mut options = OpenOptions::new();
+        options.read(true).write(true);
+        options
     }
 
     fn locked(path: &Path, file: File) -> Result<Self, Failure> {
@@ -111,6 +115,15 @@ impl Record {
             path: path.to_owned(),
             file,
         })
+    }
+
+    /// Drops what comes after the first `good` bytes. The next line goes
+    /// there.
+    fn cut(&mut self, good: u64) -> Result<(), Failure> {
+        let cut = self.file.set_len(good);
+        cut.and_then(|()| self.file.seek(SeekFrom::Start(good)))
+            .map(drop)
+            .map_err(|e| unsaved(&e))
     }
 
     /// Writes a line more.
