@@ -668,9 +668,9 @@ And over a bucket with a round trip of 20 ms, `rclone serve s3` behind
 | Write 10 small files | | 0.57 s | not compared |
 
 rclone says that a file is written before it sends any of it, and sends it
-five seconds later. With mux it is in the bucket by then. Reading one large
-file from far away is slow still: it is asked for in pieces of 128 KiB as the
-system asks for them, two at a time.
+five seconds later. With mux it is in the bucket by then. The 6.9 seconds were
+those of a mount that asks for what the system asks for, 128 KiB at a time.
+See below for what became of them.
 
 What was tried for the 1,000 small files, where one at a time counts:
 
@@ -679,6 +679,33 @@ What was tried for the 1,000 small files, where one at a time counts:
 | Every request is handed to another thread, so that none waits for one before it | First version. 0.35 s. |
 | Each is begun where it arrives, and handed over only if it has to wait | Kept. 0.28 s. |
 | Nothing is asked when a file is closed that was only read | Kept. 0.23 s. It also keeps a file that somebody else still writes to from being saved half done. |
+
+### Reading ahead
+
+2026-12-23, the same machine. One file of 256 MiB is read in order from a
+bucket behind `netem`, three times each, the middle value. A connection
+carries about 35 MB/s here at 100 ms, because the server's system holds no
+more than 4 MiB for it:
+
+| Round trip | asked for as the system does | read ahead | `rclone mount` | `mux cp` |
+| --- | --- | --- | --- | --- |
+| 20 ms | 27.2 s | 1.09 s | 2.25 s | 0.86 s |
+| 100 ms | | 4.7 s | 8.8 s | 3.0 s |
+
+64 MiB from a machine reached by SSH, 20 ms away: 22.5 s before, 1.6 s now. A
+local file of 512 MiB: 0.45 s before, 0.18 s now, because it is there when the
+system asks for it. The mount held 60 MB of memory in the end, and 30 MB
+before.
+
+What was tried, with 256 MiB at 100 ms unless it says something else:
+
+| Change | Result |
+| --- | --- |
+| As much ahead as was read before, up to 16 MiB, asked for again when half is used up | First version. 7.5 s. |
+| Up to 4 MiB, up to 64 MiB | 8.4 s and 6.1 s. |
+| Requests of 4 MiB at the most, so that there are more | No faster. The same bytes are asked for at the same time. |
+| Up to 32 MiB, asked for again when an eighth is used up | Kept. 4.7 s: more connections are busy all the time. |
+| Two or four times as much ahead as was read before | 3 to 10% faster for files of 2 to 128 MiB. Not kept: a program that reads only the beginning of a file would have three or five times as much fetched. |
 
 ## Links like real ones
 

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::Notify;
 
 /// How far one reader is read ahead of.
-const MOST: u64 = 16 << 20;
+const MOST: u64 = 32 << 20;
 
 /// What all of them may have in memory together, but for the little that
 /// each has just read.
@@ -89,6 +89,8 @@ struct Piece {
     len: u64,
     /// How much of it nobody has read yet.
     unread: u64,
+    /// How many wait for it. As long as somebody does it is kept.
+    wanted: usize,
     bytes: Option<Vec<u8>>,
 }
 
@@ -143,9 +145,14 @@ impl Ahead {
         }
         let run = {
             let mut runs = locked(&self.runs);
-            let goes_on = |run: &Arc<Run>| locked(&run.now).goes_on(offset, end);
-            let run = match runs.iter().rposition(goes_on) {
-                Some(at) => runs.remove(at),
+            // What is fetched ahead of one may reach past where another is.
+            let nearest = runs.iter().enumerate().filter_map(|(at, run)| {
+                let now = locked(&run.now);
+                let away = now.at.next.abs_diff(offset);
+                now.goes_on(offset, end).then_some((away, at))
+            });
+            let run = match nearest.min() {
+                Some((_, at)) => runs.remove(at),
                 None => Arc::new(Run::begin(offset)),
             };
             if runs.len() == PLACES {
@@ -167,6 +174,7 @@ impl Ahead {
             now.counted.get_or_insert_with(|| Counted::new(readers));
             self.fetch(&run, &mut now, before.till, till);
         }
+        now.want(offset, end);
         drop(now);
         Some(run)
     }
@@ -184,6 +192,7 @@ impl Ahead {
             let piece = Piece {
                 len,
                 unread: len,
+                wanted: 0,
                 bytes: None,
             };
             now.pieces.insert(at, piece);
@@ -299,8 +308,16 @@ impl Now {
         true
     }
 
-    /// Takes what is there of a file from `offset` to `end`. What was read
-    /// is not kept: the system does that.
+    /// Notes that somebody waits for what is there from `offset` to `end`.
+    fn want(&mut self, offset: u64, end: u64) {
+        let first = self.piece_at(offset).unwrap_or(offset);
+        for (_, piece) in self.pieces.range_mut(first..end) {
+            piece.wanted += 1;
+        }
+    }
+
+    /// Takes what is there of a file from `offset` to `end`, for somebody
+    /// who waited for it. What was read is not kept: the system does that.
     fn take(&mut self, offset: u64, end: u64) -> Found {
         if !self.has(offset, end) {
             return Found::Nowhere;
@@ -315,7 +332,7 @@ impl Now {
             && self
                 .pieces
                 .get(&first)
-                .is_some_and(|it| it.len == end - offset)
+                .is_some_and(|it| it.len == end - offset && it.wanted == 1)
         {
             let bytes = self.pieces.remove(&first).and_then(|piece| piece.bytes);
             self.tidy();
@@ -326,6 +343,7 @@ impl Now {
             let from = offset.max(at) - at;
             let till = end.min(at + piece.len) - at;
             piece.unread = piece.unread.saturating_sub(till - from);
+            piece.wanted = piece.wanted.saturating_sub(1);
             let range = usize::try_from(from).ok().zip(usize::try_from(till).ok());
             let bytes = piece.bytes.as_deref().zip(range);
             let Some(bytes) = bytes.and_then(|(bytes, (from, till))| bytes.get(from..till)) else {
@@ -340,8 +358,9 @@ impl Now {
     /// Drops what was read, and what was passed by.
     fn tidy(&mut self) {
         let kept = self.at.next.saturating_sub(BEHIND);
+        let is_of_use = |at: &u64, piece: &Piece| piece.unread > 0 && at + piece.len > kept;
         self.pieces
-            .retain(|at, piece| piece.unread > 0 && at + piece.len > kept);
+            .retain(|at, piece| piece.wanted > 0 || is_of_use(at, piece));
         if self.pieces.is_empty() {
             self.counted = None;
         }
@@ -455,7 +474,12 @@ mod tests {
         while at < till {
             let one = PIECE.min(till - at);
             let other = PIECE.min(till - at - one);
-            tokio::join!(is_read(ahead, at, one), is_read(ahead, at + one, other));
+            let both = async {
+                if other > 0 {
+                    is_read(ahead, at + one, other).await;
+                }
+            };
+            tokio::join!(is_read(ahead, at, one), both);
             at += one + other;
         }
     }
@@ -476,8 +500,8 @@ mod tests {
             let ends = asked.iter().map(|(offset, len)| offset + len);
             let begins = asked.iter().skip(1).map(|(offset, _)| *offset);
             assert!(ends.clone().take(asked.len() - 1).eq(begins), "{asked:?}");
-            assert_eq!(ends.last(), Some(SIZE));
-            assert!(asked.len() < if is_shared { 60 } else { 20 }, "{asked:?}");
+            assert_eq!(ends.max(), Some(SIZE));
+            assert!(asked.len() < 80, "{asked:?}");
             // Nothing is kept of it, and nobody is counted.
             let runs = ahead.runs.lock().unwrap();
             assert!(runs.iter().all(|run| locked(&run.now).pieces.is_empty()));
@@ -506,8 +530,38 @@ mod tests {
         let (ahead, _) = open(&place, SIZE);
         let half = SIZE / 2;
         tokio::join!(read_all(&ahead, 0, half), read_all(&ahead, half, SIZE));
+        // Each began once, and went on from there.
         let asked = place.asked.lock().unwrap();
-        assert!(asked.len() < 40, "{asked:?}");
+        let goes_on = |from: u64| asked.iter().any(|(offset, len)| offset + len == from);
+        let mut begun = asked.iter().map(|(offset, _)| *offset);
+        let begun: Vec<_> = begun.by_ref().filter(|&from| !goes_on(from)).collect();
+        assert_eq!(begun, [0, half], "{asked:?}");
+    }
+
+    /// A program that reads much at once has a system ask for all of it
+    /// before the first of it has come.
+    #[tokio::test(start_paused = true)]
+    async fn what_somebody_waits_for_is_not_fetched_twice() {
+        const SIZE: u64 = 64 << 20;
+        const EACH: u64 = 1 << 20;
+        for is_shared in [false, true] {
+            let place = place(is_shared, SIZE, 0);
+            let (ahead, _) = open(&place, SIZE);
+            let ahead = Arc::new(ahead);
+            for first in (0..SIZE).step_by(16 << 20) {
+                let mut at_once = tokio::task::JoinSet::new();
+                for offset in (first..first + (16 << 20)).step_by(1 << 20) {
+                    let ahead = ahead.clone();
+                    at_once.spawn(async move { is_read(&ahead, offset, EACH).await });
+                }
+                while let Some(read) = at_once.join_next().await {
+                    read.unwrap();
+                }
+            }
+            let asked = place.asked.lock().unwrap();
+            let all: u64 = asked.iter().map(|(_, len)| len).sum();
+            assert_eq!(all, SIZE, "{asked:?}");
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -396,7 +396,7 @@ async fn a_large_file_of_a_bucket_is_read_ahead_through_a_mount() {
         })
         .collect();
     ranges.sort_unstable();
-    assert!(ranges.len() < 20, "{ranges:?}");
+    assert!(ranges.len() < 60, "{ranges:?}");
     assert!(
         ranges.windows(2).all(|it| it[0].1 + 1 == it[1].0),
         "{ranges:?}"

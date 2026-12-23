@@ -63,13 +63,13 @@ fn smaller(one: u64, other: u64) -> u64 {
 /// bytes. What is to be fetched for that is what lies between how far it was
 /// asked for before and how far it is now.
 ///
-/// As much is fetched ahead as was read in order before, up to `limit`. It
-/// is asked for again only when half of that is used up, so that the
-/// requests grow and do not get many.
+/// As much is fetched ahead as was read in order before, up to `limit`. Each
+/// time an eighth of that is used up, that much is asked for again. So there
+/// are several requests on their way at once, which grow and do not get many.
 pub fn read(it: Stretch, offset: u64, len: u64, size: u64, limit: u64) -> Stretch {
     let next = larger(it.next, end_of(offset, len, size));
     let most = smaller(it.next - it.start, limit);
-    if it.till >= next && it.till - next >= most / 2 {
+    if it.till >= next && it.till - next >= most - most / 8 {
         return Stretch {
             start: it.start,
             next,
@@ -123,10 +123,10 @@ mod tests {
             .iter()
             .map(|(from, till)| (from / PIECE, till / PIECE))
             .collect();
-        assert_eq!(pieces[..5], [(0, 1), (1, 3), (3, 5), (5, 7), (7, 11)]);
+        assert_eq!(pieces[..5], [(0, 1), (1, 3), (3, 5), (5, 7), (7, 9)]);
         let largest = pieces.iter().map(|(from, till)| till - from).max();
-        assert!(largest <= Some(16), "{pieces:?}");
-        assert!(pieces.len() < 20, "{pieces:?}");
+        assert!(largest <= Some(3), "{pieces:?}");
+        assert!(pieces.len() < 50, "{pieces:?}");
         // One after the other, without a gap.
         assert!(pieces.windows(2).all(|it| it[0].1 == it[1].0), "{pieces:?}");
         // A small file is one request.

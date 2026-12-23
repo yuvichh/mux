@@ -25,6 +25,12 @@ does nothing. These results assume accurate digest comparisons and
 faithful reads, writes and removals. They cover the decision for a single
 file. They do not cover filesystem operations or crash recovery.
 
+`Model/Ahead.lean` proves how much `mux mount` fetches when somebody reads:
+all that they ask for, no byte twice as long as they go on, no more in all
+than twice as much as the reading came along, and never further ahead than
+the limit. Whoever reads one piece somewhere causes that piece alone to be
+fetched.
+
 `Model/Alike.lean` proves how two files are compared with as little reading
 as will tell. The answer is right whatever the places say of the files: a
 hint that does not match, such as an ETag that is no MD5, never makes two

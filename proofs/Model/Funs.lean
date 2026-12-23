@@ -171,13 +171,14 @@ def ahead.read
   if it.till >= next
   then
     let i2 ← it.till - next
-    let i3 ← most / 2#u64
-    if i2 >= i3
+    let i3 ← most / 8#u64
+    let i4 ← most - i3
+    if i2 >= i4
     then ok { it with next }
     else
-      let i4 ← ahead.end_of next most size
-      let i5 ← ahead.larger it.till i4
-      ok { it with next, till := i5 }
+      let i5 ← ahead.end_of next most size
+      let i6 ← ahead.larger it.till i5
+      ok { it with next, till := i6 }
   else
     let i2 ← ahead.end_of next most size
     let i3 ← ahead.larger it.till i2

@@ -1079,7 +1079,8 @@ mux mount crypt:server:backup// ./mnt --write
   flags, `--streams`, `--stall-timeout` and `--bwlimit`.
 - `mux mount PLACE FOLDER` shows a folder in an existing empty directory
   outside the source. Mux lists the tree once and reads file ranges on
-  demand. Nothing can be changed through it without
+  demand. Whoever reads a file in order is read ahead of, by up to 32 MiB,
+  and whoever jumps about in it fetches only what they read. Nothing can be changed through it without
   [`--write`](#write-to-a-place-through-a-mount). Press Ctrl-C to unmount.
   Mount again to see what others have changed. Mux refuses link chains that
   leave the mount, loop or exceed 40 links. Use `--allow-other` only to share
