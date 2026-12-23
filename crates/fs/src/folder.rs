@@ -12,7 +12,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Read, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// A tree's files in a local folder.
 ///
@@ -80,6 +80,8 @@ struct Inner {
     /// Primary names and directories where the system refused ownership.
     skipped_owners: Mutex<BTreeSet<usize>>,
     skipped_acls: Mutex<BTreeSet<usize>>,
+    /// The digest of a chunk of zeros, once somebody has asked for it.
+    of_zeros: OnceLock<Hash>,
 }
 
 /// Files that are whole and are still under their part names.
@@ -268,6 +270,7 @@ impl Folder {
             skipped_links: AtomicUsize::new(0),
             skipped_owners: Mutex::default(),
             skipped_acls: Mutex::default(),
+            of_zeros: OnceLock::new(),
             tree,
             root,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -869,13 +872,11 @@ impl Folder {
         let tree = &self.0.tree;
         let size = tree.chunk_size();
         let is_long = |index: &u64| tree.locate(*index).is_some_and(|place| place.len == size);
-        let mut of_zeros = None;
+        let digest = || Hash::of_zeros(size);
         let mut found: Vec<u64> = tree.file_chunks(file).collect();
         found.retain(|index| {
             is_long(index)
-                && expected(*index).is_some_and(|digest| {
-                    digest == *of_zeros.get_or_insert_with(|| Hash::of(&vec![0; size as usize]))
-                })
+                && expected(*index).is_some_and(|it| it == *self.0.of_zeros.get_or_init(digest))
         });
         found
     }
