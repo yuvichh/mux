@@ -9,7 +9,8 @@ use engine::conformance::Memory;
 use model::artifact::{MIN_CHUNK_SIZE, Timestamp};
 use model::filter::{Action, Rules, Selection};
 use model::location::Cloud;
-use model::place::{Failure, Sink, Source, Verification};
+use model::place::{Failure, Room, Sink, Source, Verification};
+use serde_json::json;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::Path;
@@ -60,6 +61,9 @@ pub(crate) struct World {
     pub(crate) lies: bool,
     /// How many requests are answered with a wish to be left alone.
     pub(crate) busy: usize,
+    /// How much room there is and how much of it is used, as the service
+    /// says it.
+    pub(crate) quota: serde_json::Value,
 }
 
 impl World {
@@ -828,6 +832,38 @@ async fn a_drive_that_asks_to_wait_is_waited_for_and_a_token_is_not_shown() {
         let account = drive.native.account().await.unwrap();
         assert_eq!(account, "whose");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_drive_says_how_much_room_it_has() {
+    let some = |total, used, free| Room { total, used, free };
+    let whole = some(Some(100), Some(30), Some(70));
+    let [dropbox, onedrive] = all().await;
+    let asked = async |drive: &Held, quota: serde_json::Value| {
+        drive.world.lock().unwrap().quota = quota;
+        drive.store().room("any/where").await
+    };
+
+    let alone = json!({"used": 30, "allocation": {".tag": "individual", "allocated": 100}});
+    assert_eq!(asked(&dropbox, alone).await, Ok(Some(whole)));
+    // One of a team can fill what the others left.
+    let team = json!({"used": 5, "allocation": {".tag": "team", "used": 30, "allocated": 100}});
+    assert_eq!(asked(&dropbox, team).await, Ok(Some(whole)));
+    let other = json!({"used": 5, "allocation": {".tag": "other"}});
+    assert_eq!(
+        asked(&dropbox, other).await,
+        Ok(Some(some(None, Some(5), None)))
+    );
+
+    let quota = json!({"total": 100, "used": 30, "remaining": 70, "state": "normal"});
+    assert_eq!(asked(&onedrive, quota).await, Ok(Some(whole)));
+    let no_limit = json!({"total": 0, "used": 30, "remaining": 0});
+    assert_eq!(
+        asked(&onedrive, no_limit).await,
+        Ok(Some(some(None, Some(30), None)))
+    );
+    let nothing = asked(&onedrive, json!(null)).await.unwrap_err();
+    assert!(nothing.to_string().contains("does not say"), "{nothing}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

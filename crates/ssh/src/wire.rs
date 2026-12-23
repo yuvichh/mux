@@ -5,6 +5,8 @@
 //! from bytes that are already there, and what the other machine sent is
 //! never taken to be well formed.
 
+use model::place::Room;
+
 /// The version of the protocol that is spoken.
 pub const VERSION: u32 = 3;
 
@@ -28,6 +30,8 @@ pub mod status {
     pub const PERMISSION_DENIED: u32 = 3;
     /// The request failed, for a reason the message gives.
     pub const FAILURE: u32 = 4;
+    /// The server does not have this request.
+    pub const UNSUPPORTED: u32 = 8;
 }
 
 /// The bits of a mode that say what kind of thing it is of.
@@ -58,6 +62,7 @@ pub(crate) mod kind {
     pub(crate) const READLINK: u8 = 19;
     pub(crate) const SYMLINK: u8 = 20;
     pub(crate) const EXTENDED: u8 = 200;
+    pub(crate) const EXTENDED_REPLY: u8 = 201;
     pub(crate) const STATUS: u8 = 101;
     pub(crate) const HANDLE: u8 = 102;
     pub(crate) const DATA: u8 = 103;
@@ -95,6 +100,9 @@ const NEW_DIRECTORY: u32 = 0o755;
 /// replaces whatever has that name in the same step. The request of the
 /// protocol refuses to replace anything.
 pub const REPLACE: &str = "posix-rename@openssh.com";
+
+/// The request, of OpenSSH's own, that says how much room there is.
+const ROOM: &str = "statvfs@openssh.com";
 
 /// Something asked of the other machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,6 +190,9 @@ pub enum Request<'a> {
         /// The path it is to have.
         to: &'a [u8],
     },
+    /// Say how much room the disk has that a path is on. Not every server
+    /// can.
+    Room(&'a [u8]),
     /// Make a link. The two paths are in the order OpenSSH reads them in,
     /// which is not the order the protocol was written with.
     Symlink {
@@ -214,7 +225,7 @@ impl Request<'_> {
             Self::Rename { .. } => kind::RENAME,
             Self::Readlink(_) => kind::READLINK,
             Self::Symlink { .. } => kind::SYMLINK,
-            Self::Replace { .. } | Self::Hardlink { .. } => kind::EXTENDED,
+            Self::Replace { .. } | Self::Hardlink { .. } | Self::Room(_) => kind::EXTENDED,
         }
     }
 
@@ -298,6 +309,10 @@ impl Request<'_> {
                 put_bytes(&mut packet, request.as_bytes());
                 put_bytes(&mut packet, from);
                 put_bytes(&mut packet, to);
+            }
+            Self::Room(path) => {
+                put_bytes(&mut packet, ROOM.as_bytes());
+                put_bytes(&mut packet, path);
             }
         }
         framed(packet)
@@ -414,6 +429,9 @@ pub enum Reply {
     Name(Vec<Named>),
     /// What is recorded about a path or an open file.
     Attrs(Attrs),
+    /// The answer to a request that the protocol does not have. What it says
+    /// depends on what was asked.
+    Extended(Vec<u8>),
 }
 
 /// A packet that is not one of this protocol's.
@@ -495,9 +513,24 @@ pub fn decode(packet: &[u8]) -> Result<(Option<u32>, Reply), Malformed> {
             Reply::Name(names)
         }
         kind::ATTRS => Reply::Attrs(rest.attrs()?),
+        kind::EXTENDED_REPLY => Reply::Extended(rest.0.to_vec()),
         _ => return Err(Malformed("a packet of a kind that answers nothing")),
     };
     Ok((Some(id), reply))
+}
+
+/// Reads the answer to [`Request::Room`].
+///
+/// # Errors
+///
+/// Returns [`Malformed`] if it is cut short.
+pub fn room(answer: &[u8]) -> Result<Room, Malformed> {
+    let mut rest = Bytes(answer);
+    // How much is best written at once: not used.
+    rest.u64()?;
+    let (size, all) = (rest.u64()?, rest.u64()?);
+    let (left, ours) = (rest.u64()?, rest.u64()?);
+    Ok(Room::of_blocks(size, all, left, ours))
 }
 
 /// Bytes that are read from their start.
@@ -586,7 +619,7 @@ pub(crate) mod served {
     }
 
     pub(crate) use super::kind::{
-        CLOSE, FSTAT, INIT, LSTAT, OPEN, OPENDIR, READ, READDIR, READLINK, REALPATH, STAT,
+        CLOSE, EXTENDED, FSTAT, INIT, LSTAT, OPEN, OPENDIR, READ, READDIR, READLINK, REALPATH, STAT,
     };
 
     /// Reads a request: everything after its length.
@@ -628,6 +661,7 @@ pub(crate) mod served {
             Reply::Data(_) => kind::DATA,
             Reply::Name(_) => kind::NAME,
             Reply::Attrs(_) => kind::ATTRS,
+            Reply::Extended(_) => kind::EXTENDED_REPLY,
         };
         packet.push(kind);
         if let Reply::Version(version) = reply {
@@ -652,6 +686,7 @@ pub(crate) mod served {
                 }
             }
             Reply::Attrs(attrs) => put_attrs(&mut packet, attrs),
+            Reply::Extended(bytes) => packet.extend(bytes),
         }
         framed(packet)
     }
@@ -687,6 +722,7 @@ mod tests {
             bytes().prop_map(Reply::Data),
             proptest::collection::vec(named, 0..5).prop_map(Reply::Name),
             attrs().prop_map(Reply::Attrs),
+            bytes().prop_map(Reply::Extended),
         ]
     }
 
@@ -816,6 +852,14 @@ mod tests {
             packet(&[&[kind::EXTENDED], &id, &counted(REPLACE.as_bytes()), &both])
         );
 
+        let expected = packet(&[
+            &[kind::EXTENDED],
+            &id,
+            &counted(ROOM.as_bytes()),
+            &counted(b"a"),
+        ]);
+        assert_eq!(Request::Room(b"a").encode(7), expected);
+
         // Where the link points first, and then the link: the order
         // OpenSSH reads them in.
         let link = Request::Symlink {
@@ -829,6 +873,21 @@ mod tests {
             &counted(b"latest.mux-part"),
         ]);
         assert_eq!(link.encode(7), expected);
+    }
+
+    #[test]
+    fn a_server_says_how_much_room_there_is() {
+        // What is best written at once, the size of a block, how many there
+        // are, how many are not used, and how many are ours. More follows.
+        let said = [65_536, 4096, 100, 40, 30, 7, 7].map(u64::to_be_bytes);
+        let answer = said.concat();
+        let whole = Room {
+            total: Some(409_600),
+            used: Some(245_760),
+            free: Some(122_880),
+        };
+        assert_eq!(room(&answer), Ok(whole));
+        assert!(room(&answer[..39]).is_err());
     }
 
     proptest! {
@@ -855,9 +914,15 @@ mod tests {
             let whole = answer(id, &reply);
             let body = &whole[4..];
             let short = &body[..cut.index(body.len())];
+            let _ = room(&bytes);
             // A version may be followed by more, so less of it can still
-            // be one. Nothing else can lose its end and stay whole.
-            if !matches!(reply, Reply::Version(_) | Reply::Status { .. }) {
+            // be one, and whoever asked for what the protocol does not have
+            // has to tell. Nothing else can lose its end and stay whole.
+            let may_be_less = matches!(
+                reply,
+                Reply::Version(_) | Reply::Status { .. } | Reply::Extended(_)
+            );
+            if !may_be_less {
                 prop_assert!(decode(short).is_err(), "{:?}", short);
             }
         }

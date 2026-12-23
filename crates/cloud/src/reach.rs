@@ -14,7 +14,7 @@ use futures_util::{StreamExt, TryStreamExt};
 use model::artifact::{DigestKind, FileDigest};
 use model::location::Cloud;
 use model::parts;
-use model::place::{Arrived, Failure};
+use model::place::{Arrived, Failure, Room};
 use opendal::services::{Azblob, Gcs, S3};
 use opendal::{HttpTransporter, Metadata, OperationContext, Operator};
 use reqsign_aws_v4 as aws;
@@ -183,6 +183,30 @@ impl Store {
                 Err(crate::objects::failure(&e, &place, "read", self.refused))
             }
         }
+    }
+
+    /// How much room there is at `path`: in all of a drive, or what a
+    /// server gives that folder. `None` for a bucket, which has no end and
+    /// does not say how much is in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a failure if the store cannot be reached or refuses.
+    pub async fn room(&self, path: &str) -> Result<Option<Room>, Failure> {
+        let room = if let Some(dav) = &self.dav {
+            dav.room(&self.operator, path).await?
+        } else if let Some(native) = &self.native {
+            native.room().await?
+        } else {
+            return Ok(None);
+        };
+        if room == Room::default() {
+            return Err(Failure::Fatal(format!(
+                "{} does not say how much room it has.",
+                self.named(path)
+            )));
+        }
+        Ok(Some(room.complete()))
     }
 
     /// Up to `most` names of what is right in the folder `path`: enough to

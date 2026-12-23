@@ -7,7 +7,7 @@ use crate::oauth::{Credentials, Service};
 use crate::reach::Said;
 use crate::upload::Upload;
 use model::artifact::{FileDigest, Timestamp};
-use model::place::{Arrived, Failure, Pending, Precision};
+use model::place::{Arrived, Failure, Pending, Precision, Room};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -331,6 +331,31 @@ impl Native for Drive {
 
     fn account(&self) -> Pending<'_, String> {
         Box::pin(async move { self.directory("", false).await?.ok_or_else(invalid) })
+    }
+
+    fn room(&self) -> Pending<'_, Room> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct About {
+            storage_quota: Quota,
+        }
+        // Numbers come as text. There is no limit for some accounts.
+        #[derive(Deserialize)]
+        struct Quota {
+            limit: Option<String>,
+            usage: Option<String>,
+        }
+        Box::pin(async move {
+            let url = format!("{}/drive/v3/about?fields=storageQuota", self.base);
+            let answer = checked(self.request(self.client.get(url)).await?)?;
+            let About { storage_quota } = decode(answer).await?;
+            let bytes = |said: Option<String>| said?.parse().ok();
+            Ok(Room {
+                total: bytes(storage_quota.limit),
+                used: bytes(storage_quota.usage),
+                free: None,
+            })
+        })
     }
 
     fn stat<'a>(&'a self, key: &'a str) -> Pending<'a, Option<native::Item>> {

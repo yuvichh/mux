@@ -1111,3 +1111,39 @@ fn ssh_copy_links_filters_and_backup_dir_work() {
         b"version-2"
     );
 }
+
+/// The other machine is this one, so it has the same disk, and says as much
+/// of it.
+#[test]
+fn a_machine_has_as_much_room_as_it_says_itself() {
+    let Some(trial) = Trial::new() else { return };
+    let site = trial.site();
+    let said = trial.mux(&["df", "site", &site, "--json"]);
+    assert!(said.status.success(), "{}", text(&said.stderr));
+    let lines: Vec<serde_json::Value> = text(&said.stdout)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    for (line, place) in lines.iter().zip(["site", &site]) {
+        assert_eq!(
+            (&line["event"], &line["place"]),
+            (&"room".into(), &place.into())
+        );
+        assert!(line["total"].as_u64().unwrap() > 0);
+        assert_eq!(line["total"], lines[0]["total"]);
+        assert!(line["free"].as_u64() <= line["total"].as_u64());
+    }
+    let shown = trial.mux(&["df", &site]);
+    let fields: Vec<_> = text(&shown.stdout)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(fields[0], lines[0]["total"].to_string());
+    assert_eq!(fields[3], site);
+    assert!(
+        text(&shown.stderr).contains(" free of "),
+        "{}",
+        text(&shown.stderr)
+    );
+}

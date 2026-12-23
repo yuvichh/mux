@@ -9,7 +9,7 @@ use crate::objects::DriveBody;
 use crate::reach::Said;
 use crate::upload::Upload;
 use model::artifact::{FileDigest, Timestamp};
-use model::place::{Arrived, Failure, Pending, Precision, Reader};
+use model::place::{Arrived, Failure, Pending, Precision, Reader, Room};
 use reqwest::{Response, StatusCode, header};
 use std::ops::Range;
 use std::path::Path;
@@ -56,6 +56,9 @@ pub(crate) trait Native: std::fmt::Debug + Send + Sync {
 
     /// Something that is the same for one account and no other.
     fn account(&self) -> Pending<'_, String>;
+
+    /// How much room the drive has for this account.
+    fn room(&self) -> Pending<'_, Room>;
 
     /// What is at `key`, if anything is.
     fn stat<'a>(&'a self, key: &'a str) -> Pending<'a, Option<Item>>;

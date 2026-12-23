@@ -1051,6 +1051,7 @@ that did not answer. If the ticket names web addresses, each has an
 ```sh
 mux ls gdrive://Projects --max-depth 2
 mux du s3://my-bucket/datasets --exclude '*.tmp'
+mux df . server: gdrive://
 mux tree ./project --max-depth 2 --exclude target/
 mux cat s3://my-bucket/site/index.html > index.html
 mux hash ./photos --include '*.jpg' --exclude '*'
@@ -1071,6 +1072,14 @@ mux mount crypt:server:backup// ./mnt --write
   there at once.
 - `mux du PLACE` prints total bytes, file count and place (plus folder and
   link counts on standard error and with `--json`). Accepts filter flags.
+- `mux df PLACE...` prints how many bytes there is room for where a place is,
+  how many of them are used, how many are free, and the place, separated by
+  tabs. It is in builds after 0.5.0. A folder says it of its disk, and so does
+  a machine reached by SSH, if its server is OpenSSH's. Google Drive, Dropbox
+  and OneDrive say it of the account, and a WebDAV server of the folder, if it
+  does at all. `-` (`null` with `--json`) stands for what a place does not say,
+  as for a drive without a limit. A bucket has no end, and `mux du` counts what
+  is in it.
 - `mux tree PLACE` displays a folder as an indented tree. Accepts
   `--max-depth <N>` and filter flags. With `--json`, emits `entry` events.
 - `mux cat FILE` streams one file to standard output. With `--json`,
@@ -1649,6 +1658,7 @@ field away or changes what one means.
 | `sync_plan` | In place of `synced`, with `--dry-run`. | `source`, `destination`, how many paths would get each step (`add`, `replace`, `move`, `touch`, `remove`, `keep`, `blocked`), `bytes` in files to add or replace, and `stopped` with the reason a safety check would halt the sync or null |
 | `entry` | An item listed by `mux ls` or `mux tree`. | `path`, `kind`, `bytes` |
 | `size` | The totals computed by `mux du`. | `place`, `bytes`, `files`, `folders`, `links` |
+| `room` | How much room a place has, from `mux df`. | `place`, and in bytes or `null`: `total`, `used` and `free`, which is what you may still write |
 | `created` | A directory created by `mux mkdir`. | `place` |
 | `touched` | A file created or timestamp-updated by `mux touch`. | `place` |
 | `removed` | A path removed (or planned) by `mux rm` or `mux rmdir`. | `path`, `dry_run` |

@@ -15,6 +15,7 @@
 use crate::artifact::{
     Bitfield, DigestKind, Entry, EntryMetadata, FileDigest, Hash, Timestamp, Tree,
 };
+use crate::room;
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -654,4 +655,94 @@ pub enum Verification {
     /// No digest was known. The size and the server's validator stayed the
     /// same throughout, and the digest was computed and reported.
     Consistent,
+}
+/// How much room a place has, in bytes. `None` is what it does not say, or
+/// has no limit for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Room {
+    /// How much there is, used or not.
+    pub total: Option<u64>,
+    /// How much is used.
+    pub used: Option<u64>,
+    /// How much more may be written.
+    pub free: Option<u64>,
+}
+
+impl Room {
+    /// What a file system says that has `all` blocks of `size` bytes, of
+    /// which `left` are not used and this user may use `ours`. A number that
+    /// is too large is not said.
+    pub fn of_blocks(size: u64, all: u64, left: u64, ours: u64) -> Self {
+        Self {
+            total: room::times(all, size),
+            used: if left > all {
+                None
+            } else {
+                room::times(all - left, size)
+            },
+            free: room::times(ours, size),
+        }
+    }
+
+    /// The same, with the one number that is missing if there is only one.
+    #[must_use]
+    pub fn complete(self) -> Self {
+        Self {
+            total: match self.total {
+                Some(total) => Some(total),
+                None => room::sum(self.used, self.free),
+            },
+            used: match self.used {
+                Some(used) => Some(used),
+                None => room::rest(self.total, self.free),
+            },
+            free: match self.free {
+                Some(free) => Some(free),
+                None => room::rest(self.total, self.used),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(total: Option<u64>, used: Option<u64>, free: Option<u64>) -> Room {
+        Room { total, used, free }
+    }
+
+    #[test]
+    fn blocks_are_counted_in_bytes() {
+        // Some of what is left is kept for the system.
+        let said = Room::of_blocks(4096, 100, 40, 30);
+        assert_eq!(said, room(Some(409_600), Some(245_760), Some(122_880)));
+        // As a folder that is made up on the way says it.
+        assert_eq!(Room::of_blocks(0, 0, 0, 0), room(Some(0), Some(0), Some(0)));
+        let too_many = Room::of_blocks(4096, u64::MAX, u64::MAX - 1, 0);
+        assert_eq!(too_many, room(None, Some(4096), Some(0)));
+        assert_eq!(Room::of_blocks(1, 1, 2, 2).used, None);
+    }
+
+    #[test]
+    fn the_third_number_is_worked_out_from_two() {
+        let whole = room(Some(10), Some(7), Some(3));
+        assert_eq!(room(None, Some(7), Some(3)).complete(), whole);
+        assert_eq!(room(Some(10), None, Some(3)).complete(), whole);
+        assert_eq!(room(Some(10), Some(7), None).complete(), whole);
+        // What is said stays, though some may be kept for the system.
+        let less = room(Some(10), Some(7), Some(1));
+        assert_eq!(less.complete(), less);
+        let over = room(Some(10), Some(12), None).complete();
+        assert_eq!(over.free, Some(0));
+        // One number says nothing of the others, and some are too large.
+        for alone in [
+            room(None, Some(7), None),
+            room(Some(7), None, None),
+            Room::default(),
+            room(None, Some(u64::MAX), Some(1)),
+        ] {
+            assert_eq!(alone.complete(), alone);
+        }
+    }
 }

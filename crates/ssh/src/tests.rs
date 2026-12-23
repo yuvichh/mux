@@ -166,6 +166,7 @@ fn serve(asked: &Asked, open: &mut HashMap<Vec<u8>, Open>, manner: &Manner, seen
             }
             failed(status::OK)
         }
+        served::EXTENDED => failed(status::UNSUPPORTED),
         _ => failed(status::FAILURE),
     }
 }
@@ -705,6 +706,29 @@ async fn a_folder_on_another_machine_is_a_place() {
     );
     let nothing = base.join("is not there");
     assert_eq!(machine.is_folder(nothing.to_str().unwrap()).await, Ok(None));
+}
+
+/// The room of a disk is what the machine itself says of it.
+#[tokio::test]
+async fn a_machine_says_how_much_room_there_is() {
+    let Some(machine) = this_machine().await else {
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().to_str().unwrap();
+    let there = machine.room(path).await.unwrap();
+    let (total, used) = (there.total.unwrap(), there.used.unwrap());
+    assert!(total > 0 && used <= total, "{there:?}");
+    // The folder where a login begins, which is this one here.
+    assert!(machine.room("").await.unwrap().total.is_some());
+    let nowhere = machine.room(&format!("{path}/nowhere")).await;
+    assert!(matches!(nowhere, Err(Failure::Absent(_))), "{nowhere:?}");
+
+    // A server that only has what the protocol asks for.
+    let (session, _) = served(Manner::default()).await;
+    let plain = crate::Machine::over(session.unwrap(), "host");
+    let why = plain.room(path).await.unwrap_err().to_string();
+    assert!(why.contains("SFTP server of host does not say"), "{why}");
 }
 
 /// Files on a machine whose shell is what `script` runs.

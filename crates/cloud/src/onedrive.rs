@@ -13,7 +13,7 @@ use crate::upload::{Upload, remember};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use model::artifact::{DigestKind, FileDigest, Timestamp};
-use model::place::{Failure, Pending, Precision};
+use model::place::{Failure, Pending, Precision, Room};
 use opendal::raw::percent_encode_path;
 use reqwest::{Client, RequestBuilder, Response, StatusCode, Url, header};
 use serde::Deserialize;
@@ -214,6 +214,12 @@ impl OneDrive {
         }
     }
 
+    async fn whole(&self) -> Result<Whole, Failure> {
+        let request = self.client.get(format!("{}/me/drive", self.base));
+        let answer = Self::done(self.send(request).await?, "onedrive://")?;
+        answer.json().await.map_err(|_| invalid())
+    }
+
     /// Sends to an address OneDrive gave, which is a key by itself: with no
     /// token, and with the address in no message.
     async fn send_to_key(&self, request: RequestBuilder) -> Result<Response, Failure> {
@@ -340,6 +346,20 @@ fn web_key(url: &Url) -> bool {
     url.scheme() == "https" || matches!(url.host_str(), Some("127.0.0.1"))
 }
 
+/// What `OneDrive` says of the drive itself.
+#[derive(Deserialize)]
+struct Whole {
+    id: String,
+    quota: Option<Quota>,
+}
+
+#[derive(Deserialize)]
+struct Quota {
+    total: Option<u64>,
+    used: Option<u64>,
+    remaining: Option<u64>,
+}
+
 impl Native for OneDrive {
     fn scheme(&self) -> &'static str {
         "onedrive"
@@ -350,15 +370,20 @@ impl Native for OneDrive {
     }
 
     fn account(&self) -> Pending<'_, String> {
-        #[derive(Deserialize)]
-        struct Drive {
-            id: String,
-        }
+        Box::pin(async move { Ok(self.whole().await?.id) })
+    }
+
+    fn room(&self) -> Pending<'_, Room> {
         Box::pin(async move {
-            let request = self.client.get(format!("{}/me/drive", self.base));
-            let answer = Self::done(self.send(request).await?, "onedrive://")?;
-            let drive: Drive = answer.json().await.map_err(|_| invalid())?;
-            Ok(drive.id)
+            let Some(quota) = self.whole().await?.quota else {
+                return Ok(Room::default());
+            };
+            Ok(Room {
+                // Some drives have no limit, and say so with a zero.
+                total: quota.total.filter(|&total| total > 0),
+                used: quota.used,
+                free: quota.remaining.filter(|_| quota.total != Some(0)),
+            })
         })
     }
 

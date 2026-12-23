@@ -39,6 +39,7 @@ pub mod parts;
 pub mod place;
 pub mod retry;
 pub mod rolling;
+pub mod room;
 pub mod run;
 pub mod schedule;
 pub mod sealed;

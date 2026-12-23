@@ -86,7 +86,7 @@ pub(crate) fn answer(world: &mut World, request: &Request, host: &str) -> Reply 
     assert_eq!(request.header("authorization"), Some("Bearer test"));
     let path = request.path.strip_prefix("/graph/me/drive").unwrap();
     if path.is_empty() {
-        return Reply::json(200, &json!({"id": "whose"}));
+        return Reply::json(200, &json!({"id": "whose", "quota": world.quota}));
     }
     let Some((key, more)) = meant(world, path) else {
         return no(404, "itemNotFound");

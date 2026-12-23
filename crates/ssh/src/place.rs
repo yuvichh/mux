@@ -14,7 +14,7 @@ pub use inventory::Inventory;
 
 use crate::remote::{Options, directory_entries, reach};
 use crate::session::{Asked, Session};
-use crate::wire::{self, Attrs, Kind, Reply, Request, status};
+use crate::wire::{self, Attrs, Kind, Malformed, Reply, Request, status};
 use model::artifact::{
     Bitfield, DigestKind, EntryKind, EntryMetadata, FileDigest, Hash, PART_SUFFIX, Timestamp, Tree,
     is_safe_component,
@@ -23,7 +23,7 @@ use model::assembly::Assembly;
 use model::filter::Selection;
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
-    Precision, Reader, Said, Sink, Source,
+    Precision, Reader, Room, Said, Sink, Source,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -159,6 +159,30 @@ impl Machine {
             Reply::Attrs(found) => Ok(Some(found)),
             Reply::Status { code, .. } if code == status::NO_SUCH_FILE => Ok(None),
             other => Err(refused(&other, "inspect", &format!("{}:{path}", self.host))),
+        }
+    }
+
+    /// How much room the disk has that `path` is on. The empty path is the
+    /// folder where a login there begins.
+    ///
+    /// # Errors
+    ///
+    /// Fails if nothing is at `path`, or the server does not say.
+    pub async fn room(&self, path: &str) -> Result<Room, Failure> {
+        let place = format!("{}:{path}", self.host);
+        let path = if path.is_empty() { "." } else { path };
+        let asked = self.session.ask(&Request::Room(path.as_bytes()));
+        match asked.answer().await? {
+            Reply::Extended(said) => wire::room(&said).map_err(|Malformed(what)| {
+                Failure::Corrupt(format!("{} answered with {what}", self.host))
+            }),
+            Reply::Status { code, .. } if code == status::UNSUPPORTED => {
+                Err(Failure::Fatal(format!(
+                    "The SFTP server of {} does not say how much room there is. Run `df` there.",
+                    self.host
+                )))
+            }
+            other => Err(refused(&other, "find the disk of", &place)),
         }
     }
 

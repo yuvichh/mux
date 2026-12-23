@@ -50,6 +50,7 @@ const PROVEN_MODULES: &[&str] = &[
     "crate::parts",
     "crate::retry",
     "crate::rolling",
+    "crate::room",
     "crate::schedule",
     "crate::sealed",
 ];

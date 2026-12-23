@@ -28,6 +28,9 @@ fuser = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 xattr.workspace = true
 
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+fs4.workspace = true
+
 [target.'cfg(target_os = "macos")'.dependencies]
 exacl.workspace = true
 
