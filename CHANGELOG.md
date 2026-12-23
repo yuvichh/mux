@@ -87,6 +87,8 @@ first. Each line names the pull request that made the change.
   Conflicts stop both directions. A missing file is restored.
 - Inspect files with `mux ls`, `cat`, `hash` and `check`.
 - Mount a folder read-only on Linux and macOS with `mux mount`.
+- Make folders with `mux mkdir`, and move files over SSH with `mux mv`,
+  through a symbolic link to a folder, such as `/var` on a Mac (#230).
 - `mux protocols --json` reports each backend’s read and write support.
   `mux id --json` reports the public node ID.
 - Find out with one request whether a path in a bucket is a folder. A copy or

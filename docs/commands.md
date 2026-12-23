@@ -981,7 +981,8 @@ mux mount gdrive://Projects ./mnt
   Differences give exit code 1. A comparison stops if the listing is
   incomplete.
 - `mux mkdir PLACE...` creates directories (including missing parents) on
-  local, SSH and cloud places.
+  local, SSH and cloud places. A symbolic link to a directory counts as that
+  directory.
 - `mux rmdir PLACE...` removes empty directories on local, SSH and cloud
   places and stops if a directory still holds files.
 - `mux touch PLACE...` creates an empty file if absent or updates the
