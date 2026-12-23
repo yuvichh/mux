@@ -641,6 +641,45 @@ same 2,000 small files into a place that holds 100,000:
 | The listing is copied if another request reads it, and changed | First version. 0.57 to 1.21 s. In a profile the copying was the most work after that of the disk. |
 | It lies in blocks of 256 that copies share, and one block is copied | Kept. 0.20 s, as in an empty place. |
 
+## A mounted place
+
+2026-12-23, Linux 7.3 in a virtual machine with four cores of an Apple M4,
+all files in memory and nothing cached by the system before each step. `mux
+mount` as it was before it could write, `mux mount --write`, and `rclone
+mount --vfs-cache-mode full` 1.76.1, over a folder. Five times each in turn,
+the middle value:
+
+| | before | `mux mount --write` | `rclone mount` |
+| --- | --- | --- | --- |
+| Read 512 MiB | 0.56 s | 0.45 s | 1.06 s |
+| Read 1,000 small files | 0.20 s | 0.23 s | 0.51 s |
+| Write 512 MiB | | 0.43 s | 1.10 s |
+| Write 1,000 small files | | 0.42 s | 0.59 s |
+| Remove them | | 0.23 s | 0.32 s |
+
+And over a bucket with a round trip of 20 ms, `rclone serve s3` behind
+`netem`, three times each:
+
+| | before | `mux mount --write` | `rclone mount` |
+| --- | --- | --- | --- |
+| Read 64 MiB | 13.7 s | 6.9 s | 0.70 s |
+| 16 programs read 160 small files | 4.39 s | 0.31 s | 4.76 s |
+| Write 64 MiB | | 2.6 s | not compared |
+| Write 10 small files | | 0.57 s | not compared |
+
+rclone says that a file is written before it sends any of it, and sends it
+five seconds later. With mux it is in the bucket by then. Reading one large
+file from far away is slow still: it is asked for in pieces of 128 KiB as the
+system asks for them, two at a time.
+
+What was tried for the 1,000 small files, where one at a time counts:
+
+| Change | Result |
+| --- | --- |
+| Every request is handed to another thread, so that none waits for one before it | First version. 0.35 s. |
+| Each is begun where it arrives, and handed over only if it has to wait | Kept. 0.28 s. |
+| Nothing is asked when a file is closed that was only read | Kept. 0.23 s. It also keeps a file that somebody else still writes to from being saved half done. |
+
 ## Links like real ones
 
 Loopback has no distance, no limit of speed and no loss. A real link has

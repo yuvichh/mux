@@ -130,7 +130,11 @@ pub(crate) fn set_mode_at(path: &std::path::Path, mode: u16) -> io::Result<()> {
 
 /// When a file or directory was last modified, if the system says.
 pub(crate) fn modified_of(metadata: &std::fs::Metadata) -> Option<Timestamp> {
-    let time = metadata.modified().ok()?;
+    timestamp(metadata.modified().ok()?)
+}
+
+/// The system's own kind of time as one that is recorded.
+pub(crate) fn timestamp(time: SystemTime) -> Option<Timestamp> {
     Some(match time.duration_since(UNIX_EPOCH) {
         Ok(after) => Timestamp {
             seconds: i64::try_from(after.as_secs()).ok()?,

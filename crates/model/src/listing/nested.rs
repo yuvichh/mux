@@ -227,14 +227,14 @@ impl Nested {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::artifact::{Entry, EntryMetadata, MIN_CHUNK_SIZE};
     use alloc::string::String;
 
     /// A tree of these paths: one that ends in `/` is a folder, and one with
     /// ` -> ` in it is a link.
-    fn nested(paths: &[&str]) -> Nested {
+    pub(in crate::listing) fn nested(paths: &[&str]) -> Nested {
         let entry = |path: &&str| {
             let (path, kind) = if let Some((path, target)) = path.split_once(" -> ") {
                 let target = String::from(target);

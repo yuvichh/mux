@@ -1,97 +1,75 @@
 //! What a client changes through the server.
 
 use super::*;
-use crate::serve::change::Keeper;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// A folder of this machine, changed with nothing but the standard library.
-struct Disk {
-    root: PathBuf,
-    rooms: PathBuf,
-    count: AtomicUsize,
+/// A folder of this machine that sometimes takes nothing.
+struct Moody {
+    disk: fs::Disk,
     /// What saving a file ends with, if it is not to be done.
     breaks: Mutex<Option<Failure>>,
 }
 
-fn look(path: &Path) -> Result<Shown, Failure> {
-    let scanned = fs::scan(path, MIN_CHUNK_SIZE).map_err(|e| Failure::Fatal(e.to_string()))?;
-    let tree = Arc::new(scanned.tree);
-    let source = fs::Folder::for_serving(tree.clone(), scanned.root, false);
-    Ok(Shown {
-        known: vec![Foreknown::default(); tree.entries().len()],
-        source: Arc::new(source.map_err(|e| Failure::Fatal(e.to_string()))?),
-        tree,
-    })
-}
-
-impl Disk {
-    fn at(&self, path: &str) -> PathBuf {
-        self.root.join(path)
-    }
-}
-
-fn done(done: std::io::Result<()>) -> Pending<'static, ()> {
-    let done = done.map_err(|e| Failure::Fatal(e.to_string()));
-    Box::pin(std::future::ready(done))
-}
-
-impl Keeper for Disk {
-    fn room(&self, _: &str) -> Result<PathBuf, Failure> {
-        let next = self.count.fetch_add(1, Ordering::Relaxed);
-        Ok(self.rooms.join(next.to_string()))
+impl Keeper for Moody {
+    fn room(&self, path: &str) -> Result<String, Failure> {
+        self.disk.room(path)
     }
 
-    fn save<'a>(&'a self, arrived: &'a Path, path: &'a str) -> Pending<'a, ()> {
-        if let Some(failure) = self.breaks.lock().unwrap().take() {
-            return Box::pin(std::future::ready(Err(failure)));
+    fn put_aside(&self, room: &str, path: &str) -> String {
+        self.disk.put_aside(room, path)
+    }
+
+    fn fetch<'a>(&'a self, path: &'a str, room: &'a str) -> Pending<'a, ()> {
+        self.disk.fetch(path, room)
+    }
+
+    fn save<'a>(&'a self, room: &'a str, path: &'a str) -> Pending<'a, ()> {
+        match self.breaks.lock().unwrap().take() {
+            Some(failure) => Box::pin(std::future::ready(Err(failure))),
+            None => self.disk.save(room, path),
         }
-        done(std::fs::rename(arrived, self.at(path)))
     }
 
     fn make_folder<'a>(&'a self, path: &'a str) -> Pending<'a, ()> {
-        done(std::fs::create_dir(self.at(path)))
+        self.disk.make_folder(path)
     }
 
     fn remove<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, ()> {
-        let removed = if is_folder {
-            std::fs::remove_dir_all(self.at(path))
-        } else {
-            std::fs::remove_file(self.at(path))
-        };
-        let removed = removed.map_err(|e| Failure::Absent(e.to_string()));
-        Box::pin(std::future::ready(removed))
+        self.disk.remove(path, is_folder)
     }
 
-    fn rename<'a>(&'a self, from: &'a str, to: &'a str, _: bool) -> Pending<'a, ()> {
-        done(std::fs::rename(self.at(from), self.at(to)))
+    fn remove_empty<'a>(&'a self, path: &'a str) -> Pending<'a, ()> {
+        self.disk.remove_empty(path)
     }
 
-    fn copy<'a>(&'a self, from: &'a str, to: &'a str, _: bool) -> Pending<'a, ()> {
-        fn all_of(from: &Path, to: &Path) -> std::io::Result<()> {
-            if !from.is_dir() {
-                return std::fs::copy(from, to).map(drop);
-            }
-            std::fs::create_dir(to)?;
-            for entry in std::fs::read_dir(from)? {
-                let entry = entry?;
-                all_of(&entry.path(), &to.join(entry.file_name()))?;
-            }
-            Ok(())
-        }
-        done(all_of(&self.at(from), &self.at(to)))
+    fn rename<'a>(&'a self, from: &'a str, to: &'a str, is_folder: bool) -> Pending<'a, ()> {
+        self.disk.rename(from, to, is_folder)
     }
 
-    fn look<'a>(&'a self, path: &'a str, _: bool) -> Pending<'a, Shown> {
-        Box::pin(std::future::ready(look(&self.at(path))))
+    fn copy<'a>(&'a self, from: &'a str, to: &'a str, is_folder: bool) -> Pending<'a, ()> {
+        self.disk.copy(from, to, is_folder)
     }
+
+    fn record<'a>(&'a self, path: &'a str, metadata: EntryMetadata) -> Pending<'a, ()> {
+        self.disk.record(path, metadata)
+    }
+
+    fn look<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, Shown> {
+        self.disk.look(path, is_folder)
+    }
+}
+
+async fn look(place: &Path) -> Result<Shown, Failure> {
+    fs::Disk::new(place).look("", true).await
 }
 
 /// A server that may change the folder it shows.
 struct Changing {
     server: Running,
     tmp: tempfile::TempDir,
-    disk: Arc<Disk>,
+    root: PathBuf,
+    disk: Arc<Moody>,
 }
 
 impl Changing {
@@ -101,9 +79,8 @@ impl Changing {
 
     async fn asking(paths: &[&str], login: Option<&str>) -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let (root, rooms) = (tmp.path().join("site"), tmp.path().join("rooms"));
+        let root = tmp.path().join("site");
         std::fs::create_dir(&root).unwrap();
-        std::fs::create_dir(&rooms).unwrap();
         for path in paths {
             if path.ends_with('/') {
                 std::fs::create_dir_all(root.join(path)).unwrap();
@@ -118,20 +95,20 @@ impl Changing {
         let (count, place) = (times.clone(), root.clone());
         let list: Lister = Box::new(move || {
             count.fetch_add(1, Ordering::Relaxed);
-            Box::pin(std::future::ready(look(&place)))
+            let place = place.clone();
+            Box::pin(async move { look(&place).await })
         });
-        let disk = Arc::new(Disk {
-            root: root.clone(),
-            rooms,
-            count: AtomicUsize::new(0),
+        let disk = Arc::new(Moody {
+            disk: fs::Disk::new(&root),
             breaks: Mutex::default(),
         });
-        let first = look(&root).unwrap();
+        let first = look(&root).await.unwrap();
         let next = Arc::new(Mutex::new(Ok(first.clone())));
         tokio::spawn(listening.run(first, list, Some(disk.clone())));
         Self {
             server: Running { at, next, times },
             tmp,
+            root,
             disk,
         }
     }
@@ -163,8 +140,12 @@ impl Changing {
         Ok(token)
     }
 
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+
     fn on_disk(&self, path: &str) -> Option<String> {
-        std::fs::read_to_string(self.disk.at(path)).ok()
+        std::fs::read_to_string(self.at(path)).ok()
     }
 
     /// What is shown at `path`.
@@ -184,9 +165,19 @@ impl Changing {
 
     /// How many files that arrived are still there.
     fn rooms(&self) -> usize {
-        std::fs::read_dir(self.tmp.path().join("rooms"))
-            .unwrap()
-            .count()
+        let mut folders = vec![self.root.clone()];
+        let mut found = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                } else if entry.path().extension().is_some_and(|it| it == "mux-part") {
+                    found += 1;
+                }
+            }
+        }
+        found
     }
 }
 
@@ -216,7 +207,7 @@ async fn what_is_changed_is_there_and_shown_at_once() {
     assert_eq!(site.status("DELETE", "/b", &[]).await, 204);
     assert_eq!(site.status("DELETE", "/a", &[]).await, 204);
     assert_eq!(site.list("/").await, ["empty"]);
-    assert!(!site.disk.at("a").exists() && !site.disk.at("b").exists());
+    assert!(!site.at("a").exists() && !site.at("b").exists());
     assert_eq!(site.read("/a/x").await, None);
     // Nothing of this needed the place to be listed again.
     assert_eq!(site.server.times.load(Ordering::Relaxed), 0);
@@ -291,7 +282,7 @@ async fn things_are_moved_and_copied_with_all_that_is_in_them() {
     // A folder in the place of another is not mixed with it.
     assert_eq!(site.status("MOVE", "/d", &[&to("/c")]).await, 204);
     assert_eq!(site.list("/c/").await, ["c/in/"]);
-    assert!(!site.disk.at("c/old").exists());
+    assert!(!site.at("c/old").exists());
     // A file in the place of a file, and of a folder.
     assert_eq!(site.status("COPY", "/b", &[&to("/c/in/x")]).await, 204);
     assert_eq!(site.read("/c/in/x").await.unwrap(), "b");
@@ -459,7 +450,7 @@ async fn a_file_keeps_the_time_it_is_said_to_have() {
         let header = format!("X-OC-Mtime: {said}");
         let answer = site.ask("PUT", "/f", &[&header], "x").await;
         assert_eq!(answer.header("x-oc-mtime"), answered);
-        let there = std::fs::metadata(site.disk.at("f")).unwrap();
+        let there = std::fs::metadata(site.at("f")).unwrap();
         let at = there.modified().unwrap();
         let since = match at.duration_since(UNIX_EPOCH) {
             Ok(after) => i64::try_from(after.as_millis()).unwrap(),
@@ -474,13 +465,13 @@ async fn a_file_keeps_the_time_it_is_said_to_have() {
 #[tokio::test]
 async fn what_changes_elsewhere_meanwhile_is_not_lost() {
     let site = Changing::start(&["a/", "a/x"]).await;
-    std::fs::write(site.disk.at("a/beside"), "beside").unwrap();
+    std::fs::write(site.at("a/beside"), "beside").unwrap();
     assert_eq!(site.put("/a/new", &[], "new").await, 201);
     assert_eq!(site.list("/a/").await, ["a/new", "a/x"]);
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert_eq!(site.list("/a/").await, ["a/beside", "a/new", "a/x"]);
     // One that is gone is not there for a client either.
-    std::fs::remove_file(site.disk.at("a/x")).unwrap();
+    std::fs::remove_file(site.at("a/x")).unwrap();
     assert_eq!(site.status("DELETE", "/a/x", &[]).await, 404);
     assert_eq!(site.list("/a/").await, ["a/beside", "a/new"]);
 }
@@ -494,28 +485,28 @@ async fn what_is_changed_while_the_place_is_listed_is_not_lost() {
     let root = tmp.path().join("site");
     std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("old"), "old").unwrap();
+    let has_looked = Arc::new(tokio::sync::Notify::new());
     let goes_on = Arc::new(tokio::sync::Notify::new());
-    let (place, waits) = (root.clone(), goes_on.clone());
+    let (place, looked, waits) = (root.clone(), has_looked.clone(), goes_on.clone());
     let list: Lister = Box::new(move || {
-        let (found, waits) = (look(&place), waits.clone());
+        let (place, looked, waits) = (place.clone(), looked.clone(), waits.clone());
         Box::pin(async move {
+            let found = look(&place).await;
+            looked.notify_one();
             waits.notified().await;
             found
         })
     });
-    let shelf = Shelf::new(look(&root).unwrap(), list).unwrap();
+    let shelf = Shelf::new(look(&root).await.unwrap(), list).unwrap();
     std::fs::write(root.join("beside"), "beside").unwrap();
     let listing = tokio::spawn({
         let shelf = shelf.clone();
         async move { shelf.again().await }
     });
-    tokio::task::yield_now().await;
-    while Arc::strong_count(&goes_on) < 3 {
-        tokio::task::yield_now().await;
-    }
+    has_looked.notified().await;
     std::fs::write(root.join("new"), "new").unwrap();
     std::fs::remove_file(root.join("old")).unwrap();
-    let new = look(&root.join("new")).unwrap();
+    let new = look(&root.join("new")).await.unwrap();
     shelf.change(Change::Put("new".into(), new));
     shelf.change(Change::Made("made".into()));
     shelf.change(Change::Cut("old".into()));
@@ -560,7 +551,7 @@ async fn clients_that_change_things_at_once_do_not_mix_them() {
     let all = site.on_disk("a/all").unwrap();
     assert_eq!(all.len(), 10_000);
     assert!(all.bytes().all(|byte| byte == all.as_bytes()[0]));
-    let mut there: Vec<_> = std::fs::read_dir(site.disk.at("a"))
+    let mut there: Vec<_> = std::fs::read_dir(site.at("a"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
@@ -599,15 +590,15 @@ async fn a_link_is_changed_as_a_program_on_that_machine_would_change_it() {
     let site = Changing::start(&["a/", "a/x", "b"]).await;
     let outside = site.tmp.path().join("outside");
     std::fs::write(&outside, "outside").unwrap();
-    symlink("a", site.disk.at("way")).unwrap();
-    symlink("a/x", site.disk.at("to-x")).unwrap();
-    symlink(&outside, site.disk.at("a/out")).unwrap();
+    symlink("a", site.at("way")).unwrap();
+    symlink("a/x", site.at("to-x")).unwrap();
+    symlink(&outside, site.at("a/out")).unwrap();
     tokio::time::sleep(Duration::from_millis(1100)).await;
 
     // What is saved at a link to a file is saved in that file.
     assert_eq!(site.put("/to-x", &[], "through").await, 204);
     assert_eq!(site.on_disk("a/x").unwrap(), "through");
-    assert!(site.disk.at("to-x").is_symlink());
+    assert!(site.at("to-x").is_symlink());
     assert_eq!(site.put("/way/new", &[], "new").await, 201);
     assert_eq!(site.on_disk("a/new").unwrap(), "new");
     // One that leads out of the place is not gone through.
@@ -618,7 +609,7 @@ async fn a_link_is_changed_as_a_program_on_that_machine_would_change_it() {
     assert_eq!(site.on_disk("a/new").unwrap(), "new");
     let to = &["Destination: /moved"];
     assert_eq!(site.status("MOVE", "/to-x", to).await, 201);
-    assert!(site.disk.at("moved").is_symlink());
+    assert!(site.at("moved").is_symlink());
     assert_eq!(site.read("/moved").await.unwrap(), "through");
     assert_eq!(site.read("/to-x").await, None);
 }

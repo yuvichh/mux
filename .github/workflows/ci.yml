@@ -35,6 +35,11 @@ jobs:
           toolchain: ${{ matrix.rust }}
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@nextest
+      - name: what the tests of `mux mount` need
+        if: runner.os == 'Linux'
+        run: |
+          fusermount3 --version ||
+            { sudo apt-get update && sudo apt-get install --yes fuse3; }
       - run: cargo build --locked --workspace --all-targets
       - run: cargo nextest run --locked --workspace
       - run: cargo test --locked --workspace --doc

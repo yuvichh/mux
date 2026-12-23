@@ -10,20 +10,21 @@ use super::file::{self, Version};
 use super::locks::{Change, Lock, Locks, how_long};
 use super::reply::{self, Reply};
 use super::shelf::{Change as Shelved, Found, Listing, Target};
-use super::{Asked, Desk, Shown, folder, text};
+use super::{Asked, Desk, folder, text};
 use hyper::body::{Body as HttpBody, Bytes, Incoming};
 use hyper::header::{CONTENT_RANGE, EXPECT, HOST, HeaderMap, HeaderName, HeaderValue, IF_MATCH};
 use hyper::http::request::Parts;
 use hyper::{StatusCode, Uri};
 use model::artifact::{Timestamp, is_safe_component};
 use model::change::{self, Spot, There, Verdict};
+use model::keeper::Keeper;
 use model::mirror::overlap;
 use model::object::Told;
-use model::place::{Failure, Pending};
+use model::place::Failure;
 use std::fmt;
 use std::fs::File;
 use std::io::{ErrorKind, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -35,42 +36,6 @@ const WAITING: usize = 64;
 /// The header a client says the time of a file with, when it saves one. It
 /// comes from ownCloud, and rclone and others send it too.
 const TIME: HeaderName = HeaderName::from_static("x-oc-mtime");
-
-/// Whoever changes the place.
-///
-/// A path is given with `/` between its names. It is one that was listed, or
-/// a new name in a folder that was, and no link has to be followed on the
-/// way to it.
-pub trait Keeper: Send + Sync {
-    /// Where on this machine a file is written to while it arrives that is
-    /// to be saved at `path`. Nothing is there yet.
-    ///
-    /// # Errors
-    ///
-    /// Returns a failure if there is no room for one.
-    fn room(&self, path: &str) -> Result<PathBuf, Failure>;
-
-    /// Saves the file that has `arrived` at `path`, over one that is there.
-    /// Whoever reads that gets the one or the other, whole.
-    fn save<'a>(&'a self, arrived: &'a Path, path: &'a str) -> Pending<'a, ()>;
-
-    /// Makes a folder where nothing is.
-    fn make_folder<'a>(&'a self, path: &'a str) -> Pending<'a, ()>;
-
-    /// Removes a file, a link, or a folder with all that lies in it.
-    fn remove<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, ()>;
-
-    /// Moves what is at `from` to `to`, where nothing is, or a file that a
-    /// file is to replace.
-    fn rename<'a>(&'a self, from: &'a str, to: &'a str, is_folder: bool) -> Pending<'a, ()>;
-
-    /// Copies what is at `from` to `to`, likewise.
-    fn copy<'a>(&'a self, from: &'a str, to: &'a str, is_folder: bool) -> Pending<'a, ()>;
-
-    /// Finds out what is at `path` after something was put there. It is no
-    /// link.
-    fn look<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, Shown>;
-}
 
 /// What a server has that may change its place.
 pub(super) struct Writing {
@@ -143,7 +108,7 @@ impl Drop for Taken<'_> {
 }
 
 /// A file of this machine that is there only as long as it is worked on.
-struct Arriving(PathBuf);
+struct Arriving(String);
 
 impl Drop for Arriving {
     fn drop(&mut self) {
@@ -508,7 +473,7 @@ impl Desk {
         };
         let room = writing.keeper.room(&target.path);
         let room = Arriving(room.map_err(|why| failed("take a file", &why))?);
-        receive(body, &room.0, request.time()).await?;
+        receive(body, Path::new(&room.0), request.time()).await?;
 
         let desk = self.clone();
         self.through(async move {

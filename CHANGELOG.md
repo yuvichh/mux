@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Write to a place through `mux mount --write`: any program can save, move and
+  remove files in a folder here, over SSH, in a bucket, in a drive or in an
+  encrypted folder as if it were on this machine. A file is saved whole when
+  it is closed, whoever closes it hears if that failed, and what could not be
+  saved is kept on this machine (#245).
 - Write to a place through `mux serve --write`: a file manager, rclone or
   `curl` can save, move, copy and remove files in a folder here, over SSH, in
   a bucket, in a drive or in an encrypted folder. A file is replaced whole or

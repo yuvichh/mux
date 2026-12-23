@@ -108,6 +108,7 @@ mux sync ./site server:/srv/site --dry-run
 mux sync ./photos gdrive://Photos --two-way --dry-run
 mux check ./photos gdrive://Photos
 mux mount gdrive://Projects ./mnt
+mux mount s3://my-bucket/shared ./mnt --write
 ```
 
 [Folder filters](docs/commands.md#filter-a-folder) also apply to sync and
@@ -116,8 +117,9 @@ peer offers. Excluded files survive `sync --delete` by default.
 both folders, restores missing files by default or propagates removals
 with `--delete`, and supports `--conflict` policies including keeping
 both copies.
-[Mounts](docs/commands.md#inspect-manage-and-mount-places) are read-only.
-Use FUSE on Linux or macFUSE 5.5 or later with FSKit on macOS 27 or later.
+[Mounts](docs/commands.md#inspect-manage-and-mount-places) are read-only,
+unless you pass `--write`: then a file is saved in the place when a program
+closes it. Use FUSE on Linux or macFUSE 5.5 or later with FSKit on macOS 27 or later.
 
 [Show any place](docs/commands.md#mux-serve) to a browser, a media player or a
 file manager, over HTTP and WebDAV. Only this machine can reach it unless you

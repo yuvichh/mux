@@ -45,6 +45,11 @@ with leave, and "something new is there" is said exactly when nothing was. A
 lock on a folder is on all that lies in it if it was taken so. Finding out
 what is there, and doing what was decided, is tested.
 
+`Model/Draft.lean` proves when `mux mount --write` saves a file that somebody
+writes to: whenever it is closed after something was written, never when the
+place has it already or it was removed, and what was written is never thrown
+away.
+
 `Model/Sealed.lean` proves where the bytes of a file are in its encrypted
 form. Two sizes never have encrypted forms of one size, so a file whose end
 is missing anywhere but between two blocks is found out by its size. The

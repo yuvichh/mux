@@ -17,6 +17,7 @@ public import Model.Parts
 public import Model.Path
 public import Model.Assembly
 public import Model.Change
+public import Model.Draft
 public import Model.Listing
 public import Model.Mirror
 public import Model.Reconcile

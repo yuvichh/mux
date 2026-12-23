@@ -5,8 +5,9 @@ use crate::{Options, Origin};
 use engine::conformance::{Memory, Sample, check_source};
 use futures_util::future::join_all;
 use model::artifact::{
-    Entry, EntryKind, EntryMetadata, FileDigest, MIN_CHUNK_SIZE, PERMISSION_BITS, Timestamp,
+    Entry, EntryKind, EntryMetadata, FileDigest, MIN_CHUNK_SIZE, PERMISSION_BITS, Timestamp, Tree,
 };
+use model::place::{Foreknown, Source};
 use std::fmt::Write as _;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};

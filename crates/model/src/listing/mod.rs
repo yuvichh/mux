@@ -12,6 +12,7 @@
 pub mod blocks;
 pub mod fate;
 pub mod nested;
+pub mod numbered;
 pub mod pinned;
 
 use crate::artifact::path::parent_len;

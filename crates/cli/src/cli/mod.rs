@@ -6,11 +6,12 @@ mod exit;
 mod files;
 mod filters;
 mod get;
-#[cfg(feature = "web")]
+#[cfg(any(feature = "web", unix))]
 mod keeper;
 #[cfg(feature = "cloud")]
 mod login;
 mod manage;
+mod mount;
 #[cfg(test)]
 mod page;
 mod probe;
@@ -348,14 +349,8 @@ enum Command {
         #[command(flatten)]
         filters: filters::Args,
     },
-    /// Mount a folder read-only on Linux or macOS until interrupted
-    Mount {
-        place: String,
-        folder: PathBuf,
-        /// Allow other local users to read the mount, required by macFUSE on macOS before 27
-        #[arg(long)]
-        allow_other: bool,
-    },
+    /// Mount a folder on Linux or macOS until interrupted
+    Mount(mount::Args),
     /// Show a place to browsers, and to programs that speak HTTP or WebDAV
     #[cfg(feature = "web")]
     Serve(serve::Args),
@@ -455,11 +450,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             copy_links,
             filters,
         } => files::check(&left, &right, size_only, copy_links, &filters, cli.json).await,
-        Command::Mount {
-            place,
-            folder,
-            allow_other,
-        } => files::mount(&place, &folder, allow_other, cli.json).await,
+        Command::Mount(args) => mount::run(args, cli.json).await,
         #[cfg(feature = "web")]
         Command::Serve(args) => serve::run(args, cli.json).await,
         Command::Cp(args) => cp::run(args, cli.json, cli.key.as_deref()).await,

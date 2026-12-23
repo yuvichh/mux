@@ -1,6 +1,6 @@
-//! What `mux serve --write` changes a place with: a folder of this machine,
-//! one on a machine reached by SSH, a store in the cloud, or any of them
-//! encrypted.
+//! What `mux serve --write` and `mux mount --write` change a place with: a
+//! folder of this machine, one on a machine reached by SSH, a store in the
+//! cloud, or any of them encrypted.
 
 #[cfg(any(feature = "ssh", feature = "cloud"))]
 use super::reached;
@@ -12,53 +12,52 @@ use super::{
     vault::Vault,
 };
 use anyhow::{Context, bail};
-use mux::artifact::{DEFAULT_CHUNK_SIZE, PART_SUFFIX, Tree};
+use mux::artifact::{DEFAULT_CHUNK_SIZE, EntryMetadata, Tree};
 use mux::filter::{Rules, Selection};
+use mux::keeper::{Keeper, Shown};
 use mux::place::{Failure, Pending, Sink, Source};
-use mux::store::Folder;
-use mux::web::serve::{self, Shown};
+use mux::store::{Disk, Folder};
 use mux::{Location, engine};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub(super) struct Keeper {
+/// What changes `place`. Refuses one that nothing can be written to.
+pub(super) fn of(place: &Location) -> anyhow::Result<Arc<dyn Keeper>> {
+    match place {
+        Location::Local(root) => Ok(Arc::new(Disk::new(root))),
+        Location::Remote(_) | Location::Cloud(_) | Location::Crypt(_) => {
+            Ok(Arc::new(Elsewhere::new(place)?))
+        }
+        _ => misuse(format!(
+            "Nothing can be written to {place}. Remove --write, or name a folder here, over SSH \
+             or in cloud storage."
+        )),
+    }
+}
+
+/// Changes a place that files are sent to when they are whole.
+struct Elsewhere {
     place: Location,
-    /// Where files are while they arrive, if not beside where they go.
-    rooms: Option<tempfile::TempDir>,
+    /// Where files are until then.
+    rooms: tempfile::TempDir,
     next: AtomicU64,
 }
 
-impl Keeper {
-    /// Refuses a place that nothing can be written to.
-    pub(super) fn of(place: &Location) -> anyhow::Result<Self> {
-        let rooms = match place {
-            // A file that arrives beside where it goes is only given its
-            // name when it is whole.
-            Location::Local(_) => None,
-            Location::Remote(_) | Location::Cloud(_) | Location::Crypt(_) => {
-                let folder = cp::staging();
-                std::fs::create_dir_all(&folder)
-                    .and_then(|()| {
-                        let mut making = tempfile::Builder::new();
-                        making.prefix("serve-").tempdir_in(&folder)
-                    })
-                    .map(Some)
-                    .with_context(|| {
-                        format!(
-                            "Cannot make a folder for files that arrive in {}. Set MUX_STAGING \
-                             to a folder with room for them.",
-                            folder.display()
-                        )
-                    })?
-            }
-            _ => {
-                return misuse(format!(
-                    "Nothing can be written to {place}. Remove --write, or name a folder here, \
-                     over SSH or in cloud storage."
-                ));
-            }
-        };
+impl Elsewhere {
+    fn new(place: &Location) -> anyhow::Result<Self> {
+        let folder = cp::staging();
+        let rooms = std::fs::create_dir_all(&folder).and_then(|()| {
+            let mut making = tempfile::Builder::new();
+            making.prefix("written-").tempdir_in(&folder)
+        });
+        let rooms = rooms.with_context(|| {
+            format!(
+                "Cannot make a folder for files on their way in {}. Set MUX_STAGING to a folder \
+                 with room for them.",
+                folder.display()
+            )
+        })?;
         Ok(Self {
             place: place.clone(),
             rooms,
@@ -96,29 +95,9 @@ impl Keeper {
         }
     }
 
-    /// Where `path` is on this machine, if the place is a folder here and
-    /// is not encrypted.
-    fn here(&self, path: &str) -> anyhow::Result<Option<PathBuf>> {
-        let Location::Local(root) = &self.place else {
-            return Ok(None);
-        };
-        let mut here = PathBuf::from(root);
-        let mut names = path.split('/').peekable();
-        while let Some(name) = names.next() {
-            here.push(name);
-            // Whoever has put a link in the place of a folder since that
-            // was listed leads nobody out of the place.
-            if names.peek().is_some() && !std::fs::symlink_metadata(&here)?.is_dir() {
-                return Err(Failure::Changed(format!("{} is no folder", here.display())).into());
-            }
-        }
-        Ok(Some(here))
-    }
-
     async fn look(&self, path: &str, is_folder: bool) -> anyhow::Result<Shown> {
-        self.here(path)?;
         let place = self.at(path, is_folder);
-        let mode = Listing::Serve { again: true };
+        let mode = Listing::Kept { again: true };
         let Opened {
             source,
             tree,
@@ -184,45 +163,28 @@ impl Keeper {
         }
     }
 
-    async fn save(&self, arrived: &Path, path: &str) -> anyhow::Result<()> {
-        if let Some(to) = self.here(path)? {
-            let from = arrived.to_owned();
-            return blocking(move || {
-                // It stays what it was besides its content: a script that is
-                // saved can still be run.
-                if let Ok(old) = std::fs::symlink_metadata(&to)
-                    && old.is_file()
-                {
-                    std::fs::set_permissions(&from, old.permissions())?;
-                }
-                std::fs::rename(&from, &to)
-            })
-            .await;
-        }
-        let arrived = Location::Local(arrived.to_string_lossy().into_owned());
+    /// Copies the file at `path` to `room`.
+    async fn fetch(&self, path: &str, room: &str) -> anyhow::Result<()> {
+        let source = self.look(path, false).await?.source;
+        let room = Path::new(room);
+        let (Some(folder), Some(name)) = (room.parent(), room.file_name()) else {
+            bail!("{} has no name.", room.display());
+        };
+        let name = name.to_string_lossy();
+        copied(vec![source], &name, |tree| {
+            Folder::inside(tree.clone(), folder)
+        })
+        .await
+    }
+
+    async fn save(&self, room: &str, path: &str) -> anyhow::Result<()> {
+        let arrived = Location::Local(room.to_owned());
         let (mode, mut all) = (Listing::Available, Selection::default());
         let sources = cp::read_sources(&arrived, None, None, &[], mode, &mut all).await?;
         self.bring(sources, path, false).await
     }
 
-    async fn make_folder(&self, path: &str) -> anyhow::Result<()> {
-        if let Some(path) = self.here(path)? {
-            return blocking(move || std::fs::create_dir(path)).await;
-        }
-        manage::make_folder(&self.at(path, true)).await
-    }
-
     async fn remove(&self, path: &str, is_folder: bool) -> anyhow::Result<()> {
-        if let Some(path) = self.here(path)? {
-            return blocking(move || {
-                if is_folder {
-                    std::fs::remove_dir_all(path)
-                } else {
-                    std::fs::remove_file(path)
-                }
-            })
-            .await;
-        }
         let left = manage::remove_quietly(&self.at(path, is_folder)).await?;
         if left > 0 {
             bail!(
@@ -233,31 +195,10 @@ impl Keeper {
         Ok(())
     }
 
-    async fn rename(&self, from: &str, to: &str, is_folder: bool) -> anyhow::Result<()> {
-        if let (Some(from), Some(to)) = (self.here(from)?, self.here(to)?) {
-            return blocking(move || std::fs::rename(from, to)).await;
-        }
-        manage::rename(&self.at(from, is_folder), &self.at(to, is_folder)).await
-    }
-
     async fn copy(&self, from: &str, to: &str, is_folder: bool) -> anyhow::Result<()> {
         let source = self.look(from, is_folder).await?.source;
         self.bring(vec![source], to, is_folder).await
     }
-}
-
-/// Runs what waits for a disk where it may wait.
-async fn blocking(
-    act: impl FnOnce() -> std::io::Result<()> + Send + 'static,
-) -> anyhow::Result<()> {
-    let done = tokio::task::spawn_blocking(act).await;
-    done.context("a change was cut short")?.map_err(|error| {
-        if error.kind() == std::io::ErrorKind::NotFound {
-            Failure::Absent(error.to_string()).into()
-        } else {
-            error.into()
-        }
-    })
 }
 
 /// Copies what `sources` hold into the place that `make` makes, as `name`.
@@ -279,7 +220,7 @@ async fn copied<S: Source + Sink + 'static>(
     Ok(())
 }
 
-/// Why something was not done, as the server asks for it.
+/// Why something was not done, as whoever shows the place asks for it.
 fn told<T>(done: anyhow::Result<T>) -> Result<T, Failure> {
     done.map_err(|error| {
         let why = format!("{error:#}");
@@ -293,36 +234,64 @@ fn told<T>(done: anyhow::Result<T>) -> Result<T, Failure> {
     })
 }
 
-impl serve::Keeper for Keeper {
-    fn room(&self, path: &str) -> Result<PathBuf, Failure> {
+impl Keeper for Elsewhere {
+    fn room(&self, _: &str) -> Result<String, Failure> {
         let next = self.next.fetch_add(1, Ordering::Relaxed);
-        if let Some(rooms) = &self.rooms {
-            return Ok(rooms.path().join(next.to_string()));
-        }
-        let mut room = told(self.here(path))?
-            .ok_or_else(|| Failure::Fatal(format!("{path} is not on this machine")))?;
-        room.set_file_name(format!(".mux-{}-{next}{PART_SUFFIX}", std::process::id()));
-        Ok(room)
+        let room = self.rooms.path().join(next.to_string());
+        let room = room.into_os_string().into_string();
+        room.map_err(|room| {
+            Failure::Fatal(format!(
+                "{} is not written in UTF-8. Set MUX_STAGING to a folder that is.",
+                Path::new(&room).display()
+            ))
+        })
     }
 
-    fn save<'a>(&'a self, arrived: &'a Path, path: &'a str) -> Pending<'a, ()> {
-        Box::pin(async move { told(self.save(arrived, path).await) })
+    /// Out of the folder that goes when mux ends.
+    fn put_aside(&self, room: &str, path: &str) -> String {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let folder = cp::staging().join("unsaved");
+        let number = Path::new(room).file_name().unwrap_or_default();
+        let new = format!("{}-{}-{name}", std::process::id(), number.display());
+        let new = folder.join(new);
+        let moved = std::fs::create_dir_all(&folder).and_then(|()| std::fs::rename(room, &new));
+        match moved {
+            Ok(()) => new.display().to_string(),
+            Err(_) => room.to_owned(),
+        }
+    }
+
+    fn fetch<'a>(&'a self, path: &'a str, room: &'a str) -> Pending<'a, ()> {
+        Box::pin(async move { told(self.fetch(path, room).await) })
+    }
+
+    fn save<'a>(&'a self, room: &'a str, path: &'a str) -> Pending<'a, ()> {
+        Box::pin(async move { told(self.save(room, path).await) })
     }
 
     fn make_folder<'a>(&'a self, path: &'a str) -> Pending<'a, ()> {
-        Box::pin(async move { told(self.make_folder(path).await) })
+        Box::pin(async move { told(manage::make_folder(&self.at(path, true)).await) })
     }
 
     fn remove<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, ()> {
         Box::pin(async move { told(self.remove(path, is_folder).await) })
     }
 
+    fn remove_empty<'a>(&'a self, path: &'a str) -> Pending<'a, ()> {
+        Box::pin(async move { told(manage::remove_folder(&self.at(path, true)).await) })
+    }
+
     fn rename<'a>(&'a self, from: &'a str, to: &'a str, is_folder: bool) -> Pending<'a, ()> {
-        Box::pin(async move { told(self.rename(from, to, is_folder).await) })
+        let (from, to) = (self.at(from, is_folder), self.at(to, is_folder));
+        Box::pin(async move { told(manage::rename(&from, &to).await) })
     }
 
     fn copy<'a>(&'a self, from: &'a str, to: &'a str, is_folder: bool) -> Pending<'a, ()> {
         Box::pin(async move { told(self.copy(from, to, is_folder).await) })
+    }
+
+    fn record<'a>(&'a self, path: &'a str, metadata: EntryMetadata) -> Pending<'a, ()> {
+        Box::pin(async move { told(manage::record(&self.at(path, false), metadata).await) })
     }
 
     fn look<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, Shown> {

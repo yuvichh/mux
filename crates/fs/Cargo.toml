@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-mount = ["dep:fuser"]
+mount = ["dep:fuser", "dep:tracing"]
 watch = ["dep:notify"]
 
 [dependencies]
@@ -25,6 +25,7 @@ nix = { workspace = true, features = ["user"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
 fuser = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 xattr.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

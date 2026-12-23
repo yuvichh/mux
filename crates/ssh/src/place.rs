@@ -15,7 +15,9 @@ pub use inventory::Inventory;
 use crate::remote::{Options, directory_entries, reach};
 use crate::session::{Asked, Session};
 use crate::wire::{self, Attrs, Kind, Reply, Request, status};
-use model::artifact::{Bitfield, EntryKind, Hash, PART_SUFFIX, Timestamp, Tree, is_safe_component};
+use model::artifact::{
+    Bitfield, EntryKind, EntryMetadata, Hash, PART_SUFFIX, Timestamp, Tree, is_safe_component,
+};
 use model::assembly::Assembly;
 use model::filter::Selection;
 use model::place::{
@@ -277,6 +279,22 @@ impl Machine {
         }
     }
 
+    /// Gives what is at `path` this mode and time. The protocol keeps times
+    /// to the second.
+    ///
+    /// # Errors
+    ///
+    /// Fails if nothing is at `path`, or the server refuses.
+    pub async fn record(&self, path: &str, metadata: EntryMetadata) -> Result<(), Failure> {
+        let path = check_remote_path(path)?;
+        let request = Request::Setstat {
+            path: path.as_bytes(),
+            attrs: as_attrs(metadata),
+        };
+        let reply = self.session.ask(&request).answer().await?;
+        done(&reply, "change", &format!("{}:{path}", self.host))
+    }
+
     /// Rename `from` to `to` on the remote host using atomic replace when
     /// supported by the server.
     ///
@@ -308,6 +326,17 @@ impl Machine {
         };
         let reply = self.session.ask(&request).answer().await?;
         done(&reply, "move", &format!("{}:{from} to {to}", self.host))
+    }
+}
+
+/// What is recorded about an entry, as the protocol says it. It counts
+/// seconds in 32 bits, from 1970.
+fn as_attrs(recorded: EntryMetadata) -> Attrs {
+    let modified = recorded.modified.map(|time| time.seconds);
+    Attrs {
+        size: None,
+        mode: Some(u32::from(recorded.mode)),
+        modified: modified.and_then(|seconds| u32::try_from(seconds).ok()),
     }
 }
 
@@ -769,13 +798,7 @@ impl RemoteFolder {
             ..Attrs::default()
         })];
         if let Some(recorded) = self.0.tree.metadata(file) {
-            let modified = recorded.modified.map(|time| time.seconds);
-            asked.push(fsetstat(Attrs {
-                size: None,
-                mode: Some(u32::from(recorded.mode)),
-                // The protocol counts seconds in 32 bits, from 1970.
-                modified: modified.and_then(|seconds| u32::try_from(seconds).ok()),
-            }));
+            asked.push(fsetstat(as_attrs(recorded)));
         }
         // The file is closed before it is renamed. Both are asked for here,
         // and in this order.
@@ -1111,15 +1134,9 @@ impl RemoteFolder {
             let recorded = self.0.tree.metadata(entry);
             if let (EntryKind::Directory, Some(recorded)) = (&described.kind, recorded) {
                 let path = self.final_path(entry);
-                let modified = recorded.modified.map(|time| time.seconds);
-                let attrs = Attrs {
-                    size: None,
-                    mode: Some(u32::from(recorded.mode)),
-                    modified: modified.and_then(|seconds| u32::try_from(seconds).ok()),
-                };
                 let set = self.0.session.ask(&Request::Setstat {
                     path: path.as_bytes(),
-                    attrs,
+                    attrs: as_attrs(recorded),
                 });
                 asked.push((set, path));
             }
