@@ -7,6 +7,7 @@
 use crate::native::Native;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::TryStreamExt;
 use model::artifact::{DigestKind, FileDigest};
 use model::location::Cloud;
 use model::place::Failure;
@@ -48,6 +49,13 @@ pub(crate) fn hint(before: &str, said: &Metadata) -> Option<FileDigest> {
         return None;
     };
     FileDigest::of(DigestKind::Md5, &md5)
+}
+
+/// Whether anything is below `prefix`. One request tells: a limit is how
+/// much comes in each answer, and a list is all of the answers.
+async fn holds_any(operator: &Operator, prefix: &str) -> opendal::Result<bool> {
+    let mut below = operator.lister_with(prefix).limit(1).await?;
+    Ok(below.try_next().await?.is_some())
 }
 
 impl Store {
@@ -120,7 +128,7 @@ impl Store {
         let reached = store(place, &said, Signing::IfAKeyIsSeen).await?;
         if reached.unsigned && is_in_a_cloud().await {
             let signed = store(place, &said, Signing::Always).await?;
-            let asked = signed.operator.list_with("/").limit(1).await;
+            let asked = holds_any(&signed.operator, "/").await;
             if was_signed(asked.as_ref().map(|_| ()).map_err(opendal::Error::kind)) {
                 return Ok(signed);
             }
@@ -145,9 +153,8 @@ impl Store {
             return Ok(native.stat(path).await?.is_some_and(|item| item.folder));
         }
         let prefix = format!("{path}/");
-        let below = self.operator.list_with(&prefix).limit(1);
-        match below.await {
-            Ok(found) => Ok(!found.is_empty()),
+        match holds_any(&self.operator, &prefix).await {
+            Ok(found) => Ok(found),
             Err(e) if e.kind() == opendal::ErrorKind::NotFound => Ok(false),
             Err(e) => {
                 let place = format!("{}/{path}", self.before);
