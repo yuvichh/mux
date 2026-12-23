@@ -244,6 +244,48 @@ impl Inventory {
         )))
     }
 
+    /// Make a folder that files are moved into. The one it lies in is there.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server refuses, unless the folder is there already.
+    pub async fn make_folder(&self, path: &str) -> Result<(), Failure> {
+        let target = format!("{}/{path}", self.root);
+        let asked = self.machine.session.ask(&Request::Mkdir(target.as_bytes()));
+        let made = done(&asked.answer().await?, "create directory", &target);
+        if let Err(why) = made {
+            let there = self.machine.lstat_opt(&target).await?;
+            if there.is_none_or(|there| there.kind() != Kind::Directory) {
+                return Err(why);
+            }
+        }
+        Ok(())
+    }
+
+    /// Move a listed file to `to`, where nothing was listed.
+    ///
+    /// # Errors
+    ///
+    /// Refuses links, changed files and a path where something is by now.
+    pub async fn move_file(&self, path: &str, to: &str) -> Result<(), Failure> {
+        let target = format!("{}/{to}", self.root);
+        let ((from, directory), there) =
+            tokio::try_join!(self.checked(path), self.machine.lstat_opt(&target))?;
+        if directory {
+            return Err(Failure::Changed(format!(
+                "SSH destination {path:?} is not a file any more. Check it and retry."
+            )));
+        }
+        // Where `a` and `A` are one name, the file is there under both.
+        let is_itself = path.to_lowercase() == to.to_lowercase();
+        if there.is_some() && !is_itself {
+            return Err(Failure::Changed(format!(
+                "Something was put at SSH destination {to:?} during sync. Check it and retry."
+            )));
+        }
+        self.machine.rename_found(&from, &target).await
+    }
+
     /// Remove exactly one previously listed entry, never a whole subtree.
     ///
     /// # Errors

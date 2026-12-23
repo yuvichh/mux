@@ -112,6 +112,9 @@ pub(super) enum Line<'a> {
     Step {
         step: &'a str,
         path: &'a str,
+        /// The path that a file is moved from.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<&'a str>,
     },
     /// Everything a sync did, after its steps.
     Synced {
@@ -119,6 +122,8 @@ pub(super) enum Line<'a> {
         destination: &'a str,
         add: usize,
         replace: usize,
+        #[serde(rename = "move")]
+        moved: usize,
         touch: usize,
         remove: usize,
         keep: usize,
@@ -138,6 +143,8 @@ pub(super) enum Line<'a> {
         destination: &'a str,
         add: usize,
         replace: usize,
+        #[serde(rename = "move")]
+        moved: usize,
         touch: usize,
         remove: usize,
         keep: usize,
@@ -409,12 +416,14 @@ mod tests {
             files: 1,
         };
         let (source, destination, path) = ("./a", "./b", "./b/a");
-        let (add, replace, touch, remove, keep, blocked) = (1, 2, 3, 4, 5, 6);
+        let (add, replace, moved, touch) = (1, 2, 3, 4);
+        let (remove, keep, blocked) = (5, 6, 7);
         let synced = |skipped_owners| Line::Synced {
             source,
             destination,
             add,
             replace,
+            moved,
             touch,
             remove,
             keep,
@@ -474,6 +483,12 @@ mod tests {
             Line::Step {
                 step: "replace",
                 path,
+                from: None,
+            },
+            Line::Step {
+                step: "move",
+                path,
+                from: Some(path),
             },
             synced(None),
             synced(Some(1)),
@@ -482,6 +497,7 @@ mod tests {
                 destination,
                 add,
                 replace,
+                moved,
                 touch,
                 remove,
                 keep,
@@ -874,8 +890,17 @@ mod tests {
                 Line::Step {
                     step: "replace",
                     path: "sub/b",
+                    from: None,
                 },
                 r#"{"v":1,"event":"step","step":"replace","path":"sub/b"}"#,
+            ),
+            (
+                Line::Step {
+                    step: "move",
+                    path: "sub/b",
+                    from: Some("b"),
+                },
+                r#"{"v":1,"event":"step","step":"move","path":"sub/b","from":"b"}"#,
             ),
             (
                 Line::SyncPlan {
@@ -883,6 +908,7 @@ mod tests {
                     destination: "./b",
                     add: 1,
                     replace: 2,
+                    moved: 8,
                     touch: 3,
                     remove: 4,
                     keep: 5,
@@ -890,7 +916,7 @@ mod tests {
                     bytes: 7,
                     stopped: None,
                 },
-                r#"{"v":1,"event":"sync_plan","source":"./a","destination":"./b","add":1,"replace":2,"touch":3,"remove":4,"keep":5,"blocked":6,"bytes":7,"stopped":null}"#,
+                r#"{"v":1,"event":"sync_plan","source":"./a","destination":"./b","add":1,"replace":2,"move":8,"touch":3,"remove":4,"keep":5,"blocked":6,"bytes":7,"stopped":null}"#,
             ),
             (
                 Line::Synced {
@@ -898,6 +924,7 @@ mod tests {
                     destination: "./b",
                     add: 1,
                     replace: 2,
+                    moved: 8,
                     touch: 3,
                     remove: 4,
                     keep: 5,
@@ -909,7 +936,7 @@ mod tests {
                     skipped_owners: None,
                     skipped_acls: None,
                 },
-                r#"{"v":1,"event":"synced","source":"./a","destination":"./b","add":1,"replace":2,"touch":3,"remove":4,"keep":5,"blocked":6,"bytes":7,"fetched":4,"kept":3,"trash":"./b/.mux-trash/1.000000002"}"#,
+                r#"{"v":1,"event":"synced","source":"./a","destination":"./b","add":1,"replace":2,"move":8,"touch":3,"remove":4,"keep":5,"blocked":6,"bytes":7,"fetched":4,"kept":3,"trash":"./b/.mux-trash/1.000000002"}"#,
             ),
             (
                 Line::Error {

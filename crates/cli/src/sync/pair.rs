@@ -465,10 +465,11 @@ impl<'a> Pair<'a> {
         if force {
             return Ok(());
         }
-        for (side, remove) in [
-            (&self.right, &self.plan.to_right.remove),
-            (&self.left, &self.plan.to_left.remove),
+        for (side, updates) in [
+            (&self.right, &self.plan.to_right),
+            (&self.left, &self.plan.to_left),
         ] {
+            let lost = updates.lost();
             let had = side
                 .tree
                 .entries()
@@ -476,12 +477,10 @@ impl<'a> Pair<'a> {
                 .skip(1)
                 .filter(|entry| entry.is_file())
                 .count();
-            if remove.len() * 2 > had {
+            if lost * 2 > had {
                 bail!(
-                    "This would remove {} of the {} files in one folder, which is more than half. \
-                     If the deletions are intended, pass --force. Neither folder was changed.",
-                    remove.len(),
-                    had
+                    "This would remove {lost} of the {had} files in one folder, which is more than half. \
+                     If the deletions are intended, pass --force. Neither folder was changed."
                 );
             }
         }

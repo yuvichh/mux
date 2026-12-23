@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod remote;
 #[cfg(any(feature = "ssh", feature = "cloud"))]
 pub use remote::Destination;
+mod moves;
 mod pair;
 mod watch;
 use crate::store::{self, Folder, Trash};
@@ -183,6 +184,16 @@ pub struct Input<'a> {
     preserve_acls: bool,
     selected: Option<pair::Selection<'a>>,
     protected: Rules,
+    moves: Moves,
+}
+
+/// What becomes of a file that was moved in the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Moves {
+    /// It is moved at the destination too.
+    There,
+    /// It is sent again, and what was there is taken away.
+    Not,
 }
 
 #[derive(Debug)]
@@ -205,6 +216,7 @@ impl<'a> Input<'a> {
             preserve_acls: false,
             selected: None,
             protected: Rules::default(),
+            moves: Moves::There,
         }
     }
 
@@ -254,6 +266,7 @@ impl<'a> Input<'a> {
             preserve_acls: false,
             selected: None,
             protected: Rules::default(),
+            moves: Moves::There,
         })
     }
 
@@ -360,6 +373,11 @@ impl<'a> Input<'a> {
         }
         self.select(&mut plan, &wanted, was.as_ref(), &excluded)
             .await?;
+        if let Some(was) = &was {
+            let source = (&wanted, source_plan.as_ref());
+            self.recognise_here(&mut plan, source, was, &destination)
+                .await?;
+        }
         Ok(Looked {
             skipped_acls,
             plan,
@@ -505,6 +523,7 @@ impl<'a> Input<'a> {
             below,
             trash,
         };
+        moves::move_here(&synced.looked, &clearing).await?;
         synced.trash = make_way(&synced.looked, clearing).await?;
 
         let picked = to_bring(&synced.looked.plan, &synced.looked.wanted);
@@ -889,13 +908,18 @@ async fn make_way(looked: &Looked, clearing: Clearing) -> Result<Option<PathBuf>
         match planned.step {
             Step::Replace if both_files => to_keep.push(clearing.path(&old.path)),
             Step::Remove | Step::Replace => to_take.push(clearing.path(&old.path)),
-            Step::Keep | Step::Add | Step::Touch | Step::Blocked => {}
+            Step::Keep | Step::Add | Step::Touch | Step::Move | Step::Blocked => {}
         }
     }
     if to_take.is_empty() && to_keep.is_empty() {
         return Ok(None);
     }
     let work = tokio::task::spawn_blocking(move || {
+        // What was in a folder may have been moved, and the folder with it.
+        to_take.retain(|path| clearing.on_disk(path).symlink_metadata().is_ok());
+        if to_take.is_empty() && to_keep.is_empty() {
+            return Ok(None);
+        }
         let failed = |path: &String, source| Error::Change {
             path: clearing.on_disk(path),
             source,

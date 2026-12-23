@@ -1287,6 +1287,52 @@ async fn cloud_sync_supports_checksum_compare_modes_and_caches_two_way_etags() {
     );
 }
 
+/// The bucket says that an object is the file that was moved, and copies it to
+/// where that is now. It is neither sent nor fetched.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_moved_in_the_source_is_moved_in_a_bucket() {
+    let trial = Trial::new().await;
+    trial.bucket.tag_with(md5);
+    let site = trial.with_a_site_here();
+    let one_way = ["sync", "site", "s3://box/up", "--delete"];
+    let two_way = ["sync", "site", "s3://box/up", "--delete", "--two-way"];
+    let first = trial.mux(&one_way, &[]).await;
+    assert!(first.status.success(), "{}", said(&first));
+    for (sync, from, to) in [
+        (&one_way[..], "css/main.css", "styles/all.css"),
+        (&two_way[..], "styles/all.css", "css/again.css"),
+    ] {
+        if sync == two_way {
+            // The first time everything is compared.
+            let compared = trial.mux(sync, &[]).await;
+            assert!(compared.status.success(), "{}", said(&compared));
+        }
+        std::fs::create_dir_all(site.join(to).parent().unwrap()).unwrap();
+        std::fs::rename(site.join(from), site.join(to)).unwrap();
+        let (before, reads) = (trial.bucket.asked().len(), trial.reads_of(".css"));
+        let moved = trial.mux(sync, &[]).await;
+        assert!(moved.status.success(), "{}", said(&moved));
+        let steps = String::from_utf8_lossy(&moved.stdout).into_owned();
+        assert_eq!(steps, format!("move\t{to}\tfrom {from}\n"));
+        assert_eq!(trial.sent_since(before), 0);
+        // What is removed is read once more before a two-way sync.
+        assert!(trial.reads_of(".css") == reads || sync == two_way);
+        assert_eq!(trial.bucket.object(&format!("up/{to}")), Some(styles()));
+        assert_eq!(trial.bucket.object(&format!("up/{from}")), None);
+        // It kept its time, and which version it is was not lost either.
+        let reads = trial.reads_of(".css");
+        let again = trial.mux(sync, &[]).await;
+        assert!(again.status.success(), "{}", said(&again));
+        assert_eq!(again.stdout, b"");
+        assert_eq!(trial.reads_of(".css"), reads);
+    }
+    let keys = trial.bucket.keys();
+    assert!(
+        !keys.iter().any(|key| key.contains(".mux-trash")),
+        "{keys:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cloud_file_management_and_server_side_move_work() {
     let trial = Trial::new().await;

@@ -62,6 +62,12 @@ than a second and than ten times as long as it took. So no more than a tenth
 of the time goes into it. What is shown without waiting is never older than a
 second or a thousand times as long as it took.
 
+`Model/Pairing.lean` proves which of the files that a sync would remove are
+taken for one that it would send: only one of the same size and time, none
+for two files, and none is left out that would do for a file without one. A
+small file is read to compare it, wherever it is, and a large one only on
+this machine. That the two hold the same before one is moved is tested.
+
 `Model/Sealed.lean` proves where the bytes of a file are in its encrypted
 form. Two sizes never have encrypted forms of one size, so a file whose end
 is missing anywhere but between two blocks is found out by its size. The

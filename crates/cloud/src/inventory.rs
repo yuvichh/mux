@@ -529,6 +529,66 @@ impl Inventory {
         Ok(())
     }
 
+    /// Makes a folder that files are moved into. The one it lies in is there.
+    /// Nothing is done in a bucket, where folders are only part of names.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the store refuses, or a file has that name.
+    pub async fn make_folder(&self, path: &str) -> Result<(), Failure> {
+        if !self.directories() {
+            return Ok(());
+        }
+        self.store.mkdir(&join(&self.root, path)).await
+    }
+
+    /// Moves a listed file to `to`, where nothing was listed. Gives what tells
+    /// this version of the object from another, if the store says so.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file changed, if something is at `to` by now, or if the
+    /// store refuses.
+    pub async fn move_file(&self, path: &str, to: &str) -> Result<Option<Vec<u8>>, Failure> {
+        let (key, to) = (self.unchanged(path).await?, join(&self.root, to));
+        if let Some(dav) = &self.store.dav {
+            let (store, tag) = (&self.store, self.tag(path));
+            dav.transfer(store, "MOVE", &key, &to, tag).await?;
+            return Ok(None);
+        }
+        if let Some(native) = &self.store.native {
+            let item = self.item(path)?;
+            let there = native.stat(&to).await?;
+            if there.is_some_and(|there| there.id != item.id) {
+                return Err(self.taken(&to));
+            }
+            native.rename(item, &key, &to).await?;
+            return Ok(None);
+        }
+        if self.store.stat(&to).await?.is_some() {
+            return Err(self.taken(&to));
+        }
+        let (operator, refused) = (&self.store.operator, self.store.refused);
+        let place = self.store.named(&key);
+        let copied = operator.copy(&key, &to).await;
+        let copied = copied.map_err(|e| failure(&e, &place, "moved", refused))?;
+        let removed = operator.delete(&key).await;
+        removed.map_err(|e| failure(&e, &place, "removed", refused))?;
+        let mut tag = copied.etag().map(str::to_owned);
+        if tag.is_none() {
+            let now = self.store.stat(&to).await?;
+            tag = now.and_then(|now| now.etag().map(str::to_owned));
+        }
+        Ok(tag.map(String::into_bytes))
+    }
+
+    fn taken(&self, key: &str) -> Failure {
+        Failure::Changed(format!(
+            "Something was put at {} during sync. Inspect it and run again.",
+            self.store.named(key)
+        ))
+    }
+
     /// Removes just the listed object, or an empty folder. Nothing is done
     /// about a folder of a bucket that nobody made there.
     ///

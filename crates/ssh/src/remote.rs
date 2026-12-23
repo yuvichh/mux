@@ -664,6 +664,7 @@ impl Source for Remote {
             random_access: true,
             // Every request is a packet of the one connection.
             multiplexed: true,
+            near: false,
         }
     }
 

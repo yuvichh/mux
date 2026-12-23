@@ -218,6 +218,15 @@ inductive listing.fate.Fate where
 | Twice : listing.fate.Fate
 | InTheWay : listing.fate.Fate
 
+/-- [model::mirror::pairing::Traits]
+    Source: 'crates/model/src/mirror/pairing.rs', lines 19:0-28:1
+    Visibility: public -/
+structure mirror.pairing.Traits where
+  size : Std.U64
+  seconds : Std.I64
+  nanos : Std.U32
+  label : Std.Usize
+
 /-- [model::mirror::reconcile::State]
     Source: 'crates/model/src/mirror/reconcile.rs', lines 5:0-14:1
     Visibility: public -/
@@ -299,7 +308,7 @@ inductive mirror.step.Pair where
   mirror.step.Pair
 
 /-- [model::mirror::step::Step]
-    Source: 'crates/model/src/mirror/step.rs', lines 45:0-63:1
+    Source: 'crates/model/src/mirror/step.rs', lines 45:0-67:1
     Visibility: public -/
 @[discriminant isize]
 inductive mirror.step.Step where
@@ -308,6 +317,7 @@ inductive mirror.step.Step where
 | Replace : mirror.step.Step
 | Touch : mirror.step.Step
 | Remove : mirror.step.Step
+| Move : mirror.step.Step
 | Blocked : mirror.step.Step
 
 /-- [model::object::Here]

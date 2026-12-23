@@ -1070,6 +1070,7 @@ impl Source for Folder {
         Capabilities {
             random_access: true,
             multiplexed: false,
+            near: true,
         }
     }
 
@@ -1211,6 +1212,7 @@ impl Sink for Folder {
         Capabilities {
             random_access: true,
             multiplexed: false,
+            near: true,
         }
     }
 

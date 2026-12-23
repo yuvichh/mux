@@ -948,6 +948,7 @@ impl Source for Stored {
         Capabilities {
             random_access: true,
             multiplexed: false,
+            near: false,
         }
     }
 

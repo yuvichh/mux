@@ -49,7 +49,7 @@ impl fmt::Display for DigestKind {
 /// It is written as its kind, a colon and its bytes in hex, such as
 /// `sha256:<64 hex characters>`. It says nothing about chunks, so it can
 /// only be checked once every byte of the file has arrived.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileDigest {
     /// See [`DigestKind::Blake3`].
     Blake3(Hash),

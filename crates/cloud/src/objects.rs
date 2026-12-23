@@ -629,6 +629,7 @@ impl Source for Objects {
             random_access: true,
             // Each read is a request of its own to the store.
             multiplexed: false,
+            near: false,
         }
     }
 

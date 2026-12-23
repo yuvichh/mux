@@ -246,6 +246,7 @@ impl Source for Memory {
         Capabilities {
             random_access: true,
             multiplexed: false,
+            near: false,
         }
     }
 
@@ -288,6 +289,7 @@ impl Sink for Memory {
         Capabilities {
             random_access: true,
             multiplexed: false,
+            near: false,
         }
     }
 

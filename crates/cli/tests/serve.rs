@@ -415,3 +415,35 @@ fn a_webdav_place_is_changed_through_a_server() {
     });
     assert!(root.join("far/place/new/large.bin").exists());
 }
+
+/// Another machine that speaks WebDAV moves what was moved here, if it was
+/// not mux that sent it there: then it has the time that the file has here.
+#[cfg(feature = "cloud")]
+#[test]
+fn what_was_moved_in_the_source_is_moved_through_webdav() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for site in ["here", "far"] {
+        fs::create_dir_all(root.join(site).join("old")).unwrap();
+        for (name, bytes) in [("one", "the first"), ("two", "the other")] {
+            let path = root.join(site).join("old").join(name);
+            fs::write(&path, bytes).unwrap();
+            let file = fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+                .unwrap();
+        }
+    }
+    fs::create_dir_all(root.join("here/new/in")).unwrap();
+    fs::rename(root.join("here/old/one"), root.join("here/new/in/one")).unwrap();
+    let (_server, event) = serve(root, &["far", "--write"], None);
+    let mut sync = mux(root, &["sync", "here", "webdav://", "--delete"]);
+    let done = sync.env("MUX_WEBDAV_ENDPOINT", url(&event)).output();
+    let done = done.unwrap();
+    succeeded(&done);
+    let told = String::from_utf8_lossy(&done.stdout).into_owned();
+    assert!(told.contains("move\tnew/in/one\tfrom old/one\n"), "{told}");
+    assert_eq!(fs::read(root.join("far/new/in/one")).unwrap(), b"the first");
+    assert_eq!(fs::read(root.join("far/old/two")).unwrap(), b"the other");
+    assert!(!root.join("far/old/one").exists());
+    assert!(!root.join("far/.mux-trash").exists());
+}

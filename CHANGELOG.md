@@ -5,6 +5,12 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Move what was moved with `mux sync --delete`: a file that is in another
+  folder or has another name now is moved at the destination, and not sent
+  again and removed there. A renamed folder with a file of 256 MiB and 300
+  small ones on a machine 20 ms away took 127 seconds, and takes 6; in a bucket
+  it took 47, and takes 4. A sync in both directions does the same for what
+  was moved on either side (#259).
 - Compare many files at a time: `mux check`, `mux hash`, `--checksum` and a
   sync no longer wait for one file before they look at the next. Checking 300
   small files on a machine 20 ms away takes 2.4 seconds instead of 16, and

@@ -1,11 +1,12 @@
 //! Streaming inspection of a source without a destination.
 
 use crate::digest::{Beside, Hasher};
+use futures_util::TryFutureExt;
 use futures_util::stream::{self, StreamExt};
 use model::alike;
 use model::artifact::{DEFAULT_CHUNK_SIZE, DigestKind, FileDigest, Tree};
-use model::mirror;
-use model::place::{Arrived, Failure, Foreknown, Reader, Said, Source};
+use model::mirror::{self, pairing};
+use model::place::{Arrived, Failure, Foreknown, Pending, Reader, Said, Source};
 use std::future::Future;
 use std::pin::pin;
 
@@ -183,10 +184,18 @@ impl<F> std::fmt::Debug for Side<F> {
     }
 }
 
+/// Why nothing came of a comparison.
+enum Untold {
+    /// The digest of one of the two is not to be had.
+    Unread,
+    /// One of the two cannot be read.
+    Failed(Failure),
+}
+
 impl<F, Fut> Side<F>
 where
     F: Fn(DigestKind) -> Fut,
-    Fut: Future<Output = Result<FileDigest, Failure>>,
+    Fut: Future<Output = Result<Option<FileDigest>, Failure>>,
 {
     fn kind(&self) -> alike::Said {
         match self.said {
@@ -198,11 +207,14 @@ where
 
     /// The digest to compare: what is known, or else what reading gives. A
     /// hint is good enough only where a difference does not settle anything.
-    async fn digest(&self, look: alike::Look) -> Result<FileDigest, Failure> {
+    async fn digest(&self, look: alike::Look) -> Result<FileDigest, Untold> {
         match self.said {
             Said::Digest(known) if known.kind() == look.kind => Ok(known),
             Said::Hint(hint) if hint.kind() == look.kind && !look.settles => Ok(hint),
-            _ => (self.read)(look.kind).await,
+            _ => {
+                let read = (self.read)(look.kind).await.map_err(Untold::Failed)?;
+                read.ok_or(Untold::Unread)
+            }
         }
     }
 }
@@ -221,7 +233,33 @@ pub fn side<'a>(
 }
 
 /// The digest of a file, while it is worked out.
-pub type Digesting<'a> = model::place::Pending<'a, FileDigest>;
+pub type Digesting<'a> = Pending<'a, FileDigest>;
+
+/// As [`side`], of a file that is not read if that takes as long as copying
+/// it: a large one on another machine, if that does not say its digest.
+pub fn side_at_hand<'a>(
+    source: &'a dyn Source,
+    tree: &'a Tree,
+    known: &[Foreknown],
+    file: usize,
+) -> Side<impl Fn(DigestKind) -> Pending<'a, Option<FileDigest>>> {
+    let near = source.capabilities().near;
+    Side {
+        said: known.get(file).map(Foreknown::said).unwrap_or_default(),
+        read: move |kind| -> Pending<'a, Option<FileDigest>> {
+            Box::pin(async move {
+                let said = source.digest(file, kind).await?;
+                if let Some(digest) = said.filter(|digest| digest.kind() == kind) {
+                    return Ok(Some(digest));
+                }
+                if !pairing::may_read(near, size_of(tree, file)?) {
+                    return Ok(None);
+                }
+                read(kind, source, tree, file).await.map(Some)
+            })
+        },
+    }
+}
 
 /// Whether two files of the same size have the same bytes. As little is
 /// read as will tell: `model::alike`, which is proven, says by what kind of
@@ -237,11 +275,44 @@ where
     LFut: Future<Output = Result<FileDigest, Failure>>,
     RFut: Future<Output = Result<FileDigest, Failure>>,
 {
+    let ours = Side {
+        said: ours.said,
+        read: |kind| (ours.read)(kind).map_ok(Some),
+    };
+    let theirs = Side {
+        said: theirs.said,
+        read: |kind| (theirs.read)(kind).map_ok(Some),
+    };
+    let same = same_if_told(ours, theirs).await?;
+    same.ok_or_else(|| Failure::Fatal("A digest was not worked out.".into()))
+}
+
+/// As [`same`], of files whose digests may not be to be had. `None` if it
+/// does not come out.
+///
+/// # Errors
+///
+/// Stops if a file that has to be read cannot be.
+pub async fn same_if_told<L, R, LFut, RFut>(
+    ours: Side<L>,
+    theirs: Side<R>,
+) -> Result<Option<bool>, Failure>
+where
+    L: Fn(DigestKind) -> LFut,
+    R: Fn(DigestKind) -> RFut,
+    LFut: Future<Output = Result<Option<FileDigest>, Failure>>,
+    RFut: Future<Output = Result<Option<FileDigest>, Failure>>,
+{
     let mut look = alike::first(ours.kind(), theirs.kind());
     loop {
-        let (left, right) = tokio::try_join!(ours.digest(look), theirs.digest(look))?;
+        // Once the one is not to be had, the other is not read any further.
+        let (left, right) = match tokio::try_join!(ours.digest(look), theirs.digest(look)) {
+            Ok(both) => both,
+            Err(Untold::Unread) => return Ok(None),
+            Err(Untold::Failed(why)) => return Err(why),
+        };
         if let Some(same) = alike::verdict(look, left == right) {
-            return Ok(same);
+            return Ok(Some(same));
         }
         look = alike::READ;
     }

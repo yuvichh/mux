@@ -900,6 +900,202 @@ async fn a_sync_makes_a_folder_match_and_keeps_what_it_takes_away() {
     assert!(trash.join("its own").exists());
 }
 
+/// The lines of a sync that say what was moved, and those that say anything
+/// else but that a folder was changed.
+fn moves(output: &Output) -> (Vec<String>, Vec<String>) {
+    let steps = steps(output).into_iter();
+    let steps = steps.filter(|(step, _)| step != "touch");
+    let (moved, others): (Vec<_>, Vec<_>) = steps.partition(|(step, _)| step == "move");
+    let path = |(_, path): (String, String)| path;
+    let others = others
+        .into_iter()
+        .map(|(step, path)| format!("{step} {path}"));
+    (moved.into_iter().map(path).collect(), others.collect())
+}
+
+/// Most of what is there would be removed and sent again if it were not
+/// seen to be the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_moved_in_the_source_is_moved_by_a_sync() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (source, mirror) = (tmp.path().join("tree"), tmp.path().join("mirror"));
+    let file = |path: &str, bytes: &[u8]| {
+        let path = source.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    };
+    let large: Vec<u8> = (0..3_000_000_u32)
+        .map(|i| (i ^ (i >> 7)).to_le_bytes()[0])
+        .collect();
+    file("2025/film", &large);
+    file("2025/trip/one", b"the first");
+    file("2025/trip/two", b"the other");
+    file("2025/notes", b"to be edited");
+    file("stays", b"where it is");
+    let (from, to) = (text(&source), text(&mirror));
+    assert!(mux(["sync", from, to]).await.status.success());
+    let number = |path: &str| {
+        #[cfg(unix)]
+        return std::os::unix::fs::MetadataExt::ino(&mirror.join(path).metadata().unwrap());
+        #[cfg(not(unix))]
+        return mirror.join(path).metadata().unwrap().len();
+    };
+    let before = number("2025/film");
+
+    // A folder gets another name, and one file in it another folder. One
+    // that is edited as well is another file.
+    std::fs::rename(source.join("2025"), source.join("old")).unwrap();
+    std::fs::rename(source.join("old/trip/two"), source.join("second")).unwrap();
+    std::fs::write(source.join("old/notes"), b"was edited").unwrap();
+    let expected = vec![
+        "old/film\tfrom 2025/film".to_owned(),
+        "old/trip/one\tfrom 2025/trip/one".to_owned(),
+        "second\tfrom 2025/trip/two".to_owned(),
+    ];
+    let others = [
+        "remove 2025",
+        "remove 2025/notes",
+        "remove 2025/trip",
+        "add old",
+        "add old/notes",
+        "add old/trip",
+    ];
+    let expected = (expected, others.map(str::to_owned).to_vec());
+    let there = held(&mirror);
+    let output = mux(["sync", from, to, "--delete", "--dry-run"]).await;
+    assert_eq!(moves(&output), expected);
+    assert_eq!(held(&mirror), there);
+    let output = mux(["sync", from, to, "--delete"]).await;
+    assert!(output.status.success(), "{}", said(&output));
+    assert_eq!(moves(&output), expected);
+    assert!(said(&output).contains("moved 3"), "{}", said(&output));
+    assert_eq!(held(&mirror), held(&source));
+    assert_eq!(number("old/film"), before, "it was sent again");
+    // Only what is gone is in the trash.
+    let trash = trash_of(&mirror);
+    let kept: Vec<_> = common::listing(&trash).into_keys().collect();
+    assert_eq!(
+        kept,
+        ["", "2025", "2025/notes"].map(std::path::PathBuf::from)
+    );
+
+    // A folder that nothing is left in goes with what was in it.
+    std::fs::remove_dir_all(mirror.join(".mux-trash")).unwrap();
+    std::fs::rename(source.join("old"), source.join("new")).unwrap();
+    let output = mux(["sync", from, to, "--delete", "--json"]).await;
+    assert!(output.status.success(), "{}", said(&output));
+    let told = String::from_utf8_lossy(&output.stdout).into_owned();
+    let told: Vec<serde_json::Value> = told
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let step = serde_json::json!(
+        {"v": 1, "event": "step", "step": "move", "path": "new/film", "from": "old/film"}
+    );
+    assert!(told.contains(&step), "{told:?}");
+    let synced = told.last().unwrap();
+    assert_eq!((&synced["move"], &synced["bytes"]), (&3.into(), &0.into()));
+    assert_eq!(synced["trash"], serde_json::Value::Null);
+    assert!(!mirror.join(".mux-trash").exists());
+    assert_eq!(held(&mirror), held(&source));
+}
+
+/// The size and the time say that these are the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_only_looks_like_one_that_was_moved_is_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (source, mirror) = (tmp.path().join("tree"), tmp.path().join("mirror"));
+    std::fs::create_dir(&source).unwrap();
+    let file = |path: &str, bytes: &[u8]| {
+        let path = source.join(path);
+        std::fs::write(&path, bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        file.set_modified(time).unwrap();
+    };
+    file("a", b"one build");
+    file("b", b"stays all");
+    let (from, to) = (text(&source), text(&mirror));
+    assert!(mux(["sync", from, to]).await.status.success());
+    std::fs::remove_file(source.join("a")).unwrap();
+    file("c", b"next one.");
+    let output = mux(["sync", from, to, "--delete"]).await;
+    assert!(output.status.success(), "{}", said(&output));
+    let others = vec!["remove a".to_owned(), "add c".to_owned()];
+    assert_eq!(moves(&output), (vec![], others));
+    assert_eq!(held(&mirror), held(&source));
+    assert_eq!(
+        std::fs::read(trash_of(&mirror).join("a")).unwrap(),
+        b"one build"
+    );
+}
+
+/// A file can be taken away that may not be read, and so cannot be compared.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_may_not_be_read_is_replaced_and_not_moved() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (source, mirror) = (tmp.path().join("tree"), tmp.path().join("mirror"));
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("a"), b"to be moved").unwrap();
+    std::fs::write(source.join("b"), b"to stay").unwrap();
+    let (from, to) = (text(&source), text(&mirror));
+    assert!(mux(["sync", from, to]).await.status.success());
+    let locked = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(mirror.join("a"), locked).unwrap();
+    std::fs::rename(source.join("a"), source.join("c")).unwrap();
+    let output = mux(["sync", from, to, "--delete", "--no-trash"]).await;
+    assert!(output.status.success(), "{}", said(&output));
+    assert_eq!(held(&mirror), held(&source));
+}
+
+/// It is known what every file holds, so the time does not matter.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_two_way_sync_moves_what_was_moved_on_either_side() {
+    let tmp = tempfile::tempdir().unwrap();
+    let [left, right] = ["left", "right"].map(|name| tmp.path().join(name));
+    std::fs::create_dir(&left).unwrap();
+    std::fs::create_dir(&right).unwrap();
+    for name in ["one", "two", "three"] {
+        std::fs::write(left.join(name), name).unwrap();
+    }
+    let staging = tmp.path().join("staging");
+    let sync = || {
+        let mut command = Command::new(BIN);
+        command
+            .args(["sync", text(&left), text(&right), "--two-way", "--delete"])
+            .env("MUX_STAGING", &staging);
+        async move {
+            tokio::task::spawn_blocking(move || command.output().unwrap())
+                .await
+                .unwrap()
+        }
+    };
+    let output = sync().await;
+    assert!(output.status.success(), "{}", said(&output));
+    // Two of three are more than half, and neither is lost.
+    std::fs::create_dir(left.join("in")).unwrap();
+    std::fs::rename(left.join("one"), left.join("in/one")).unwrap();
+    std::fs::rename(left.join("two"), left.join("in/zwei")).unwrap();
+    std::fs::rename(right.join("three"), right.join("drei")).unwrap();
+    let output = sync().await;
+    assert!(output.status.success(), "{}", said(&output));
+    let (moved, _) = moves(&output);
+    assert_eq!(
+        moved,
+        ["in/one\tfrom one", "in/zwei\tfrom two", "drei\tfrom three"]
+    );
+    for side in [&left, &right] {
+        let mut names: Vec<_> = held(side).into_keys().collect();
+        names.sort();
+        let expected = ["", "drei", "in", "in/one", "in/zwei"];
+        let expected = expected.map(std::path::PathBuf::from).to_vec();
+        assert!(names == expected || names == expected[1..], "{names:?}");
+        assert!(!side.join(".mux-trash").exists());
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sync_stops_before_it_removes_most_of_a_folder() {
     let tmp = tempfile::tempdir().unwrap();
