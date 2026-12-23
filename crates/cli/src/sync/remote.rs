@@ -1,8 +1,10 @@
 //! Apply the ordinary mirror plan to a remote destination. Save replaced
 //! objects before writing. Remove extras only after all transfers succeed.
 
-use super::{Error, Input, Looked, Options, SourceOfSync, Synced, now, to_bring};
-use crate::artifact::{DEFAULT_CHUNK_SIZE, DigestKind, EntryKind, FileDigest, Hash, Tree};
+use super::{
+    Error, Input, Looked, Options, SourceOfSync, Synced, all_of, has_chunks, now, to_bring,
+};
+use crate::artifact::{DEFAULT_CHUNK_SIZE, DigestKind, EntryKind, FileDigest, Tree};
 #[cfg(feature = "cloud")]
 use crate::cloud::{self, Store, Stored};
 use crate::engine;
@@ -480,36 +482,24 @@ impl Input<'_> {
                     .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing source".into())))?;
                 let plan = source_plan
                     .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing plan".into())))?;
-                for &(step_idx, src_idx, dst_idx) in candidates {
+                let compared = candidates.iter().map(|&(step_idx, src_idx, dst_idx)| {
                     let same = engine::inspect::same(
                         engine::inspect::side(source.as_ref(), &plan.tree, plan.known(), src_idx),
                         engine::inspect::Side {
                             said: to.said(was, dst_idx),
-                            read: |kind| to.digest(kind, was, dst_idx),
+                            read: move |kind| to.digest(kind, was, dst_idx),
                         },
                     );
-                    matched.push((step_idx, same.await.map_err(engine::Error::from)?));
-                }
+                    async move { Ok((step_idx, same.await?)) }
+                });
+                all_of(&mut matched, compared).await?;
             }
             SourceOfSync::Ticket { found, .. } => {
-                for &(step_idx, src_idx, dst_idx) in candidates {
-                    let mut same = true;
-                    for chunk_idx in found.artifact.file_chunks(src_idx) {
-                        let Some(at) = found.artifact.locate(chunk_idx) else {
-                            same = false;
-                            break;
-                        };
-                        let bytes = to
-                            .read_chunk(was, dst_idx, at.offset, at.len)
-                            .await
-                            .map_err(engine::Error::from)?;
-                        if Some(Hash::of(&bytes)) != found.artifact.chunk_hash(chunk_idx) {
-                            same = false;
-                            break;
-                        }
-                    }
-                    matched.push((step_idx, same));
-                }
+                let compared = candidates.iter().map(|&(step_idx, src_idx, dst_idx)| {
+                    let read = move |offset, len| to.read_chunk(was, dst_idx, offset, len);
+                    async move { Ok((step_idx, has_chunks(&found.artifact, src_idx, read).await?)) }
+                });
+                all_of(&mut matched, compared).await?;
             }
         }
         Ok(matched)

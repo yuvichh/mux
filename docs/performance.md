@@ -611,13 +611,48 @@ digest. Twice each, the mean:
 | `mux cp --checksum` of 256 MiB that are there | 27.2 s | 1.4 s | 56 s | 1.6 s |
 | `mux check` of 100 small files | 15.2 s | 6.6 s | 24.2 s | 12.4 s |
 
-Small files are still compared one after another, and most of that time is
-waiting.
+Small files were still compared one after another, and most of that time was
+waiting. [That is over](#many-files-compared).
 
 | Change | Result |
 | --- | --- |
 | The answer is written in three pieces: the listing, the digest and the end | First version. 0.12 s for each small file at 20 ms: every piece waits until the one before has arrived. |
 | It is written all at once | Kept. 0.07 s. |
+
+### Many files compared
+
+2026-12-23, the same machine. `mux hash`, `mux check`, `--checksum`, a sync
+and a two-way sync worked on one file after another. Now they work on 16 at a
+time, a machine reached by SSH is asked for the next digest before the last
+one is there, and a bucket is asked for 32 objects at a time. A file is read
+on while what came of it is hashed on another thread.
+
+20 ms away with 1 Gbit/s, twice each, the mean. The bucket is
+`rclone serve s3`, and `rclone` is 1.76.1:
+
+| | one after another | 16 at a time | rclone |
+| --- | --- | --- | --- |
+| `mux check` of 300 small files over SSH | 15.8 s | 2.4 s | |
+| the same where only SFTP is allowed | 44.3 s | 4.7 s | |
+| `mux hash` of 128 MiB where only SFTP is allowed | 7.0 s | 3.8 s | |
+| `mux hash` of 300 small objects of a bucket | 8.3 s | 0.67 s | |
+| `mux sync --dry-run` of 300 files that are in a bucket | 8.3 s | 0.41 s | |
+| `mux check` of 300 files in a bucket, by their MD5 | 0.15 s | 0.13 s | 0.20 s |
+| `mux cp` of 128 MiB over SSH | 4.1 s | 3.9 s | |
+| `mux cp` of 300 small files over SSH | 2.4 s | 2.4 s | |
+
+The last two are there to see that a copy has not become slower. On the machine
+itself, three times each, the middle value:
+
+| | one after another | 16 at a time | rclone |
+| --- | --- | --- | --- |
+| `mux check` of 4 files of 200 MiB | 0.96 s | 0.52 s | 1.43 s |
+| `mux check` of 5,000 small files | 0.79 s | 0.10 s | 0.54 s |
+| `mux hash` of one file of 200 MiB | 0.21 s | 0.14 s | |
+| `mux hash` of 5,000 small files | 0.46 s | 0.06 s | |
+
+Reading 16 files at a time takes memory: `mux check` of 16 files of 48 MiB
+against a bucket held 41 MiB at most, where it held 11.
 
 ## Serving a folder
 

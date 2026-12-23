@@ -467,7 +467,7 @@ async fn current_with<P: Sink + 'static>(
         let source = sources
             .first()
             .ok_or_else(|| Failure::Fatal("there is no source to copy from".into()))?;
-        for (file, dest) in candidates {
+        let compared = candidates.into_iter().map(|(file, dest)| async move {
             let read = |offset, len| {
                 let place = place.clone();
                 async move {
@@ -490,8 +490,13 @@ async fn current_with<P: Sink + 'static>(
                 },
             };
             let ours = inspect::side(source.as_ref(), tree, known, file);
-            there[file] = inspect::same(ours, theirs).await?;
-        }
+            Ok((file, inspect::same(ours, theirs).await?))
+        });
+        inspect::in_order(compared, |(file, same)| {
+            there[file] = same;
+            Ok(())
+        })
+        .await?;
     }
     Ok(there)
 }

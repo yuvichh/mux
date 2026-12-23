@@ -3,8 +3,8 @@
 //! SFTP gives bytes and nothing else. To find out the digest of a file by it,
 //! all of the file has to come over the connection. The other machine most
 //! often has a program that works it out where the file is, and a shell that
-//! runs it. So `ssh` is run a second time, once, for a shell that is told one
-//! file after the other.
+//! runs it. So `ssh` is run a second time, once, for a shell that works through
+//! one file after the other.
 //!
 //! Not every machine lets somebody have one. Then the digest is not known
 //! here, and whoever wants it reads the file.
@@ -14,8 +14,9 @@ use model::artifact::{DigestKind, FileDigest};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::process::{Child, ChildStdout, Command};
+use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio::time::timeout;
 
 /// How many bytes would have to be read before it pays to begin a shell. That
 /// takes a few times as long as the way there and back.
@@ -70,17 +71,27 @@ pub(crate) struct Shell {
 enum State {
     /// It has not been begun. So much would have been read by now.
     Idle(u64),
-    On(Box<Talk>),
+    On(Talk),
     /// There is none to be had.
     Off,
 }
 
-/// What is said to a shell, and what it answers.
+/// A shell that is there.
 #[derive(Debug)]
 struct Talk {
     _child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+    /// What it is asked, in this order. It need not have answered one thing
+    /// to be asked the next.
+    asked: mpsc::UnboundedSender<Question>,
+}
+
+/// Something that a shell is asked.
+#[derive(Debug)]
+struct Question {
+    text: String,
+    /// How long it may take once everything before is answered.
+    patience: Duration,
+    answer: oneshot::Sender<Vec<String>>,
 }
 
 impl Shell {
@@ -123,30 +134,31 @@ impl Shell {
             let mut program = command(self.port, &self.options);
             // Whoever has typed a password once is not asked again.
             program.args(["-oBatchMode=yes", "--", &self.host, "sh"]);
-            *state = Talk::begin(program, self.patience)
-                .await
-                .map_or(State::Off, |talk| State::On(Box::new(talk)));
+            let talk = Talk::begin(program, self.patience).await;
+            *state = talk.map_or(State::Off, State::On);
         }
-        // If nobody waits for the answer any more, there will be another
-        // shell for the next question.
-        let State::On(mut talk) = std::mem::replace(&mut *state, State::Idle(WORTH)) else {
-            *state = State::Off;
+        let State::On(talk) = &*state else {
             return None;
         };
         // The size says whether the shell sees the same file. Some machines
-        // show other folders over SFTP.
+        // show other folders over SFTP. Not every shell reads quotes within
+        // quotes right, so the path is put aside first.
         let path = quoted(path);
-        // Not every shell reads quotes within quotes right, so the path is put
-        // aside first.
-        let ask = format!("p={path}\nd \"${with}\"\n");
+        let text = format!("p={path}\nd \"${with}\"\n");
         let patience = self.patience + Duration::from_secs(size / SLOWEST);
-        let said = talk.ask(&ask, DONE, patience).await;
-        *state = if said.is_some() {
-            State::On(talk)
-        } else {
-            State::Off
+        let (answer, said) = oneshot::channel();
+        let question = Question {
+            text,
+            patience,
+            answer,
         };
-        let said = said?;
+        // If it has ended, nobody answers this either.
+        let _ = talk.asked.send(question);
+        drop(state);
+        let Ok(said) = said.await else {
+            *self.state.lock().await = State::Off;
+            return None;
+        };
         let (listed, digest) = (said.first()?, said.get(1)?);
         let is_it = listed.split_whitespace().nth(4)?.parse() == Ok(size);
         let digest = digest.split_whitespace().next()?;
@@ -164,40 +176,56 @@ impl Talk {
             .kill_on_drop(true)
             .spawn();
         let mut child = child.ok()?;
-        let mut talk = Self {
-            input: child.stdin.take()?,
-            output: BufReader::new(child.stdout.take()?),
-            _child: child,
-        };
-        // Before that may come what the machine says to everyone.
+        let (mut input, output) = (child.stdin.take()?, child.stdout.take()?);
+        let mut output = BufReader::new(output);
         let first = format!("{FIRST}{EACH_FILE}echo '{READY}'\n");
-        talk.ask(&first, READY, patience).await?;
-        Some(talk)
-    }
+        input.write_all(first.as_bytes()).await.ok()?;
+        // Before that may come what the machine says to everyone.
+        let ready = timeout(patience, answer(&mut output, READY));
+        ready.await.ok()??;
 
-    /// The lines that are said up to `end`. `None` if it does not come, or not
-    /// in time.
-    async fn ask(&mut self, text: &str, end: &str, patience: Duration) -> Option<Vec<String>> {
-        let said = tokio::time::timeout(patience, self.said(text, end));
-        said.await.ok().flatten()
+        let (asked, mut questions) = mpsc::unbounded_channel::<Question>();
+        let (waits, mut waiting) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(question) = questions.recv().await {
+                let is_heard = waits.send((question.patience, question.answer)).is_ok();
+                if !is_heard || input.write_all(question.text.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            while let Some((patience, waits)) = waiting.recv().await {
+                let Ok(Some(said)) = timeout(patience, answer(&mut output, DONE)).await else {
+                    // Whoever waits is told by losing what they wait on.
+                    break;
+                };
+                // Perhaps nobody wants to know any more.
+                let _ = waits.send(said);
+            }
+        });
+        Some(Self {
+            _child: child,
+            asked,
+        })
     }
+}
 
-    async fn said(&mut self, text: &str, end: &str) -> Option<Vec<String>> {
-        self.input.write_all(text.as_bytes()).await.ok()?;
-        self.input.flush().await.ok()?;
-        let mut lines = Vec::new();
-        loop {
-            let mut line = Vec::new();
-            let mut output = (&mut self.output).take(LONGEST);
-            output.read_until(b'\n', &mut line).await.ok()?;
-            let line = String::from_utf8_lossy(line.strip_suffix(b"\n")?).into_owned();
-            if line == end {
-                return Some(lines);
-            }
-            // No more is of use than the first two.
-            if lines.len() < 2 {
-                lines.push(line);
-            }
+/// The first lines that a shell says up to `end`. `None` if that does not
+/// come.
+async fn answer(output: &mut BufReader<ChildStdout>, end: &str) -> Option<Vec<String>> {
+    let mut lines = Vec::new();
+    loop {
+        let mut line = Vec::new();
+        let mut output = (&mut *output).take(LONGEST);
+        output.read_until(b'\n', &mut line).await.ok()?;
+        let line = String::from_utf8_lossy(line.strip_suffix(b"\n")?).into_owned();
+        if line == end {
+            return Some(lines);
+        }
+        // No more is of use than the first two.
+        if lines.len() < 2 {
+            lines.push(line);
         }
     }
 }

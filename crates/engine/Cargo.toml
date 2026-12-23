@@ -15,6 +15,8 @@ conformance = []
 [dependencies]
 model.workspace = true
 blake3.workspace = true
+# Shipped already, with everything that speaks to a server.
+futures-util = { workspace = true, features = ["alloc"] }
 # Both shipped already, with the TLS library and the storage library: for a
 # digest a user, a server or a store gives of a whole file.
 md-5.workspace = true

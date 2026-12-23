@@ -4,7 +4,7 @@
 //! destinations share the planner and transfer engine. In two-way mode
 //! the last successful comparison determines which files can be replaced.
 
-use crate::artifact::{DEFAULT_CHUNK_SIZE, EntryKind, Hash, Timestamp, Tree};
+use crate::artifact::{Artifact, DEFAULT_CHUNK_SIZE, EntryKind, Hash, Timestamp, Tree};
 use crate::filter::{Rules, Selection};
 use crate::mirror::{self, Compare, Match, Plan, Step};
 use crate::place::{Failure, Observer, Sink, Source};
@@ -439,32 +439,21 @@ impl<'a> Input<'a> {
                     .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing source".into())))?;
                 let plan = source_plan
                     .ok_or_else(|| engine::Error::Place(Failure::Fatal("missing plan".into())))?;
-                for &(step_idx, src_idx, dst_idx) in candidates {
+                let compared = candidates.iter().map(|&(step_idx, src_idx, dst_idx)| {
                     let same = engine::inspect::same(
                         engine::inspect::side(source.as_ref(), &plan.tree, plan.known(), src_idx),
                         engine::inspect::side(dest, was, &[], dst_idx),
                     );
-                    matched.push((step_idx, same.await.map_err(engine::Error::from)?));
-                }
+                    async move { Ok((step_idx, same.await?)) }
+                });
+                all_of(&mut matched, compared).await?;
             }
             SourceOfSync::Ticket { found, .. } => {
-                for &(step_idx, src_idx, dst_idx) in candidates {
-                    let mut same = true;
-                    for chunk_idx in found.artifact.file_chunks(src_idx) {
-                        let Some(at) = found.artifact.locate(chunk_idx) else {
-                            same = false;
-                            break;
-                        };
-                        let bytes = Source::read(dest, dst_idx, at.offset, at.len)
-                            .await
-                            .map_err(engine::Error::from)?;
-                        if Some(Hash::of(&bytes)) != found.artifact.chunk_hash(chunk_idx) {
-                            same = false;
-                            break;
-                        }
-                    }
-                    matched.push((step_idx, same));
-                }
+                let compared = candidates.iter().map(|&(step_idx, src_idx, dst_idx)| {
+                    let read = move |offset, len| Source::read(dest, dst_idx, offset, len);
+                    async move { Ok((step_idx, has_chunks(&found.artifact, src_idx, read).await?)) }
+                });
+                all_of(&mut matched, compared).await?;
             }
         }
         Ok(matched)
@@ -618,6 +607,43 @@ impl<'a> Input<'a> {
         };
         Ok(copied)
     }
+}
+
+/// Compares several files at a time, and adds to `matched` what comes of each.
+async fn all_of<W>(
+    matched: &mut Vec<(usize, bool)>,
+    compared: impl Iterator<Item = W>,
+) -> Result<(), Error>
+where
+    W: Future<Output = Result<(usize, bool), Failure>>,
+{
+    let done = engine::inspect::in_order(compared, |one| {
+        matched.push(one);
+        Ok(())
+    });
+    Ok(done.await.map_err(engine::Error::from)?)
+}
+
+/// Whether the file that `read` reads has the chunks that `file` has in the
+/// artifact.
+async fn has_chunks<R>(
+    artifact: &Artifact,
+    file: usize,
+    read: impl Fn(u64, u32) -> R,
+) -> Result<bool, Failure>
+where
+    R: Future<Output = Result<Vec<u8>, Failure>>,
+{
+    for chunk in artifact.file_chunks(file) {
+        let Some(at) = artifact.locate(chunk) else {
+            return Ok(false);
+        };
+        let bytes = read(at.offset, at.len).await?;
+        if Some(Hash::of(&bytes)) != artifact.chunk_hash(chunk) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// What is at the destination now, as this system keeps it. Nothing, if

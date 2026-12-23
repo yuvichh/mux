@@ -3,6 +3,7 @@
 
 use md5::{Digest as _, Md5};
 use model::artifact::{DigestKind, FileDigest, Hash};
+use model::place::Failure;
 use ring::digest::{Context, SHA256};
 
 /// Takes the bytes of a file from the first to the last, in pieces of any
@@ -58,6 +59,52 @@ impl Hasher {
             State::Md5(hasher) => FileDigest::Md5(hasher.finalize().into()),
             State::Dropbox(pieces) => FileDigest::Dropbox(pieces.finish()),
             State::QuickXor(ring) => FileDigest::QuickXor(ring.finish()),
+        }
+    }
+}
+
+/// Fewer bytes than this are worked through where they arrive: to hand them
+/// to another thread takes as long.
+const FEW: usize = 64 << 10;
+
+/// Works out a digest beside whoever reads the bytes, so that the next ones
+/// are read meanwhile, and those of several files are worked through on several
+/// threads.
+#[derive(Debug)]
+pub(crate) enum Beside {
+    Idle(Hasher),
+    Busy(tokio::task::JoinHandle<Hasher>),
+}
+
+impl Beside {
+    pub(crate) fn new(kind: DigestKind) -> Self {
+        Self::Idle(Hasher::new(kind))
+    }
+
+    /// Takes the bytes that come next, once those before are worked through.
+    pub(crate) async fn update(self, bytes: Vec<u8>) -> Result<Self, Failure> {
+        let mut hasher = self.ready().await?;
+        if bytes.len() < FEW {
+            hasher.update(&bytes);
+            return Ok(Self::Idle(hasher));
+        }
+        Ok(Self::Busy(tokio::task::spawn_blocking(move || {
+            hasher.update(&bytes);
+            hasher
+        })))
+    }
+
+    /// The digest of every byte that was taken.
+    pub(crate) async fn finish(self) -> Result<FileDigest, Failure> {
+        Ok(self.ready().await?.finish())
+    }
+
+    async fn ready(self) -> Result<Hasher, Failure> {
+        match self {
+            Self::Idle(hasher) => Ok(hasher),
+            Self::Busy(working) => working.await.map_err(|stopped| {
+                Failure::Fatal(format!("working out a digest was cut short: {stopped}"))
+            }),
         }
     }
 }

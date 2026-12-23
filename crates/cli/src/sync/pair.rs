@@ -101,6 +101,7 @@ impl Selection<'_> {
         let Some(before) = self.before else {
             return Ok(false);
         };
+        let mut read = Vec::new();
         for (path, expected) in checks {
             let Some(now) = current else { return Ok(false) };
             let find = |tree: &Tree| {
@@ -113,13 +114,20 @@ impl Selection<'_> {
             if before.tree.entries()[old].kind != now.entries()[new].kind {
                 return Ok(false);
             }
-            let source = &before.sources[0];
-            let digest = engine::inspect::digest(source.as_ref(), &before.tree, &[], old).await?;
-            if digest != *expected {
-                return Ok(false);
-            }
+            read.push((old, expected));
         }
-        Ok(true)
+        let source = before.sources[0].as_ref();
+        let digests = read.into_iter().map(|(old, expected)| async move {
+            let digest = engine::inspect::digest(source, &before.tree, &[], old).await?;
+            Ok::<_, Failure>(digest == *expected)
+        });
+        let mut is_same = true;
+        let compared = engine::inspect::in_order(digests, |same| {
+            is_same &= same;
+            Ok(())
+        });
+        compared.await?;
+        Ok(is_same)
     }
 }
 
@@ -719,7 +727,7 @@ async fn snapshot(
 ) -> anyhow::Result<(Arc<Tree>, Files, BTreeMap<String, String>)> {
     let source = sources.first().context("Choose a readable source.")?;
     let planned = engine::plan(sources, None, DEFAULT_CHUNK_SIZE).await?;
-    let tree = planned.tree.clone();
+    let (planned, tree) = (&planned, &planned.tree);
     if tree.is_file()
         || tree
             .entries()
@@ -730,33 +738,36 @@ async fn snapshot(
     }
     let mut files = Files::new();
     let mut seen_validators = BTreeMap::new();
-    for (i, entry) in tree
-        .entries()
-        .iter()
-        .enumerate()
+    let entries = tree.entries().iter().enumerate();
+    let looked = entries
         .filter(|(_, e)| e.is_file())
-    {
-        let known = &planned.known()[i];
-        let encoded =
-            (use_cache && !known.validator.is_empty()).then(|| STANDARD.encode(&known.validator));
-        let digest = if let Some(FileDigest::Sha256(bytes)) = known.digest {
-            FileDigest::Sha256(bytes)
-        } else if use_cache
-            && !force_checksum
-            && let Some(validator) = encoded.as_ref()
-            && cached_validators.get(&entry.path) == Some(validator)
-            && let Some(&previous) = last_common.get(&entry.path)
-        {
-            previous
-        } else {
-            engine::inspect::digest(source.as_ref(), &tree, &[], i).await?
-        };
+        .map(|(i, entry)| async move {
+            let known = &planned.known()[i];
+            let encoded = (use_cache && !known.validator.is_empty())
+                .then(|| STANDARD.encode(&known.validator));
+            let digest = if let Some(FileDigest::Sha256(bytes)) = known.digest {
+                FileDigest::Sha256(bytes)
+            } else if use_cache
+                && !force_checksum
+                && let Some(validator) = encoded.as_ref()
+                && cached_validators.get(&entry.path) == Some(validator)
+                && let Some(&previous) = last_common.get(&entry.path)
+            {
+                previous
+            } else {
+                engine::inspect::digest(source.as_ref(), tree, &[], i).await?
+            };
+            Ok((entry, encoded, digest))
+        });
+    let looked = engine::inspect::in_order(looked, |(entry, encoded, digest)| {
         if let Some(validator) = encoded {
             seen_validators.insert(entry.path.clone(), validator);
         }
         files.insert(entry.path.clone(), digest);
-    }
-    Ok((tree, files, seen_validators))
+        Ok::<_, anyhow::Error>(())
+    });
+    looked.await?;
+    Ok((tree.clone(), files, seen_validators))
 }
 
 #[cfg(test)]
