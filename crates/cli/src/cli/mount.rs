@@ -32,7 +32,7 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
         vault::Vault,
     };
     use mux::store::mount;
-    use mux::{Location, filter::Rules};
+    use mux::{Location, filter::Selection};
     use std::path::Path;
 
     let at = mount::mount_point(&args.folder)?;
@@ -50,8 +50,7 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
     } else {
         Listing::Mount
     };
-    let Opened { source, tree, .. } =
-        files::open(&args.place, mode, &Rules::default(), false).await?;
+    let Opened { source, tree, .. } = files::open(&args.place, mode, Selection::default()).await?;
     let ready = || announce(&args, json);
     mount::serve(tree, source, keeper, &at, args.allow_other, ready).await?;
     Ok(())

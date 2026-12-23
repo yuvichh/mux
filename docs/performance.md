@@ -1111,6 +1111,23 @@ differed by less than 2%, or 4% for mux as it is now:
 - Not measured: a real drive. What each allows in a minute is not said by all
   of them, and one that asks to be left alone is waited for.
 
+### Only the top
+
+`mux ls` and `mux tree` with `--max-depth` listed all of a place and showed
+the top of it. They now ask only for what does not lie deeper
+([#251](https://github.com/yuvichh/mux/issues/251)). `s3://noaa-ghcn-pds`,
+2,014,598 names in `us-east-1`, from a home link on another continent, 23
+December 2026:
+
+| | |
+| --- | --- |
+| The whole bucket, one run | 342.9 s |
+| With `--max-depth 1`, 17 names, three runs | 2.75, 1.45, 1.41 s |
+
+- A bucket is listed a thousand names to a request, and says below which name
+  the next begin. So the requests for a whole bucket wait for each other. Its
+  folders do not, and are asked for 16 at a time where the depth is limited.
+
 ### To a bucket
 
 A bucket puts a large object together from parts, and takes them in any

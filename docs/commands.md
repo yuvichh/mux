@@ -1041,7 +1041,9 @@ mux mount crypt:server:backup// ./mnt --write
 ```
 
 - `mux ls PLACE` lists kind, bytes and relative path recursively. Accepts
-  `--max-depth <N>` and `--include` / `--exclude` / `--exclude-from`.
+  `--max-depth <N>` and `--include` / `--exclude` / `--exclude-from`. Only
+  what does not lie deeper is asked for, so the top of a large bucket is
+  there at once.
 - `mux du PLACE` prints total bytes, file count and place (plus folder and
   link counts on standard error and with `--json`). Accepts filter flags.
 - `mux tree PLACE` displays a folder as an indented tree. Accepts

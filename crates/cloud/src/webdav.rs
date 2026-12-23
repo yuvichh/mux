@@ -418,7 +418,7 @@ pub(crate) async fn below(
             if selection.skip(path, folder) {
                 continue;
             }
-            if folder {
+            if folder && selection.looks_into(path) {
                 folders.push(key.to_owned());
             }
             kept.push(entry);

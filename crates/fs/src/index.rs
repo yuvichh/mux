@@ -417,8 +417,10 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
                 std::fs::symlink_metadata(&on_disk)?
             };
             let kind = if found.is_dir() {
-                let next = next_ancestors(&on_disk, &ancestors, selection.follow_links)?;
-                pending.push((on_disk.clone(), next));
+                if selection.looks_into(&path) {
+                    let next = next_ancestors(&on_disk, &ancestors, selection.follow_links)?;
+                    pending.push((on_disk.clone(), next));
+                }
                 EntryKind::Directory
             } else if found.is_file() {
                 if selection.skip_file(&path, found.len(), io::modified_of(&found)) {

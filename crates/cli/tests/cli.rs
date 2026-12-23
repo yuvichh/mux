@@ -2973,6 +2973,38 @@ fn filtered_inspection_du_and_tree_commands_work() {
     assert!(out.contains("readme.md") && out.contains("src"), "{out}");
     assert!(!out.contains("main.rs"), "{out}");
 
+    // Whatever the depth, the same is shown as of the whole.
+    let whole = String::from_utf8(run(&["ls", "proj"]).stdout).unwrap();
+    for depth in 0..5 {
+        let listed = run(&["ls", "proj", "--max-depth", &depth.to_string()]);
+        assert!(listed.status.success(), "{listed:?}");
+        let expected = whole.lines().filter(|line| {
+            let path = line.rsplit('\t').next().unwrap();
+            path.split('/').count() <= depth
+        });
+        let listed = String::from_utf8(listed.stdout).unwrap();
+        assert_eq!(
+            listed.lines().collect::<Vec<_>>(),
+            expected.collect::<Vec<_>>()
+        );
+    }
+
+    // What lies too deep is not even looked at: a link that leads in a
+    // circle, where links are followed.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("..", root.join("proj/src/deep/up")).unwrap();
+        let shown = |command: &str, depth: &str| {
+            let shown = run(&[command, "proj", "-L", "--max-depth", depth]);
+            shown.status.success()
+        };
+        for command in ["ls", "tree"] {
+            assert!(shown(command, "2"));
+            assert!(!shown(command, "4"));
+        }
+        std::fs::remove_file(root.join("proj/src/deep/up")).unwrap();
+    }
+
     // du --exclude *.tmp --json counts only non-tmp files.
     let du = run(&["du", "proj", "--exclude", "*.tmp", "--json"]);
     assert!(du.status.success(), "{du:?}");

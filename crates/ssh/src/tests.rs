@@ -8,6 +8,7 @@ use crate::wire::served::{self, Asked, answer, asked};
 use crate::wire::{Attrs, Named, Reply, status};
 use engine::conformance::{Sample, check_source};
 use model::artifact::{EntryKind, Timestamp};
+use model::filter::Selection;
 use model::place::{Arrived, Failure, Source};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,6 +34,8 @@ struct Manner {
 #[derive(Debug, Default)]
 struct Seen {
     open: AtomicUsize,
+    /// How many folders were opened.
+    folders: AtomicUsize,
     reads: AtomicUsize,
 }
 
@@ -113,6 +116,7 @@ fn serve(asked: &Asked, open: &mut HashMap<Vec<u8>, Open>, manner: &Manner, seen
                         .into_bytes();
                     names.push(Named { name, attrs });
                 }
+                seen.folders.fetch_add(1, Ordering::Relaxed);
                 hold(Open::Names(names))
             }
             Err(_) => failed(status::NO_SUCH_FILE),
@@ -388,6 +392,33 @@ async fn a_folder_is_found_with_what_it_holds_and_what_cannot_be_copied_is_left_
         (0o777, None)
     );
     assert!(recorded("b").1.is_empty() && recorded("b/inside").1.is_empty());
+}
+
+#[tokio::test]
+async fn no_folder_is_opened_that_lies_too_deep() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap().join("site");
+    std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+    std::fs::create_dir_all(root.join("d")).unwrap();
+    std::fs::write(root.join("a/file"), b"").unwrap();
+    let looks = [
+        (1, vec!["", "a", "d"], 1),
+        (2, vec!["", "a", "a/b", "a/file", "d"], 3),
+        (9, vec!["", "a", "a/b", "a/b/c", "a/file", "d"], 5),
+    ];
+    for (depth, expected, opened) in looks {
+        let mut selection = Selection {
+            depth: Some(depth),
+            ..Selection::default()
+        };
+        let (session, seen) = served(Manner::default()).await;
+        let (session, path) = (session.unwrap(), root.to_str().unwrap());
+        let found = Remote::over_filtered(session, "host", path, &mut selection).await;
+        let described = found.unwrap().describe().await.unwrap();
+        let paths = described.entries.iter().map(|(entry, _)| &*entry.path);
+        assert_eq!(paths.collect::<Vec<_>>(), expected);
+        assert_eq!(seen.folders.load(Ordering::Relaxed), opened);
+    }
 }
 
 #[tokio::test]

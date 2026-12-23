@@ -9,6 +9,7 @@ use super::{
     tell::{Line, output_error, write},
 };
 use anyhow::Context;
+use mux::filter::Selection;
 use mux::keeper::Shown;
 use mux::place::Failure;
 use mux::web::serve::{Login, Server};
@@ -44,7 +45,7 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
             "Set {LOGIN} to a name and a password with a colon between them, as `ann:secret`."
         ));
     };
-    let rules = Arc::new(args.filters.read()?);
+    let rules = args.filters.read()?;
     let place: Arc<str> = args.place.into();
     let keeper = if args.write {
         if !rules.is_empty() {
@@ -59,14 +60,15 @@ pub(super) async fn run(args: Args, json: bool) -> anyhow::Result<()> {
     };
     let named = place.clone();
     let list = move |again| {
-        let (place, rules) = (named.clone(), rules.clone());
+        let place = named.clone();
+        let selection = Selection::with_links(&rules, args.copy_links);
         async move {
             let mode = Listing::Kept { again };
             let Opened {
                 source,
                 tree,
                 known,
-            } = files::open(&place, mode, &rules, args.copy_links).await?;
+            } = files::open(&place, mode, selection).await?;
             anyhow::Ok(Shown {
                 tree,
                 source,

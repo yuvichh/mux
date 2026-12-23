@@ -361,7 +361,7 @@ async fn walk_drive_folder(
             }
             let key = crate::join(root, &rel);
             if item.folder {
-                if visited.insert(item.id.clone()) {
+                if selection.looks_into(&rel) && visited.insert(item.id.clone()) {
                     folders.push((rel.clone(), item.clone()));
                 }
                 let object = Found::of_drive(key, item, 0);
@@ -455,20 +455,54 @@ impl Looked {
                 .await
                 .map_err(Stopped::by)?
         } else {
-            self.list(place).await?
+            self.list(place, selection).await?
         };
         self.describe(listed, &prefix, selection);
         Ok(())
     }
 
-    async fn list(&self, place: &Cloud) -> Result<Vec<opendal::Entry>, Stopped> {
+    /// Asks for everything below the path at once, or for one folder after
+    /// another if not all of them are to be looked into.
+    async fn list(
+        &self,
+        place: &Cloud,
+        selection: &Selection,
+    ) -> Result<Vec<opendal::Entry>, Stopped> {
         let path = &place.path;
         let prefix = crate::prefix(path);
-        let listed = match self.inner.store.list_with(&prefix).recursive(true).await {
-            Ok(listed) => listed,
-            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(self.stopped(&e)),
+        let whole = selection.depth.is_none();
+        let list = async |folder: String| {
+            let listed = self.inner.store.list_with(&folder).recursive(whole).await;
+            match listed {
+                Ok(listed) => Ok((folder, listed)),
+                Err(e) if e.kind() == ErrorKind::NotFound => Ok((folder, Vec::new())),
+                Err(e) => Err(self.stopped(&e)),
+            }
         };
+        let keep = |(folder, mut listed): (String, Vec<opendal::Entry>)| {
+            let mut folders = Vec::new();
+            if !whole {
+                // A folder that was made says so itself, and is listed in the
+                // one it is in already.
+                let is_in_it = |entry: &opendal::Entry| {
+                    let below = entry.path().strip_prefix(&folder);
+                    folder == prefix || below.is_some_and(|below| !below.is_empty())
+                };
+                listed.retain(is_in_it);
+                let is_wanted = |entry: &&opendal::Entry| {
+                    let below = entry.path().strip_prefix(&prefix).unwrap_or_default();
+                    let below = below.trim_end_matches('/');
+                    entry.metadata().is_dir()
+                        && !below.is_empty()
+                        && selection.looks_into(below)
+                        && !selection.rules.excludes(below, true)
+                };
+                let wanted = listed.iter().filter(is_wanted);
+                folders.extend(wanted.map(|entry| entry.path().to_owned()));
+            }
+            Ok((listed, folders))
+        };
+        let listed = walk(prefix.clone(), list, keep).await?.concat();
         // A bucket may be empty. A path in one is there only if something
         // is at it or below it.
         if listed.is_empty() && !path.is_empty() {

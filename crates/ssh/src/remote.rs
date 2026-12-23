@@ -383,7 +383,9 @@ impl Listing {
             selection.excluded.extend(listed.excluded);
             self.skipped += listed.skipped;
             self.unfinished += listed.unfinished;
-            waiting.extend(listed.subdirs);
+            let mut folders = listed.subdirs;
+            folders.retain(|(path, ..)| selection.looks_into(path));
+            waiting.extend(folders);
             self.entries.extend(listed.entries);
         }
     }

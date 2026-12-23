@@ -1,6 +1,7 @@
 //! Ordered rules for paths below a transfer root. The walk stops at an
 //! excluded directory, even if a later rule mentions one of its children.
 use crate::artifact::{Timestamp, is_safe_component};
+use crate::listing::depth;
 use alloc::borrow::ToOwned;
 use alloc::collections::BTreeSet;
 use alloc::format;
@@ -382,6 +383,10 @@ pub struct Selection {
     pub owner: Ownership,
     /// Native dialect for an ACL scan, if requested.
     pub acls: Option<crate::artifact::AclKind>,
+    /// How many folders deep to look when a place is read, if not all the
+    /// way: with 1 at what lies in the folder itself. A place that says at
+    /// once what is in all of it may give more.
+    pub depth: Option<usize>,
 }
 
 impl Selection {
@@ -414,7 +419,13 @@ impl Selection {
             xattrs: false,
             owner: Ownership::Omit,
             acls: None,
+            depth: None,
         }
+    }
+
+    /// Whether to look into the folder at `path`, and not only at it.
+    pub fn looks_into(&self, path: &str) -> bool {
+        self.depth.is_none_or(|most| depth(path) < most)
     }
 
     /// Ask before descending into a directory or opening a file.

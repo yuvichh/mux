@@ -237,6 +237,26 @@ async fn a_failed_stat_is_not_an_absent_destination_and_filters_prune_before_lis
         .unwrap();
     assert!(inventory.tree().is_some());
     assert!(selection.excluded.contains("denied"));
+
+    // Nor is a folder listed that lies too deep.
+    let store = store.operator;
+    let shallow = |depth| {
+        let mut selection = Selection {
+            depth,
+            ..Selection::default()
+        };
+        let store = store.clone();
+        async move {
+            let looked =
+                Objects::look_filtered(store, &at(""), Asked::default(), &mut selection).await;
+            looked.map_err(|stopped| stopped.why)
+        }
+    };
+    assert_eq!(
+        paths(&shallow(Some(1)).await.unwrap()).await,
+        ["/", "denied/"]
+    );
+    assert!(shallow(Some(2)).await.is_err());
 }
 
 #[tokio::test]
