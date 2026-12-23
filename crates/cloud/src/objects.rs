@@ -1,5 +1,6 @@
 use crate::native::{Item, Native};
 use crate::reach;
+use crate::walk::walk;
 use bytes::Buf;
 use futures_core::Stream;
 use model::artifact::{Entry, EntryKind, EntryMetadata, FileDigest, Timestamp};
@@ -11,6 +12,7 @@ use model::place::{
     Arrived, Capabilities, Description, Failure, Foreknown, Pending, Reader, Source,
 };
 use opendal::{Buffer, EntryMode, ErrorKind, Metadata, Operator};
+use std::collections::HashSet;
 use std::fmt;
 use std::future::poll_fn;
 use std::pin::Pin;
@@ -345,29 +347,30 @@ async fn walk_drive_folder(
     top: Item,
     selection: &mut Selection,
 ) -> Result<(), Failure> {
-    let mut objects = Vec::new();
-    let mut found = Vec::new();
-    let mut todo = vec![(String::new(), top)];
-    let mut visited = std::collections::HashSet::new();
-    while let Some((dir, folder)) = todo.pop() {
-        if !visited.insert(folder.id.clone()) {
-            continue;
-        }
-        for item in native.children(&folder, &crate::join(root, &dir)).await? {
+    let mut visited = HashSet::from([top.id.clone()]);
+    let list = async |(dir, folder): (String, Item)| {
+        let listed = native.children(&folder, &crate::join(root, &dir)).await?;
+        Ok((dir, listed))
+    };
+    let keep = |(dir, listed): (String, Vec<Item>)| {
+        let (mut kept, mut folders) = (Vec::with_capacity(listed.len()), Vec::new());
+        for item in listed {
             let rel = crate::join(&dir, &item.name);
             if selection.skip(&rel, item.folder) {
                 continue;
             }
             let key = crate::join(root, &rel);
             if item.folder {
-                todo.push((rel.clone(), item.clone()));
+                if visited.insert(item.id.clone()) {
+                    folders.push((rel.clone(), item.clone()));
+                }
                 let object = Found::of_drive(key, item, 0);
-                objects.push(Listed {
+                let folder = Listed {
                     path: crate::prefix(&rel),
                     size: 0,
                     modified: object.modified,
-                });
-                found.push(object);
+                };
+                kept.push((folder, object));
                 continue;
             }
             // A document that lives only in the drive.
@@ -379,14 +382,17 @@ async fn walk_drive_folder(
             if selection.skip_file(&rel, size, object.modified) {
                 continue;
             }
-            objects.push(Listed {
+            let file = Listed {
                 path: rel,
                 size,
                 modified: object.modified,
-            });
-            found.push(object);
+            };
+            kept.push((file, object));
         }
-    }
+        Ok((kept, folders))
+    };
+    let kept = walk((String::new(), top), list, keep).await?;
+    let (objects, found): (Vec<_>, Vec<_>) = kept.into_iter().flatten().unzip();
     let made = listing::folder(&objects);
     inner.left_out += made.left_out;
     for from in made.from {
@@ -445,7 +451,7 @@ impl Looked {
         let path = &place.path;
         let prefix = crate::prefix(path);
         let listed = if place.scheme == "webdav" {
-            crate::webdav::walk(&self.inner.store, path, selection, false)
+            crate::webdav::below(&self.inner.store, path, selection, false)
                 .await
                 .map_err(Stopped::by)?
         } else {
