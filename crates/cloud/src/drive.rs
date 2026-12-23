@@ -5,6 +5,7 @@ mod upload;
 use crate::native::{self, Native, split};
 use crate::oauth::{Credentials, Service};
 use crate::reach::Said;
+use crate::share::Shared;
 use crate::upload::Upload;
 use model::artifact::{FileDigest, Timestamp};
 use model::place::{Arrived, Failure, Pending, Precision, Room};
@@ -443,6 +444,73 @@ impl Native for Drive {
                 self.folders.lock().await.clear();
             }
             Ok(())
+        })
+    }
+
+    fn share<'a>(
+        &'a self,
+        item: &'a native::Item,
+        key: &'a str,
+        until: Option<&'a str>,
+    ) -> Pending<'a, Shared> {
+        // One is to fetch it, and the other to look at it: a folder and a
+        // document of Google's own have only that.
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Links {
+            web_content_link: Option<String>,
+            web_view_link: Option<String>,
+        }
+        Box::pin(async move {
+            if until.is_some() {
+                return Err(Failure::Fatal(format!(
+                    "A link of Google Drive does not end by itself. Leave out `--expires`, and \
+                     take it back with `mux link --remove gdrive://{key}`."
+                )));
+            }
+            let url = format!("{}/{}", self.files(), item.id);
+            let anyone = json!({"role": "reader", "type": "anyone"});
+            let request = self.client.post(format!("{url}/permissions?fields=id"));
+            checked(self.request(request.json(&anyone)).await?)?;
+            let request = format!("{url}?fields=webContentLink,webViewLink");
+            let answer = checked(self.request(self.client.get(request)).await?)?;
+            let links: Links = decode(answer).await?;
+            let url = links.web_content_link.or(links.web_view_link);
+            Ok(Shared {
+                url: url.ok_or_else(invalid)?,
+                until: None,
+            })
+        })
+    }
+
+    fn unshare<'a>(&'a self, item: &'a native::Item, _key: &'a str) -> Pending<'a, bool> {
+        #[derive(Deserialize)]
+        struct Listed {
+            permissions: Vec<Permission>,
+        }
+        #[derive(Deserialize)]
+        struct Permission {
+            id: String,
+            #[serde(rename = "type")]
+            to: String,
+        }
+        Box::pin(async move {
+            let all = format!("{}/{}/permissions", self.files(), item.id);
+            // There are at most a few, and a page of 100 has the one for
+            // anyone.
+            let request = format!("{all}?fields=permissions(id,type)&pageSize=100");
+            let answer = checked(self.request(self.client.get(request)).await?)?;
+            let Listed { permissions } = decode(answer).await?;
+            let mut any = false;
+            for one in permissions.iter().filter(|one| one.to == "anyone") {
+                if !valid_id(&one.id) {
+                    return Err(invalid());
+                }
+                let request = self.client.delete(format!("{all}/{}", one.id));
+                checked(self.request(request).await?)?;
+                any = true;
+            }
+            Ok(any)
         })
     }
 

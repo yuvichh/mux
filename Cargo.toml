@@ -65,6 +65,7 @@ opendal = { version = "0.59", default-features = false, features = ["executors-t
 opendal-http-transport-reqwest = { version = "0.59", default-features = false, features = ["rustls-no-provider"] }
 # What OpenDAL signs its requests with, for those that are made here.
 reqsign-aws-v4 = "3.5"
+reqsign-azure-storage = "3.3"
 reqsign-core = "3.3"
 reqsign-file-read-tokio = "3.0"
 reqsign-google = "3.4"

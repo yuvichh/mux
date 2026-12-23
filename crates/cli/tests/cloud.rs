@@ -1647,3 +1647,48 @@ async fn cloud_filters_copy_links_and_backup_dir_work() {
         4096
     );
 }
+
+/// The address is all that is on standard output, and whoever has it needs
+/// nothing else.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_link_to_an_object_is_fetched_by_someone_with_no_key() {
+    let trial = Trial::new().await;
+    trial.bucket.put("out/a film", &styles());
+    trial.bucket.lock();
+    let keys = [
+        ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+        ("AWS_SECRET_ACCESS_KEY", "an example of a key"),
+    ];
+    let film = "s3://box/out/a film";
+    let given = trial.mux(&["link", film, "--expires", "2h"], &keys).await;
+    assert!(given.status.success(), "{}", said(&given));
+    let url = String::from_utf8(given.stdout.clone()).unwrap();
+    let url = url.trim_end();
+    assert!(url.contains("X-Amz-Expires=7200"), "{url}");
+    assert!(said(&given).starts_with("until    2"), "{}", said(&given));
+    let fetched = trial.mux(&["cp", url, "film"], &[]).await;
+    assert!(fetched.status.success(), "{}", said(&fetched));
+    assert_eq!(std::fs::read(trial.path("film")).unwrap(), styles());
+
+    let given = trial.mux(&["link", film, "--json"], &keys).await;
+    let line: serde_json::Value = serde_json::from_slice(&given.stdout).unwrap();
+    assert_eq!(
+        (&line["event"], &line["place"]),
+        (&"link".into(), &film.into())
+    );
+    assert!(line["until"].as_str().unwrap().ends_with('Z'), "{line}");
+
+    let back = trial.mux(&["link", film, "--remove"], &keys).await;
+    assert_eq!(back.status.code(), Some(1), "{}", said(&back));
+    let none = trial.mux(&["link", "s3://box/none"], &keys).await;
+    assert_eq!(none.status.code(), Some(3), "{}", said(&none));
+    let no_key = trial.mux(&["link", film], &[]).await;
+    assert!(said(&no_key).contains("AWS_ACCESS_KEY_ID"));
+    // What is here and what is encrypted is given away in other ways.
+    let password = [("MUX_CRYPT_PASSWORD", "potato")];
+    for place in ["film", "crypt:s3://box/out//film"] {
+        let other = trial.mux(&["link", place], &password).await;
+        assert_eq!(other.status.code(), Some(2), "{place} {}", said(&other));
+        assert!(said(&other).contains("mux send"), "{}", said(&other));
+    }
+}

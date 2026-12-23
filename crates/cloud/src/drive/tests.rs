@@ -640,6 +640,56 @@ async fn drive_says_how_much_is_used_and_how_much_may_be() {
     replies.await.unwrap();
 }
 
+/// What is open to anyone has a permission that says so, and what a person
+/// or a domain was given is not taken from them.
+#[tokio::test]
+async fn drive_opens_a_file_to_anyone_and_takes_that_back() {
+    let (drive, listener) = server().await;
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        let one = json!({"files": [file("x", 5)]}).to_string();
+        let lookup = "GET /drive/v3/files?";
+        answer(&listener, lookup, 200, "", &one).await;
+        let open = "POST /drive/v3/files/old/permissions?fields=id ";
+        let (_, sent) = answer(&listener, open, 200, "", r#"{"id":"anyoneWithLink"}"#).await;
+        let sent: serde_json::Value = serde_json::from_slice(&sent).unwrap();
+        assert_eq!(sent, json!({"role": "reader", "type": "anyone"}));
+        let links = "GET /drive/v3/files/old?fields=webContentLink,webViewLink ";
+        let said = r#"{"webContentLink":"https://fetch","webViewLink":"https://look"}"#;
+        answer(&listener, links, 200, "", said).await;
+
+        let all = "GET /drive/v3/files/old/permissions?";
+        let said = r#"{"permissions":[{"id":"1","type":"user"},{"id":"any","type":"anyone"},
+            {"id":"2","type":"domain"}]}"#;
+        answer(&listener, lookup, 200, "", &one).await;
+        answer(&listener, all, 200, "", said).await;
+        let gone = "DELETE /drive/v3/files/old/permissions/any ";
+        answer(&listener, gone, 204, "", "").await;
+
+        answer(&listener, lookup, 200, "", &one).await;
+        let said = r#"{"permissions":[{"id":"1","type":"user"}]}"#;
+        answer(&listener, all, 200, "", said).await;
+        // One that is to end is refused before anything is opened.
+        answer(&listener, lookup, 200, "", &one).await;
+    });
+    let store = drive_store(drive);
+    let shared = store.share("data", None).await.unwrap();
+    assert_eq!(shared.url, "https://fetch");
+    assert_eq!(shared.until, None);
+    store.unshare("data").await.unwrap();
+    let none = store.unshare("data").await;
+    assert_eq!(
+        none,
+        Err(Failure::Absent("gdrive://data has no link.".into()))
+    );
+    let ends = store.share("data", Some(Duration::from_hours(1))).await;
+    let Err(Failure::Fatal(why)) = ends else {
+        panic!("{ends:?}")
+    };
+    assert!(why.contains("mux link --remove gdrive://data"), "{why}");
+    replies.await.unwrap();
+}
+
 #[tokio::test]
 async fn drive_touch_and_server_side_move_use_native_api() {
     let (drive, listener) = server().await;

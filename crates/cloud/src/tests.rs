@@ -4,6 +4,7 @@
 mod bucket;
 mod direct;
 pub(crate) mod drives;
+mod share;
 mod webdav;
 
 use crate::reach::{self, Signing};

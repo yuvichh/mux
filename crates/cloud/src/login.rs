@@ -83,7 +83,7 @@ fn provider(scheme: &str) -> Option<Provider> {
             revoke: None,
             scopes: [
                 "account_info.read files.metadata.read files.metadata.write files.content.read \
-                 files.content.write",
+                 files.content.write sharing.read sharing.write",
                 "account_info.read files.metadata.read files.content.read",
             ],
             more: &[("token_access_type", "offline")],

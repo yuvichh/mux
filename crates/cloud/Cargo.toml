@@ -22,6 +22,7 @@ opendal.workspace = true
 opendal-http-transport-reqwest.workspace = true
 quick-xml.workspace = true
 reqsign-aws-v4.workspace = true
+reqsign-azure-storage.workspace = true
 reqsign-core.workspace = true
 reqsign-file-read-tokio.workspace = true
 reqsign-google.workspace = true

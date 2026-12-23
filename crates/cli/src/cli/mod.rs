@@ -9,6 +9,8 @@ mod get;
 #[cfg(any(feature = "web", unix))]
 mod keeper;
 #[cfg(feature = "cloud")]
+mod link;
+#[cfg(feature = "cloud")]
 mod login;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod looker;
@@ -358,6 +360,10 @@ enum Command {
         #[command(flatten)]
         filters: filters::Args,
     },
+    /// Give out one thing of a bucket or a drive: prints an address at which
+    /// anyone can fetch it
+    #[cfg(feature = "cloud")]
+    Link(link::Args),
     /// Mount a folder on Linux or macOS until interrupted
     Mount(mount::Args),
     /// Show a place to browsers, and to programs that speak HTTP or WebDAV
@@ -430,6 +436,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Rmdir { places } => manage::rmdir(&places, cli.json).await,
         Command::Touch { places } => manage::touch(&places, cli.json).await,
         Command::Df { places } => room::df(&places, cli.json).await,
+        #[cfg(feature = "cloud")]
+        Command::Link(args) => link::run(&args, cli.json).await,
         Command::Ls {
             place,
             max_depth,

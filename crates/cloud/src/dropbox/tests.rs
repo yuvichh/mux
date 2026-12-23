@@ -170,6 +170,7 @@ pub(crate) fn answer(world: &mut World, request: &Request, _host: &str) -> Reply
             let node = world.put(&path, None, "");
             Reply::json(200, &json!({"metadata": said_of(&node, world.lies)}))
         }
+        what if what.starts_with("sharing/") => links(world, what, &args),
         "files/copy_v2" => moved(world, true),
         "files/move_v2" => moved(world, false),
         "files/delete_v2" => {
@@ -182,6 +183,57 @@ pub(crate) fn answer(world: &mut World, request: &Request, _host: &str) -> Reply
             }
             world.take(&path);
             Reply::json(200, &json!({"metadata": {}}))
+        }
+        other => panic!("{other}"),
+    }
+}
+
+/// The links to things, each of which has the id of the thing in it.
+fn links(world: &mut World, what: &str, args: &Value) -> Reply {
+    let link = |id: &str, ends: &Option<String>| {
+        let url = format!("https://www.dropbox.com/scl/fi/{id}/name?rlkey=x&dl=0");
+        let mut link = json!({".tag": "file", "url": url, "id": format!("id:{id}")});
+        if let Some(ends) = ends {
+            link["expires"] = json!(ends);
+        }
+        link
+    };
+    let of_url = || {
+        let url = args["url"].as_str().unwrap();
+        url.split('/').nth(5).unwrap().to_owned()
+    };
+    let ends = args["settings"]["expires"].as_str().map(str::to_owned);
+    if ends.is_some() && world.endless {
+        return no("settings_error/not_authorized");
+    }
+    let id = if args["url"].is_null() {
+        world.find(&key(&args["path"])).unwrap().id.clone()
+    } else {
+        of_url()
+    };
+    match what {
+        "sharing/create_shared_link_with_settings" => {
+            assert_eq!(args["settings"]["audience"], "public");
+            assert_eq!(args["settings"]["access"], "viewer");
+            if world.links.contains_key(&id) {
+                return no("shared_link_already_exists");
+            }
+            world.links.insert(id.clone(), ends.clone());
+            Reply::json(200, &link(&id, &ends))
+        }
+        "sharing/list_shared_links" => {
+            assert_eq!(args["direct_only"], true);
+            let found = world.links.get(&id).map(|ends| link(&id, ends));
+            let found: Vec<Value> = found.into_iter().collect();
+            Reply::json(200, &json!({"links": found, "has_more": false}))
+        }
+        "sharing/modify_shared_link_settings" => {
+            world.links.insert(id.clone(), ends.clone()).unwrap();
+            Reply::json(200, &link(&id, &ends))
+        }
+        "sharing/revoke_shared_link" => {
+            world.links.remove(&id).unwrap();
+            Reply::plain(200, "null")
         }
         other => panic!("{other}"),
     }

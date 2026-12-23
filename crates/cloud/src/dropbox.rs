@@ -9,6 +9,7 @@ use crate::native::{
 };
 use crate::oauth::{Credentials, Service};
 use crate::reach::Said;
+use crate::share::Shared;
 use crate::stored::PART;
 use crate::upload::{Upload, remember};
 use model::artifact::{DigestKind, FileDigest, Timestamp};
@@ -127,6 +128,13 @@ impl Entry {
     }
 }
 
+/// A link to a file or a folder.
+#[derive(Deserialize)]
+struct Link {
+    url: String,
+    expires: Option<String>,
+}
+
 /// A path as Dropbox writes it: with a `/` before it, and none for the top.
 fn path(key: &str) -> String {
     if key.is_empty() {
@@ -207,6 +215,13 @@ impl Dropbox {
             return Failure::Changed(format!(
                 "dropbox://{key} changed, or something else is there now. Look at it and run the \
                  command again."
+            ));
+        }
+        if no.is("settings_error") {
+            return Failure::Fatal(format!(
+                "Dropbox does not give dropbox://{key} such a link. Links that end by themselves \
+                 come with a paid plan: leave out `--expires`, and take the link back with \
+                 `mux link --remove dropbox://{key}`."
             ));
         }
         let why: String = no.error_summary.chars().take(120).collect();
@@ -474,6 +489,63 @@ impl Native for Dropbox {
         self.transfer("files/move_v2", from, to)
     }
 
+    fn share<'a>(
+        &'a self,
+        item: &'a Item,
+        key: &'a str,
+        until: Option<&'a str>,
+    ) -> Pending<'a, Shared> {
+        Box::pin(async move {
+            let what = "sharing/create_shared_link_with_settings";
+            let mut settings = json!({"audience": "public", "access": "viewer"});
+            if let Some(until) = until {
+                settings["expires"] = until.into();
+            }
+            let args = json!({"path": path(key), "settings": settings});
+            let link = match self.call::<Link>(what, &args, key).await? {
+                Ok(link) => link,
+                Err(no) if no.is("shared_link_already_exists") => {
+                    let link = self.links(key).await?.pop().ok_or_else(invalid)?;
+                    if until.is_none() || until == link.expires.as_deref() {
+                        link
+                    } else {
+                        let what = "sharing/modify_shared_link_settings";
+                        let args = json!({"url": link.url, "settings": {"expires": until}});
+                        let changed = self.call::<Link>(what, &args, key).await?;
+                        changed.map_err(|no| Self::failed(&no, key))?
+                    }
+                }
+                Err(no) => return Err(Self::failed(&no, key)),
+            };
+            // It shows a page about the file, unless it is asked for the
+            // file itself.
+            let url = match link.url.strip_suffix("dl=0") {
+                Some(before) if !item.folder => format!("{before}dl=1"),
+                _ => link.url,
+            };
+            Ok(Shared {
+                url,
+                until: link.expires,
+            })
+        })
+    }
+
+    fn unshare<'a>(&'a self, _item: &'a Item, key: &'a str) -> Pending<'a, bool> {
+        Box::pin(async move {
+            let links = self.links(key).await?;
+            for link in &links {
+                let args = json!({"url": link.url});
+                let request = self
+                    .client
+                    .post(format!("{}/sharing/revoke_shared_link", self.api));
+                let place = format!("dropbox://{key}");
+                let done = self.send(request.json(&args), None, &place).await?;
+                done.map_err(|no| Self::failed(&no, key))?;
+            }
+            Ok(!links.is_empty())
+        })
+    }
+
     fn delete<'a>(&'a self, item: &'a Item, key: &'a str, _keep: bool) -> Pending<'a, ()> {
         Box::pin(async move {
             let mut args = json!({"path": path(key)});
@@ -487,6 +559,17 @@ impl Native for Dropbox {
 }
 
 impl Dropbox {
+    /// The links to what is at `key`, and not to a folder it is in.
+    async fn links(&self, key: &str) -> Result<Vec<Link>, Failure> {
+        #[derive(Deserialize)]
+        struct Links {
+            links: Vec<Link>,
+        }
+        let args = json!({"path": path(key), "direct_only": true});
+        let found: Result<Links, No> = self.call("sharing/list_shared_links", &args, key).await?;
+        Ok(found.map_err(|no| Self::failed(&no, key))?.links)
+    }
+
     fn transfer<'a>(&'a self, what: &'static str, from: &'a str, to: &'a str) -> Pending<'a, ()> {
         Box::pin(async move {
             let args = json!({"from_path": path(from), "to_path": path(to), "autorename": false});

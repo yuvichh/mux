@@ -170,6 +170,22 @@ pub(super) enum Line<'a> {
         used: Option<u64>,
         free: Option<u64>,
     },
+    #[cfg_attr(
+        not(feature = "cloud"),
+        allow(dead_code, reason = "this build has no store to give a link to")
+    )]
+    Link {
+        place: &'a str,
+        url: &'a str,
+        until: Option<&'a str>,
+    },
+    #[cfg_attr(
+        not(feature = "cloud"),
+        allow(dead_code, reason = "this build has no store to give a link to")
+    )]
+    Unlinked {
+        place: &'a str,
+    },
     Created {
         place: &'a str,
     },
@@ -516,7 +532,7 @@ mod tests {
         lines
     }
 
-    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 19] {
+    fn inspection(source: &'static str, path: &'static str) -> [Line<'static>; 21] {
         [
             Line::Entry {
                 path,
@@ -592,6 +608,12 @@ mod tests {
                 used: Some(7),
                 free: None,
             },
+            Line::Link {
+                place: source,
+                url: "https://example.org/a",
+                until: Some("2026-12-24T00:00:00Z"),
+            },
+            Line::Unlinked { place: source },
         ]
     }
 
@@ -627,6 +649,8 @@ mod tests {
             Line::Excluded { .. } => 27,
             Line::Serving { .. } => 28,
             Line::Room { .. } => 29,
+            Line::Link { .. } => 30,
+            Line::Unlinked { .. } => 31,
             Line::SignIn { .. } => 23,
             Line::SignedIn { .. } => 24,
             Line::SignedOut { .. } => 25,
@@ -683,7 +707,7 @@ mod tests {
         places.dedup();
         assert_eq!(
             places,
-            (0..=29).collect::<Vec<_>>(),
+            (0..=31).collect::<Vec<_>>(),
             "a line is not in `every`"
         );
         shapes

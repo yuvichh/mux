@@ -146,6 +146,9 @@ pub(crate) fn answer(world: &mut World, request: &Request, host: &str) -> Reply 
             let node = world.put(&path, None, "2026-12-01T00:00:00Z");
             Reply::json(201, &said_of(&node, host, world.lies))
         }
+        (method, "createLink" | "permissions" | "permissions/any one", Some(node)) => {
+            opened(world, method, request, &node.id)
+        }
         ("POST", "copy", Some(node)) => {
             let to = target(world, &request.json());
             world.put(&to, node.bytes.as_deref(), &node.modified);
@@ -154,26 +157,70 @@ pub(crate) fn answer(world: &mut World, request: &Request, host: &str) -> Reply 
                 ..Reply::plain(202, "")
             }
         }
-        ("PATCH", "", Some(node)) => {
-            let asked = request.json();
-            if let Some(at) = asked["fileSystemInfo"]["lastModifiedDateTime"].as_str() {
-                world.set_time(&key, at);
-            } else {
-                assert_eq!(request.query, format!("{CONFLICT}=fail"));
-                let to = target(world, &asked);
-                if world.find(&to).is_some_and(|there| there.id != node.id) {
-                    return no(409, "nameAlreadyExists");
-                }
-                world.rename(&key, &to);
-            }
-            Reply::json(200, &json!({}))
-        }
+        ("PATCH", "", Some(node)) => changed(world, request, &key, node),
         ("DELETE", "", Some(_)) => {
             world.take(&key);
             Reply::plain(204, "")
         }
         other => panic!("{:?}", other.1),
     }
+}
+
+/// Gives what is at `key` another time, or another place.
+fn changed(world: &mut World, request: &Request, key: &str, node: &Node) -> Reply {
+    let asked = request.json();
+    if let Some(at) = asked["fileSystemInfo"]["lastModifiedDateTime"].as_str() {
+        world.set_time(key, at);
+    } else {
+        assert_eq!(request.query, format!("{CONFLICT}=fail"));
+        let to = target(world, &asked);
+        if world.find(&to).is_some_and(|there| there.id != node.id) {
+            return no(409, "nameAlreadyExists");
+        }
+        world.rename(key, &to);
+    }
+    Reply::json(200, &json!({}))
+}
+
+/// Opens the item `id` to anyone, says whom it is open to, or closes it.
+fn opened(world: &mut World, method: &str, request: &Request, id: &str) -> Reply {
+    match method {
+        "POST" => {
+            let asked = request.json();
+            assert_eq!(asked["type"], "view");
+            assert_eq!(asked["scope"], "anonymous");
+            let ends = asked["expirationDateTime"].as_str().map(str::to_owned);
+            let ends = ends.filter(|_| !world.endless);
+            world.links.insert(id.to_owned(), ends);
+            Reply::json(201, &open_to(world, id).pop().unwrap())
+        }
+        "GET" => Reply::json(200, &json!({"value": open_to(world, id)})),
+        _ => {
+            assert_eq!(method, "DELETE");
+            world.links.remove(id).unwrap();
+            Reply::plain(204, "")
+        }
+    }
+}
+
+/// Whom the item `id` is open to: whose it is, a group by a link of its own,
+/// and whoever has the link if there is one.
+fn open_to(world: &World, id: &str) -> Vec<Value> {
+    let mut all = vec![
+        json!({"id": "whose", "roles": ["owner"], "grantedToV2": {}}),
+        json!({"id": "group", "roles": ["read"], "link": {"scope": "organization",
+            "webUrl": "https://1drv.ms/group"}}),
+    ];
+    if let Some(ends) = world.links.get(id) {
+        let link = json!({"type": "view", "scope": "anonymous",
+            "webUrl": format!("https://1drv.ms/{id}")});
+        let mut one = json!({"id": "any one", "roles": ["read"], "link": link});
+        if let Some(ends) = ends {
+            one["expirationDateTime"] = json!(ends);
+        }
+        all.push(one);
+    }
+    all
 }
 
 fn target(world: &World, asked: &Value) -> String {
