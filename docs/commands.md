@@ -324,6 +324,11 @@ comparison for excluded files.
   error and nothing of it is kept.
 - A file that is already there with the size and time the server gives is
   left alone and not read.
+- In builds after 0.5.0, long runs of zeros are left out where the file has
+  only zeros already, as `cp` and `rsync -S` do. An image of a disk that
+  is mostly empty takes no more room than what is in it. What another machine
+  is known to have only zeros in is not fetched. macOS keeps such holes if
+  they are 16 MiB or longer, and Windows keeps none.
 
 A folder is copied with everything in it: its files, the folders that hold
 nothing, links that stay inside it, permissions and the time each file was

@@ -14,6 +14,19 @@ impl Hash {
         Self(*blake3::hash(data).as_bytes())
     }
 
+    /// The digest of `len` zeros, which are never all in memory.
+    pub fn of_zeros(len: u32) -> Self {
+        const SOME: usize = 4096;
+        let mut left = len as usize;
+        let mut hasher = blake3::Hasher::new();
+        while left > 0 {
+            let next = left.min(SOME);
+            hasher.update(&[0; SOME][..next]);
+            left -= next;
+        }
+        Self(*hasher.finalize().as_bytes())
+    }
+
     /// Domain-separated digest, so a manifest can never collide with a chunk.
     pub fn derive(context: &str, data: &[u8]) -> Self {
         Self(blake3::derive_key(context, data))
@@ -83,6 +96,13 @@ mod tests {
         assert_eq!(hash.to_string(), hash.to_hex());
         assert_eq!(hash.short(), "abababab");
         assert_eq!(format!("{hash:?}"), "Hash(abababab)");
+    }
+
+    #[test]
+    fn zeros_have_the_digest_that_they_have_in_memory() {
+        for len in [0, 1, 4095, 4096, 4097, 10_000] {
+            assert_eq!(Hash::of_zeros(len), Hash::of(&vec![0; len as usize]));
+        }
     }
 
     #[test]

@@ -716,6 +716,62 @@ fn resuming_keeps_the_right_chunks_of_a_part_file() {
     );
 }
 
+/// A file of eight chunks that has something in its first and its last only,
+/// as the image of a disk that is mostly empty.
+fn disk_image(tmp: &std::path::Path) -> (Arc<model::artifact::Artifact>, Store, PathBuf) {
+    let len = 256 * 1024;
+    let root = tmp.join("disk");
+    let mut data = vec![0; len * 8];
+    data[..len].fill(1);
+    data[len * 7 + 5..].fill(2);
+    fs::write(&root, data).unwrap();
+    let indexed = index(&root, 256 * 1024, &|_| {}).unwrap();
+    let artifact = Arc::new(indexed.artifact);
+    let source = Store::whole(artifact.clone(), indexed.root);
+    (artifact, source, tmp.join("out"))
+}
+
+/// A new file has zeros everywhere, and which chunks are to have nothing else
+/// is known by their digests. They are not asked for.
+#[test]
+fn chunks_of_zeros_are_there_from_the_start_and_take_no_room() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (artifact, source, out) = disk_image(tmp.path());
+    let dest = resume(&artifact, &out);
+    let held: Vec<bool> = (0..8).map(|chunk| dest.has(chunk)).collect();
+    assert_eq!(held, [false, true, true, true, true, true, true, false]);
+    for chunk in [0, 7] {
+        copy(&source, &dest, chunk);
+    }
+    dest.settle();
+    let data = fs::read(tmp.path().join("disk")).unwrap();
+    assert!(fs::read(out.join("disk")).unwrap() == data);
+    // A Mac makes only holes of 16 MiB and more.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let on_disk = fs::metadata(out.join("disk")).unwrap().blocks() * 512;
+        assert!(on_disk < 1 << 20, "it takes {on_disk} bytes");
+    }
+}
+
+/// Where an earlier copy left something else, zeros are written.
+#[test]
+fn zeros_go_over_what_an_earlier_copy_left() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (artifact, source, out) = disk_image(tmp.path());
+    fs::create_dir_all(&out).unwrap();
+    let data = fs::read(tmp.path().join("disk")).unwrap();
+    fs::write(part(&out.join("disk")), vec![9; data.len()]).unwrap();
+    let dest = resume(&artifact, &out);
+    assert_eq!(dest.held().count_ones(), 0);
+    for chunk in 0..8 {
+        copy(&source, &dest, chunk);
+    }
+    dest.settle();
+    assert!(fs::read(out.join("disk")).unwrap() == data);
+}
+
 #[test]
 fn a_part_file_that_is_already_whole_is_renamed_on_resume() {
     let tmp = tempfile::tempdir().unwrap();

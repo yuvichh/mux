@@ -12,7 +12,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Error, ErrorKind, Read, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// A tree's files in a local folder.
 ///
@@ -80,6 +80,8 @@ struct Inner {
     /// Primary names and directories where the system refused ownership.
     skipped_owners: Mutex<BTreeSet<usize>>,
     skipped_acls: Mutex<BTreeSet<usize>>,
+    /// The digest of a chunk of zeros, once somebody has asked for it.
+    of_zeros: OnceLock<Hash>,
 }
 
 /// Files that are whole and are still under their part names.
@@ -268,6 +270,7 @@ impl Folder {
             skipped_links: AtomicUsize::new(0),
             skipped_owners: Mutex::default(),
             skipped_acls: Mutex::default(),
+            of_zeros: OnceLock::new(),
             tree,
             root,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -451,7 +454,7 @@ impl Folder {
                 let put = tree
                     .locate(index)
                     .ok_or_else(out_of_range)
-                    .and_then(|place| io::write_all_at(&target, bytes, place.offset));
+                    .and_then(|place| io::write_leaving_holes(&target, bytes, place.offset));
                 match put {
                     Ok(()) => found.push(index),
                     Err(failed) => written = Err(failed),
@@ -488,7 +491,7 @@ impl Folder {
     /// Returns an error if the part file is not there or cannot be written.
     fn write_at(&self, file: usize, offset: u64, data: &[u8]) -> Result<()> {
         let part = writable_part(&self.part_path(file), false)?;
-        io::write_all_at(&part, data, offset)
+        io::write_leaving_holes(&part, data, offset)
     }
 
     /// Makes a file that has every byte ready for its final name: sets its
@@ -832,12 +835,12 @@ impl Folder {
         if target.metadata()?.len() < size {
             target.set_len(size)?;
         }
-        // Nothing has been written to a new part file, so there is nothing
-        // in it to check.
+        // Nothing has been written to a new part file, so all there is in it
+        // is zeros.
         let mut valid = if started {
             self.verify(file, &target, expected, examined)?
         } else {
-            Vec::new()
+            self.of_zeros(file, expected)
         };
         // A chunk that is right in the old file is copied across, so that
         // only what is wrong or missing has to be fetched.
@@ -861,6 +864,21 @@ impl Folder {
             in_place: false,
             older,
         })
+    }
+
+    /// The chunks of one file that are to have nothing but zeros in them, as
+    /// far as they have the length that most chunks have.
+    fn of_zeros(&self, file: usize, expected: &Expected<'_>) -> Vec<u64> {
+        let tree = &self.0.tree;
+        let size = tree.chunk_size();
+        let is_long = |index: &u64| tree.locate(*index).is_some_and(|place| place.len == size);
+        let digest = || Hash::of_zeros(size);
+        let mut found: Vec<u64> = tree.file_chunks(file).collect();
+        found.retain(|index| {
+            is_long(index)
+                && expected(*index).is_some_and(|it| it == *self.0.of_zeros.get_or_init(digest))
+        });
+        found
     }
 
     /// The chunks of one file that are right in `on_disk`. A chunk that
@@ -902,7 +920,7 @@ impl Folder {
         if expected(index) != Some(Hash::of(&buf)) {
             return Ok(false);
         }
-        io::write_all_at(to, &buf, location.offset)?;
+        io::write_leaving_holes(to, &buf, location.offset)?;
         Ok(true)
     }
 
@@ -1390,7 +1408,7 @@ fn invalid_part(path: &Path) -> Error {
 fn writable_part(path: &Path, create: bool) -> Result<File> {
     let mut options = OpenOptions::new();
     options
-        .read(create)
+        .read(true)
         .write(true)
         .create(create)
         .truncate(false);
