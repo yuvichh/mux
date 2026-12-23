@@ -5,6 +5,10 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Leave holes where a file has only zeros. An image of a disk of 4 GiB with 16
+  MiB of data in it takes 16 MiB after a copy instead of 4 GiB, and 1 second
+  instead of 4.9. From another machine it takes 0.2 seconds instead of 20,
+  since the zeros are not fetched (#275).
 - Give a file in a bucket or a drive to anyone with `mux link`. It prints a web
   address that needs no account: signed for a time you choose in S3, Google
   Cloud Storage and Azure, and a link in Google Drive, Dropbox and OneDrive,

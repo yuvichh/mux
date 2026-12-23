@@ -55,6 +55,51 @@ pub(crate) fn write_all_at(file: &File, buf: &[u8], offset: u64) -> io::Result<(
     })
 }
 
+/// How long a run of zeros is that is left out of a file. It is a multiple of
+/// the block of any file system that is in use.
+pub(crate) const HOLE: usize = 64 * 1024;
+
+/// Whether all of `buf` is zeros. It is compared with itself, one byte on,
+/// which stops at the first byte that is something else.
+pub(crate) fn is_zero(buf: &[u8]) -> bool {
+    match buf {
+        [] => true,
+        [first, rest @ ..] => *first == 0 && *rest == buf[..rest.len()],
+    }
+}
+
+/// Writes `buf` at `offset` like [`write_all_at`], but for each run of zeros
+/// where `file` has nothing but zeros already. Where nothing was ever written
+/// that is so, and such a place takes no room on the disk.
+pub(crate) fn write_leaving_holes(file: &File, buf: &[u8], offset: u64) -> io::Result<()> {
+    let mut there = Vec::new();
+    let mut has_zeros = |at: usize| {
+        there.resize(HOLE, 0);
+        Ok::<_, io::Error>(match read_exact_at(file, &mut there, offset + at as u64) {
+            Ok(()) => is_zero(&there),
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => false,
+            Err(e) => return Err(e),
+        })
+    };
+    // What lies between `from` and `at` is still to be written.
+    let (mut from, mut at) = (0, 0);
+    while at < buf.len() {
+        let into = usize::try_from((offset + at as u64) % HOLE as u64).unwrap_or(0);
+        let end = buf.len().min(at + HOLE - into);
+        if end - at == HOLE && is_zero(&buf[at..end]) && has_zeros(at)? {
+            if from < at {
+                write_all_at(file, &buf[from..at], offset + from as u64)?;
+            }
+            from = end;
+        }
+        at = end;
+    }
+    if from < buf.len() {
+        write_all_at(file, &buf[from..], offset + from as u64)?;
+    }
+    Ok(())
+}
+
 /// Repeats a positional read or write until `len` bytes have been handled.
 /// Windows may transfer fewer bytes than asked for in one call. `step` is
 /// given the number of bytes done so far and returns how many more it moved;
@@ -370,4 +415,53 @@ pub(crate) fn sync_dirs<'a>(
     _dirs: impl IntoIterator<Item = &'a std::path::Path>,
 ) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    #[test]
+    fn only_zeros_are_zeros() {
+        assert!(is_zero(&[]));
+        assert!(is_zero(&[0]) && !is_zero(&[1]));
+        for at in 0..9 {
+            let mut buf = [0; 9];
+            assert!(is_zero(&buf));
+            buf[at] = 1;
+            assert!(!is_zero(&buf), "{at}");
+        }
+        assert!(!is_zero(&[7; 9]));
+    }
+
+    /// Bytes in runs as long as `lens` says, every other one of zeros.
+    fn runs(lens: &[usize]) -> Vec<u8> {
+        let runs = lens.iter().enumerate();
+        runs.flat_map(|(at, len)| std::iter::repeat_n(u8::from(at % 2 == 1), *len))
+            .collect()
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// What was in the file before, zeros or not, is written over as if
+        /// every byte were written.
+        #[test]
+        fn a_file_with_holes_reads_as_one_without(
+            before in prop::collection::vec(0..3 * HOLE, 0..5),
+            data in prop::collection::vec(0..3 * HOLE, 0..5),
+            offset in 0..2 * HOLE,
+        ) {
+            let (mut whole, data) = (runs(&before), runs(&data));
+            whole.resize(whole.len().max(offset + data.len()), 0);
+            let file = tempfile::tempfile().unwrap();
+            write_all_at(&file, &whole, 0).unwrap();
+            write_leaving_holes(&file, &data, offset as u64).unwrap();
+            whole[offset..offset + data.len()].copy_from_slice(&data);
+            let mut found = vec![0; whole.len()];
+            read_exact_at(&file, &mut found, 0).unwrap();
+            prop_assert!(found == whole);
+        }
+    }
 }

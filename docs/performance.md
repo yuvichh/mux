@@ -520,6 +520,35 @@ six of the large file for mux and sendme and two for croc.
 
 Not timed: `magic-wormhole`.
 
+## Files with holes
+
+A file of 4 GiB with 4 MiB of data in each of four places, and nothing but
+holes between them, copied on a laptop (Apple M4) to the same external disk
+(APFS) on 2026-12-23. `cp` clones the file, which copies nothing.
+
+| Copy | Time | Room it takes |
+| --- | ---: | ---: |
+| `mux cp disk out`, before | 4.9 s | 4 GiB |
+| `mux cp disk out` | 1.0 s | 16 MiB |
+| `rsync -a` | 17.8 s | 4 GiB |
+| `rsync -aS` | 12.3 s | 52 MiB |
+| `cp` | 0.04 s | 16 MiB |
+| `mux cp TICKET out/` from a second mux on the same machine, before | 19.7 and 24.5 s | 4 GiB |
+| `mux cp TICKET out/` likewise | 0.1 and 0.2 s | 16 MiB |
+
+Each stretch of 64 KiB that is all zeros is held against what the file has
+there, and is written only if that is something else. A chunk of zeros whose
+digest is known is taken to be in a new file from the start, so it is not
+fetched.
+
+It costs nothing that can be measured for a file without holes. 1 GiB of
+random bytes on a RAM disk, seven runs of each in turn: a median of 0.53
+seconds before and 0.54 after, with 0.38 to 1.14 and 0.34 to 1.02 seconds
+between the fastest and the slowest.
+
+What is left is the reading: 4 GiB of zeros are read from the holes and
+hashed, at 4 GiB/s.
+
 ## Web downloads
 
 `just fetch URL` fetches one web address into a folder, three times, and
