@@ -3045,6 +3045,109 @@ def draft.is_put_aside (it : draft.Draft) : Result Bool := do
   then ok (¬ it.gone)
   else ok false
 
+/-- [model::fresh::{impl core::clone::Clone for model::fresh::Fresh}::clone]:
+    Source: 'crates/model/src/fresh.rs', lines 10:9-10:14
+    Visibility: public -/
+def fresh.Fresh.Insts.CoreCloneClone.clone
+  (self : fresh.Fresh) : Result fresh.Fresh := do
+  ok self
+
+/-- Trait implementation: [model::fresh::{impl core::clone::Clone for model::fresh::Fresh}]
+    Source: 'crates/model/src/fresh.rs', lines 10:9-10:14 -/
+@[reducible]
+def fresh.Fresh.Insts.CoreCloneClone : core.clone.Clone fresh.Fresh := {
+  clone := fresh.Fresh.Insts.CoreCloneClone.clone
+}
+
+/-- Trait implementation: [model::fresh::{impl core::marker::Copy for model::fresh::Fresh}]
+    Source: 'crates/model/src/fresh.rs', lines 10:16-10:20 -/
+@[reducible]
+def fresh.Fresh.Insts.CoreMarkerCopy : core.marker.Copy fresh.Fresh := {
+  cloneInst := fresh.Fresh.Insts.CoreCloneClone
+}
+
+/-- [model::fresh::{impl core::fmt::Debug for model::fresh::Fresh}::fmt]:
+    Source: 'crates/model/src/fresh.rs', lines 10:22-10:27
+    Visibility: public -/
+def fresh.Fresh.Insts.CoreFmtDebug.fmt
+  (self : fresh.Fresh) (f : core.fmt.Formatter) :
+  Result ((core.result.Result Unit core.fmt.Error) × core.fmt.Formatter)
+  := do
+  match self with
+  | fresh.Fresh.Right => core.fmt.Formatter.write_str f (toStr "Right")
+  | fresh.Fresh.Again => core.fmt.Formatter.write_str f (toStr "Again")
+  | fresh.Fresh.Meanwhile => core.fmt.Formatter.write_str f (toStr "Meanwhile")
+
+/-- Trait implementation: [model::fresh::{impl core::fmt::Debug for model::fresh::Fresh}]
+    Source: 'crates/model/src/fresh.rs', lines 10:22-10:27 -/
+@[reducible]
+def fresh.Fresh.Insts.CoreFmtDebug : core.fmt.Debug fresh.Fresh := {
+  fmt := fresh.Fresh.Insts.CoreFmtDebug.fmt
+}
+
+/-- Trait implementation: [model::fresh::{impl core::marker::StructuralPartialEq for model::fresh::Fresh}]
+    Source: 'crates/model/src/fresh.rs', lines 10:29-10:38 -/
+@[reducible]
+def fresh.Fresh.Insts.CoreMarkerStructuralPartialEq :
+  core.marker.StructuralPartialEq fresh.Fresh := {
+}
+
+/-- [model::fresh::{impl core::cmp::PartialEq<model::fresh::Fresh> for model::fresh::Fresh}::eq]:
+    Source: 'crates/model/src/fresh.rs', lines 10:29-10:38
+    Visibility: public -/
+def fresh.Fresh.Insts.CoreCmpPartialEqFresh.eq
+  (self : fresh.Fresh) (other : fresh.Fresh) : Result Bool := do
+  let self1 := read_discriminant self
+  let other1 := read_discriminant other
+  ok (self1 = other1)
+
+/-- Trait implementation: [model::fresh::{impl core::cmp::PartialEq<model::fresh::Fresh> for model::fresh::Fresh}]
+    Source: 'crates/model/src/fresh.rs', lines 10:29-10:38 -/
+@[reducible]
+def fresh.Fresh.Insts.CoreCmpPartialEqFresh : core.cmp.PartialEq fresh.Fresh
+  fresh.Fresh := {
+  eq := fresh.Fresh.Insts.CoreCmpPartialEqFresh.eq
+}
+
+/-- Trait implementation: [model::fresh::{impl core::cmp::Eq for model::fresh::Fresh}]
+    Source: 'crates/model/src/fresh.rs', lines 10:40-10:42 -/
+@[reducible]
+impl_def fresh.Fresh.Insts.CoreCmpEq : core.cmp.Eq fresh.Fresh := {
+  partialEqInst := fresh.Fresh.Insts.CoreCmpPartialEqFresh
+  assert_fields_are_eq := core.cmp.Eq.assert_fields_are_eq.default
+    fresh.Fresh.Insts.CoreCmpEq
+}
+
+/-- [model::fresh::lasts]:
+    Source: 'crates/model/src/fresh.rs', lines 23:0-31:1
+    Visibility: public -/
+def fresh.lasts (took : Std.U64) : Result Std.U64 := do
+  if took <= 100#u64
+  then ok 1000#u64
+  else
+    if took > 1844674407370955161#u64
+    then ok core.num.U64.MAX
+    else took * 10#u64
+
+/-- [model::fresh::look]:
+    Source: 'crates/model/src/fresh.rs', lines 39:0-51:1
+    Visibility: public -/
+def fresh.look
+  (age : Std.U64) (took : Std.U64) (patience : Std.U64) :
+  Result fresh.Fresh
+  := do
+  let i ← fresh.lasts took
+  if age < i
+  then ok fresh.Fresh.Right
+  else
+    if took < patience
+    then ok fresh.Fresh.Again
+    else
+      let i1 ← age / 1000#u64
+      if took <= i1
+      then ok fresh.Fresh.Again
+      else ok fresh.Fresh.Meanwhile
+
 /-- [model::listing::fate::{impl core::clone::Clone for model::listing::fate::Fate}::clone]:
     Source: 'crates/model/src/listing/fate.rs', lines 12:9-12:14
     Visibility: public -/

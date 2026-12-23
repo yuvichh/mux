@@ -36,9 +36,70 @@ pub(super) fn of(place: &Location) -> anyhow::Result<Arc<dyn Keeper>> {
     }
 }
 
+/// A place that paths are given in.
+pub(super) struct Within(pub(super) Location);
+
+impl Within {
+    /// The place of `path`.
+    fn at(&self, path: &str, is_folder: bool) -> Location {
+        let below = |root: &str| {
+            // The place itself is written as it was given.
+            let between = if root.is_empty() || path.is_empty() || root.ends_with('/') {
+                ""
+            } else {
+                "/"
+            };
+            format!("{root}{between}{path}")
+        };
+        match self.0.clone() {
+            Location::Local(root) => Location::Local(below(&root)),
+            Location::Remote(root) => Location::Remote(mux::Remote {
+                path: below(&root.path),
+                ..root
+            }),
+            Location::Cloud(root) => Location::Cloud(mux::Cloud {
+                path: below(&root.path),
+                folder: is_folder,
+                ..root
+            }),
+            Location::Crypt(root) => Location::Crypt(mux::Crypt {
+                path: below(&root.path),
+                folder: is_folder,
+                ..root
+            }),
+            other => other,
+        }
+    }
+
+    /// What is at `path`, or in the folder there as deep as `depth` says.
+    pub(super) async fn look(
+        &self,
+        path: &str,
+        is_folder: bool,
+        depth: Option<usize>,
+    ) -> anyhow::Result<Shown> {
+        let place = self.at(path, is_folder);
+        let mode = Listing::Kept { again: true };
+        let selection = Selection {
+            depth,
+            ..Selection::default()
+        };
+        let Opened {
+            source,
+            tree,
+            known,
+        } = files::open_place(&place, mode, selection).await?;
+        Ok(Shown {
+            tree,
+            source,
+            known,
+        })
+    }
+}
+
 /// Changes a place that files are sent to when they are whole.
 struct Elsewhere {
-    place: Location,
+    place: Within,
     /// Where files are until then.
     rooms: tempfile::TempDir,
     next: AtomicU64,
@@ -59,54 +120,9 @@ impl Elsewhere {
             )
         })?;
         Ok(Self {
-            place: place.clone(),
+            place: Within(place.clone()),
             rooms,
             next: AtomicU64::new(0),
-        })
-    }
-
-    /// The place of `path`.
-    fn at(&self, path: &str, is_folder: bool) -> Location {
-        let below = |root: &str| {
-            let between = if root.is_empty() || root.ends_with('/') {
-                ""
-            } else {
-                "/"
-            };
-            format!("{root}{between}{path}")
-        };
-        match self.place.clone() {
-            Location::Local(root) => Location::Local(below(&root)),
-            Location::Remote(root) => Location::Remote(mux::Remote {
-                path: below(&root.path),
-                ..root
-            }),
-            Location::Cloud(root) => Location::Cloud(mux::Cloud {
-                path: below(&root.path),
-                folder: is_folder,
-                ..root
-            }),
-            Location::Crypt(root) => Location::Crypt(mux::Crypt {
-                path: below(&root.path),
-                folder: is_folder,
-                ..root
-            }),
-            other => other,
-        }
-    }
-
-    async fn look(&self, path: &str, is_folder: bool) -> anyhow::Result<Shown> {
-        let place = self.at(path, is_folder);
-        let mode = Listing::Kept { again: true };
-        let Opened {
-            source,
-            tree,
-            known,
-        } = files::open_place(&place, mode, Selection::default()).await?;
-        Ok(Shown {
-            tree,
-            source,
-            known,
         })
     }
 
@@ -118,7 +134,7 @@ impl Elsewhere {
         path: &str,
         is_folder: bool,
     ) -> anyhow::Result<()> {
-        let (to, vault) = Vault::behind(&self.at(path, is_folder))?;
+        let (to, vault) = Vault::behind(&self.place.at(path, is_folder))?;
         if let Some(vault) = vault {
             sources = vault.seal(sources, false).await?;
         }
@@ -165,7 +181,7 @@ impl Elsewhere {
 
     /// Copies the file at `path` to `room`.
     async fn fetch(&self, path: &str, room: &str) -> anyhow::Result<()> {
-        let source = self.look(path, false).await?.source;
+        let source = self.place.look(path, false, None).await?.source;
         let room = Path::new(room);
         let (Some(folder), Some(name)) = (room.parent(), room.file_name()) else {
             bail!("{} has no name.", room.display());
@@ -185,7 +201,7 @@ impl Elsewhere {
     }
 
     async fn remove(&self, path: &str, is_folder: bool) -> anyhow::Result<()> {
-        let left = manage::remove_quietly(&self.at(path, is_folder)).await?;
+        let left = manage::remove_quietly(&self.place.at(path, is_folder)).await?;
         if left > 0 {
             bail!(
                 "{} in it cannot be read with this password. It was left there.",
@@ -196,7 +212,7 @@ impl Elsewhere {
     }
 
     async fn copy(&self, from: &str, to: &str, is_folder: bool) -> anyhow::Result<()> {
-        let source = self.look(from, is_folder).await?.source;
+        let source = self.place.look(from, is_folder, None).await?.source;
         self.bring(vec![source], to, is_folder).await
     }
 }
@@ -221,7 +237,7 @@ async fn copied<S: Source + Sink + 'static>(
 }
 
 /// Why something was not done, as whoever shows the place asks for it.
-fn told<T>(done: anyhow::Result<T>) -> Result<T, Failure> {
+pub(super) fn told<T>(done: anyhow::Result<T>) -> Result<T, Failure> {
     done.map_err(|error| {
         let why = format!("{error:#}");
         match Exit::of(&error) {
@@ -270,7 +286,7 @@ impl Keeper for Elsewhere {
     }
 
     fn make_folder<'a>(&'a self, path: &'a str) -> Pending<'a, ()> {
-        Box::pin(async move { told(manage::make_folder(&self.at(path, true)).await) })
+        Box::pin(async move { told(manage::make_folder(&self.place.at(path, true)).await) })
     }
 
     fn remove<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, ()> {
@@ -278,11 +294,11 @@ impl Keeper for Elsewhere {
     }
 
     fn remove_empty<'a>(&'a self, path: &'a str) -> Pending<'a, ()> {
-        Box::pin(async move { told(manage::remove_folder(&self.at(path, true)).await) })
+        Box::pin(async move { told(manage::remove_folder(&self.place.at(path, true)).await) })
     }
 
     fn rename<'a>(&'a self, from: &'a str, to: &'a str, is_folder: bool) -> Pending<'a, ()> {
-        let (from, to) = (self.at(from, is_folder), self.at(to, is_folder));
+        let (from, to) = (self.place.at(from, is_folder), self.place.at(to, is_folder));
         Box::pin(async move { told(manage::rename(&from, &to).await) })
     }
 
@@ -291,10 +307,36 @@ impl Keeper for Elsewhere {
     }
 
     fn record<'a>(&'a self, path: &'a str, metadata: EntryMetadata) -> Pending<'a, ()> {
-        Box::pin(async move { told(manage::record(&self.at(path, false), metadata).await) })
+        Box::pin(async move { told(manage::record(&self.place.at(path, false), metadata).await) })
     }
 
     fn look<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, Shown> {
-        Box::pin(async move { told(self.look(path, is_folder).await) })
+        Box::pin(async move { told(self.place.look(path, is_folder, None).await) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_is_given_in_a_place() {
+        for (root, path, expected) in [
+            ("/folder", "", "/folder"),
+            ("/folder", "a/b", "/folder/a/b"),
+            ("/", "a", "/a"),
+            ("host:", "a", "host:a"),
+            ("host:/folder/", "a", "host:/folder/a"),
+            ("s3://bucket", "", "s3://bucket"),
+            ("s3://bucket", "a", "s3://bucket/a/"),
+            ("s3://bucket/folder", "", "s3://bucket/folder/"),
+            ("s3://bucket/folder/", "a/b", "s3://bucket/folder/a/b/"),
+            ("crypt:/folder//", "", "crypt:/folder"),
+            ("crypt:/folder//", "a/b", "crypt:/folder//a/b/"),
+            ("crypt:/folder//sub", "", "crypt:/folder//sub/"),
+        ] {
+            let within = Within(mux::locate(root).unwrap());
+            assert_eq!(within.at(path, true).to_string(), expected, "{root}");
+        }
     }
 }

@@ -594,11 +594,9 @@ pub(super) enum Listing {
     Available,
     Complete,
     Resuming,
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    Mount,
-    /// To be read as long as `mux serve` or `mux mount --write` runs. The
-    /// place is then listed `again` and again, and what was said the first
-    /// time is not repeated.
+    /// To be read as long as `mux serve` or `mux mount` runs. The place is
+    /// then listed `again` and again, and what was said the first time is not
+    /// repeated.
     #[cfg(any(feature = "web", unix))]
     Kept {
         again: bool,
@@ -740,7 +738,7 @@ async fn on_another_machine(
     if found.skipped() > 0 {
         if mode.refuses(found.skipped(), found.unfinished()) {
             return misuse(
-                "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
+                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
             );
         }
         mode.note(found.skipped(), ODD_FILES);
@@ -771,7 +769,7 @@ async fn in_a_store(
     if found.left_out() > 0 {
         if mode.refuses(found.left_out(), 0) {
             return misuse(
-                "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
+                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
             );
         }
         mode.note(
@@ -834,16 +832,12 @@ async fn in_a_folder(
     if scanned.skipped > 0 {
         if mode.refuses(scanned.skipped, scanned.unfinished) {
             return misuse(
-                "Some source entries could not be copied. Resolve them before comparing folders, mounting or using --delete.",
+                "Some source entries could not be copied. Resolve them before comparing folders or using --delete.",
             );
         }
         mode.note(scanned.skipped, ODD_FILES);
     }
     let tree = Arc::new(scanned.tree);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if mode == Listing::Mount {
-        return Ok(vec![Arc::new(Folder::for_mount(tree, scanned.root)?)]);
-    }
     #[cfg(any(feature = "web", unix))]
     if let Listing::Kept { .. } = mode {
         let folder = Folder::for_serving(tree, scanned.root, selection.follow_links)?;

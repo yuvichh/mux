@@ -1,27 +1,33 @@
 //! A mount without a system that asks it.
 
+mod looks;
+
 use super::files::{Files, Kind};
 use super::*;
-use crate::{Disk, Folder, scan};
-use model::artifact::{DEFAULT_CHUNK_SIZE, EntryMetadata, PART_SUFFIX};
-use model::keeper::Shown;
+use crate::Disk;
+use model::artifact::{EntryMetadata, PART_SUFFIX};
+use model::keeper::{Inside, Manner};
 use model::listing::numbered::ROOT;
-use model::place::{Failure, Pending};
+use model::place::{Capabilities, Description, Failure, Pending, Reader, Source};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
-fn view(root: &Path) -> io::Result<View> {
-    let found = scan(root, DEFAULT_CHUNK_SIZE).unwrap();
-    let tree = Arc::new(found.tree);
-    let source: Arc<dyn Source> = Arc::new(Folder::for_mount(tree.clone(), found.root).unwrap());
-    View::new(tree, &source, None, Arc::default())
+/// The files of a mount that nothing can be changed in.
+async fn mounted(root: &Path) -> Arc<Files> {
+    let disk = Arc::new(Disk::new(root));
+    let mounted = Mounted {
+        shown: disk.look_into("").await.unwrap().shown,
+        looker: Some(disk),
+        keeper: None,
+    };
+    View::new(mounted, Arc::default()).unwrap().files
 }
 
-fn find(files: &Files, path: &str) -> Done<Facts> {
+async fn find(files: &Arc<Files>, path: &str) -> Done<Facts> {
     let mut found = files.facts(ROOT);
     for name in path.split('/') {
-        found = files.find(found?.number, name);
+        found = files.find_now(found?.number, name).await;
     }
     found
 }
@@ -31,9 +37,11 @@ async fn the_mount_looks_up_children_and_reads_just_the_requested_range() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::create_dir(tmp.path().join("sub")).unwrap();
     std::fs::write(tmp.path().join("sub/data"), b"abcdef").unwrap();
-    let files = view(tmp.path()).unwrap().files;
+    let files = mounted(tmp.path()).await;
     let sub = files.find(ROOT, "sub").unwrap();
-    let data = files.find(sub.number, "data").unwrap();
+    // Nobody has looked into it yet.
+    assert_eq!(files.find(sub.number, "data"), Err(Errno::ENOENT));
+    let data = files.find_now(sub.number, "data").await.unwrap();
     assert_eq!((sub.kind, data.kind), (Kind::Folder, Kind::File));
     assert_eq!(files.find(ROOT, "data"), Err(Errno::ENOENT));
     assert_eq!(files.read(data.number, 1, 3).await.unwrap(), b"bcd");
@@ -62,15 +70,23 @@ async fn link_chains_cannot_lead_a_reader_out_of_the_mount() {
     std::fs::write(root.join("data"), b"inside").unwrap();
     symlink("..", root.join("sub/up")).unwrap();
     symlink("sub/up/data", root.join("safe")).unwrap();
-    let files = view(&root).unwrap().files;
+    let files = mounted(&root).await;
     let safe = files.find(ROOT, "safe").unwrap();
     assert_eq!((safe.kind, safe.size), (Kind::Link, 11));
     assert_eq!(files.target(safe.number).unwrap(), "sub/up/data");
+    assert_eq!(files.target(ROOT), Err(Errno::EINVAL));
+    let up = find(&files, "sub/up").await.unwrap();
+    assert_eq!(files.target(up.number).unwrap(), "..");
+    // The rest is there as before.
     symlink("sub/up/../outside", root.join("escape")).unwrap();
-    assert!(view(&root).is_err());
-    std::fs::remove_file(root.join("escape")).unwrap();
     symlink("loop", root.join("loop")).unwrap();
-    assert!(view(&root).is_err());
+    let files = mounted(&root).await;
+    let escape = files.find(ROOT, "escape").unwrap();
+    assert_eq!(files.target(escape.number), Err(Errno::EACCES));
+    // The system gives up on this one.
+    let circle = files.find(ROOT, "loop").unwrap();
+    assert_eq!(files.target(circle.number).unwrap(), "loop");
+    assert!(find(&files, "data").await.is_ok());
 }
 
 #[tokio::test]
@@ -79,14 +95,14 @@ async fn a_directory_changed_to_a_link_cannot_redirect_mounted_reads() {
     let root = tmp.path().join("source");
     std::fs::create_dir_all(root.join("sub")).unwrap();
     std::fs::write(root.join("sub/data"), b"inside").unwrap();
-    let files = view(&root).unwrap().files;
-    let file = find(&files, "sub/data").unwrap().number;
+    let files = mounted(&root).await;
+    let file = find(&files, "sub/data").await.unwrap().number;
     let outside = tmp.path().join("unrelated");
     std::fs::create_dir(&outside).unwrap();
     std::fs::write(outside.join("data"), b"secret").unwrap();
     std::fs::rename(root.join("sub"), root.join("saved")).unwrap();
     symlink(&outside, root.join("sub")).unwrap();
-    assert_eq!(files.read(file, 0, 6).await, Err(Errno::EIO));
+    assert_eq!(files.read(file, 0, 6).await, Err(Errno::ESTALE));
 }
 
 /// A folder of this machine that can be told to act like a store far away:
@@ -101,6 +117,44 @@ struct Place {
     refuses: Mutex<usize>,
     /// What was done, in the order it was.
     done: Mutex<Vec<String>>,
+    /// The folders that were looked into, likewise.
+    looks: Mutex<Vec<String>>,
+    /// Nothing is listed while this is held.
+    listing: tokio::sync::RwLock<()>,
+    /// How many milliseconds that takes at the least.
+    takes: AtomicU64,
+    /// Why nothing can be listed.
+    failure: Mutex<Option<Failure>>,
+    /// It has no empty folders, as a bucket has none.
+    is_bucket: bool,
+    /// Whether the connection was cut over which files are read. There is a
+    /// new one then for what is listed from then on.
+    is_cut: Mutex<Arc<AtomicBool>>,
+}
+
+/// What is read over a connection.
+#[derive(Debug)]
+struct Line {
+    source: Arc<dyn Source>,
+    is_cut: Arc<AtomicBool>,
+}
+
+impl Source for Line {
+    fn capabilities(&self) -> Capabilities {
+        self.source.capabilities()
+    }
+
+    fn describe(&self) -> Pending<'_, Description> {
+        self.source.describe()
+    }
+
+    fn open(&self, file: usize, offset: u64, len: u64) -> Pending<'_, Box<dyn Reader>> {
+        if self.is_cut.load(Ordering::Relaxed) {
+            let why = Failure::Unreachable("the connection was cut".into());
+            return Box::pin(std::future::ready(Err(why)));
+        }
+        self.source.open(file, offset, len)
+    }
 }
 
 impl Place {
@@ -111,6 +165,35 @@ impl Place {
     /// What was done since this was asked.
     fn done(&self) -> Vec<String> {
         std::mem::take(&mut self.done.lock().unwrap())
+    }
+}
+
+impl Looker for Place {
+    fn manner(&self) -> Manner {
+        Manner {
+            in_place: self.rooms.is_none(),
+            has_folders: !self.is_bucket,
+        }
+    }
+
+    fn look_into<'a>(&'a self, path: &'a str) -> Pending<'a, Inside> {
+        self.looks.lock().unwrap().push(path.to_owned());
+        Box::pin(async move {
+            let found = self.disk.look_into(path).await;
+            let takes = self.takes.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(takes)).await;
+            drop(self.listing.read().await);
+            if let Some(failure) = self.failure.lock().unwrap().clone() {
+                return Err(failure);
+            }
+            found.map(|mut inside| {
+                inside.shown.source = Arc::new(Line {
+                    source: inside.shown.source,
+                    is_cut: self.is_cut.lock().unwrap().clone(),
+                });
+                inside
+            })
+        })
     }
 }
 
@@ -170,7 +253,15 @@ impl Keeper for Place {
     fn remove<'a>(&'a self, path: &'a str, is_folder: bool) -> Pending<'a, ()> {
         assert!(!is_folder, "a folder is only removed when it is empty");
         self.note("remove", path);
-        self.disk.remove(path, is_folder)
+        Box::pin(async move {
+            self.disk.remove(path, is_folder).await?;
+            let folder = path.rsplit_once('/').map(|(folder, _)| folder);
+            if let Some(folder) = folder.filter(|_| self.is_bucket) {
+                // There was never more of it than what lay in it.
+                let _ = self.disk.remove_empty(folder).await;
+            }
+            Ok(())
+        })
     }
 
     fn remove_empty<'a>(&'a self, path: &'a str) -> Pending<'a, ()> {
@@ -207,6 +298,10 @@ struct Trial {
 
 impl Trial {
     async fn new(far_away: bool) -> Self {
+        Self::of(far_away, false).await
+    }
+
+    async fn of(far_away: bool, is_bucket: bool) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let (root, rooms) = (tmp.path().join("place"), tmp.path().join("rooms"));
         std::fs::create_dir_all(root.join("a/sub")).unwrap();
@@ -220,10 +315,19 @@ impl Trial {
             next: AtomicUsize::new(0),
             refuses: Mutex::default(),
             done: Mutex::default(),
+            looks: Mutex::default(),
+            listing: tokio::sync::RwLock::default(),
+            takes: AtomicU64::new(0),
+            failure: Mutex::default(),
+            is_bucket,
+            is_cut: Mutex::default(),
         });
-        let Shown { tree, source, .. } = place.look("", true).await.unwrap();
-        let view = View::new(tree, &source, Some(place.clone()), Arc::default());
-        let files = view.unwrap().files;
+        let mounted = Mounted {
+            shown: place.look_into("").await.unwrap().shown,
+            looker: Some(place.clone()),
+            keeper: Some(place.clone()),
+        };
+        let files = View::new(mounted, Arc::default()).unwrap().files;
         Self { tmp, place, files }
     }
 
@@ -235,25 +339,25 @@ impl Trial {
         std::fs::read_to_string(self.at(path)).ok()
     }
 
-    fn number(&self, path: &str) -> usize {
-        find(&self.files, path).unwrap().number
+    async fn number(&self, path: &str) -> usize {
+        find(&self.files, path).await.unwrap().number
     }
 
     /// The folder `path` lies in, and its name.
-    fn split<'a>(&self, path: &'a str) -> (usize, &'a str) {
+    async fn split<'a>(&self, path: &'a str) -> (usize, &'a str) {
         match path.rsplit_once('/') {
-            Some((folder, name)) => (self.number(folder), name),
+            Some((folder, name)) => (self.number(folder).await, name),
             None => (ROOT, path),
         }
     }
 
-    fn create(&self, path: &str) -> usize {
-        let (folder, name) = self.split(path);
+    async fn create(&self, path: &str) -> usize {
+        let (folder, name) = self.split(path).await;
         self.files.create(folder, name, 0o644).unwrap().number
     }
 
-    fn open(&self, path: &str) -> usize {
-        let number = self.number(path);
+    async fn open(&self, path: &str) -> usize {
+        let number = self.number(path).await;
         self.files.open(number, true).unwrap();
         number
     }
@@ -281,30 +385,30 @@ impl Trial {
     }
 
     async fn rename(&self, from: &str, to: &str) -> Done<()> {
-        let (from, to) = (self.split(from), self.split(to));
+        let (from, to) = (self.split(from).await, self.split(to).await);
         self.files.rename(from, to, false).await
     }
 
     async fn remove(&self, path: &str) -> Done<()> {
-        let is_folder = find(&self.files, path)?.kind == Kind::Folder;
-        let (folder, name) = self.split(path);
+        let is_folder = find(&self.files, path).await?.kind == Kind::Folder;
+        let (folder, name) = self.split(path).await;
         self.files.remove(folder, name, is_folder).await
     }
 
     /// What is read at `path` through the mount.
     async fn read(&self, path: &str) -> Done<String> {
-        let facts = find(&self.files, path)?;
+        let facts = find(&self.files, path).await?;
         let read = self.files.read(facts.number, 0, 1 << 20).await?;
         assert_eq!(read.len() as u64, facts.size, "{path}");
         Ok(String::from_utf8(read).unwrap())
     }
 
     /// All that is in the mount, and nothing that the place does not have.
-    fn paths(&self) -> Vec<String> {
+    async fn paths(&self) -> Vec<String> {
         let mut all = Vec::new();
         let mut ahead = vec![(ROOT, String::new())];
         while let Some((folder, path)) = ahead.pop() {
-            let handle = self.files.open_folder(folder).unwrap();
+            let handle = self.files.open_folder(folder).await.unwrap();
             let mut take = |at, number, kind, name: &str| {
                 if at > 2 {
                     let path = format!("{path}{name}");
@@ -350,7 +454,7 @@ const BOTH: [bool; 2] = [false, true];
 async fn a_file_is_saved_when_it_is_closed_and_not_before() {
     for far_away in BOTH {
         let trial = Trial::new(far_away).await;
-        let new = trial.create("a/new");
+        let new = trial.create("a/new").await;
         trial.write(new, 0, "first").await;
         trial.write(new, 5, ", second").await;
         assert_eq!(trial.in_place("a/new"), None);
@@ -360,10 +464,10 @@ async fn a_file_is_saved_when_it_is_closed_and_not_before() {
         assert_eq!(trial.place.done(), ["save a/new"]);
         assert_eq!(trial.rooms(), 0);
         assert_eq!(trial.read("a/new").await.unwrap(), "first, second");
-        assert_eq!(trial.number("a/new"), new);
+        assert_eq!(trial.number("a/new").await, new);
 
         // Whoever writes to a part of a file has all of it.
-        let x = trial.open("a/x");
+        let x = trial.open("a/x").await;
         trial.write(x, 1, "+").await;
         assert_eq!(trial.in_place("a/x").unwrap(), "a/x");
         assert_eq!(trial.read("a/x").await.unwrap(), "a+x");
@@ -372,13 +476,13 @@ async fn a_file_is_saved_when_it_is_closed_and_not_before() {
         assert_eq!(trial.place.done(), ["fetch a/x", "save a/x"]);
 
         // Reading it saves nothing, and neither does opening it to write.
-        let b = trial.open("b");
+        let b = trial.open("b").await;
         assert_eq!(trial.files.read(b, 0, 9).await.unwrap(), b"b");
         trial.close(b).await.unwrap();
         assert_eq!(trial.place.done(), [""; 0]);
         assert_eq!(trial.rooms(), 0);
         assert_eq!(
-            trial.paths(),
+            trial.paths().await,
             ["a", "a/new", "a/sub", "a/sub/y", "a/x", "b"]
         );
     }
@@ -390,7 +494,7 @@ async fn a_new_file_that_is_closed_before_it_is_written_to_is_saved_once() {
         let trial = Trial::new(far_away).await;
         // As a shell does it: the file is opened, given to a program under
         // another handle, and closed. The system tells of each close.
-        let out = trial.create("out");
+        let out = trial.create("out").await;
         trial.files.finish(out, Moment::Closed).await.unwrap();
         assert_eq!(trial.place.done(), [""; 0]);
         trial.write(out, 0, "one").await;
@@ -398,13 +502,13 @@ async fn a_new_file_that_is_closed_before_it_is_written_to_is_saved_once() {
         trial.leave(out).await;
         assert_eq!(trial.place.done(), ["save out"]);
         // Nothing is ever written to it: `touch`.
-        let empty = trial.create("empty");
+        let empty = trial.create("empty").await;
         trial.close(empty).await.unwrap();
         assert_eq!(trial.place.done(), ["save empty"]);
         assert_eq!(trial.in_place("empty").unwrap(), "");
 
         // More is written after it was saved, while it is still open.
-        let log = trial.create("log");
+        let log = trial.create("log").await;
         for (at, line) in [(0, "a\n"), (2, "b\n"), (4, "c\n")] {
             trial.write(log, at, line).await;
             trial.files.finish(log, Moment::Synced).await.unwrap();
@@ -431,7 +535,7 @@ async fn a_file_is_cut_and_filled_up() {
         let trial = Trial::new(far_away).await;
         // `echo x > b`: it is opened, cut to nothing and written to. What it
         // had is not fetched for that.
-        let b = trial.open("b");
+        let b = trial.open("b").await;
         trial.files.resize(b, 0).await.unwrap();
         trial.write(b, 0, "new").await;
         assert_eq!(trial.in_place("b").unwrap(), "b");
@@ -439,7 +543,7 @@ async fn a_file_is_cut_and_filled_up() {
         assert_eq!(trial.in_place("b").unwrap(), "new");
         assert_eq!(trial.place.done(), ["save b"]);
         // `truncate -s 5 a/x`, with nobody who has it open but to read it.
-        let x = trial.number("a/x");
+        let x = trial.number("a/x").await;
         trial.files.open(x, false).unwrap();
         trial.files.resize(x, 5).await.unwrap();
         assert_eq!(trial.in_place("a/x").unwrap(), "a/x\0\0");
@@ -458,7 +562,7 @@ async fn a_file_is_cut_and_filled_up() {
 async fn a_file_that_is_open_is_saved_where_it_is_by_then() {
     for far_away in BOTH {
         let trial = Trial::new(far_away).await;
-        let (x, new) = (trial.open("a/x"), trial.create("a/new"));
+        let (x, new) = (trial.open("a/x").await, trial.create("a/new").await);
         trial.write(x, 0, "X").await;
         trial.write(new, 0, "new").await;
         trial.rename("a", "c").await.unwrap();
@@ -470,12 +574,15 @@ async fn a_file_that_is_open_is_saved_where_it_is_by_then() {
         assert_eq!(trial.in_place("c/x").unwrap(), "X/x");
         assert_eq!(trial.in_place("c/sub/newer").unwrap(), "newer");
         assert!(!trial.at("a").exists() && trial.in_place("c/new").is_none());
-        assert_eq!((trial.number("c/x"), trial.number("c/sub/newer")), (x, new));
+        assert_eq!(
+            (trial.number("c/x").await, trial.number("c/sub/newer").await),
+            (x, new)
+        );
         // What lies in a folder that was moved can be read there.
         assert_eq!(trial.read("c/sub/y").await.unwrap(), "a/sub/y");
         assert_eq!(trial.rooms(), 0);
         assert_eq!(
-            trial.paths(),
+            trial.paths().await,
             ["b", "c", "c/sub", "c/sub/newer", "c/sub/y", "c/x"]
         );
     }
@@ -486,14 +593,14 @@ async fn one_file_takes_the_place_of_another() {
     for far_away in BOTH {
         let trial = Trial::new(far_away).await;
         // As an editor saves a file.
-        let old = trial.open("b");
-        let new = trial.create(".b.tmp");
+        let old = trial.open("b").await;
+        let new = trial.create(".b.tmp").await;
         trial.write(new, 0, "better").await;
         trial.close(new).await.unwrap();
         trial.rename(".b.tmp", "b").await.unwrap();
         assert_eq!(trial.in_place("b").unwrap(), "better");
         assert_eq!(
-            (trial.number("b"), trial.read("b").await.unwrap()),
+            (trial.number("b").await, trial.read("b").await.unwrap()),
             (new, "better".into())
         );
         // The old one is still open, and saving it brings nothing back.
@@ -501,7 +608,9 @@ async fn one_file_takes_the_place_of_another() {
         assert_eq!(trial.files.facts(old), Err(Errno::ENOENT));
         assert_eq!(trial.in_place("b").unwrap(), "better");
 
-        let only_new = trial.files.rename((ROOT, "b"), trial.split("a/x"), true);
+        let only_new = trial
+            .files
+            .rename((ROOT, "b"), trial.split("a/x").await, true);
         assert_eq!(only_new.await, Err(Errno::EEXIST));
         assert_eq!(trial.rename("a", "a/sub/new").await, Err(Errno::EINVAL));
         assert_eq!(trial.rename("b", "a").await, Err(Errno::EISDIR));
@@ -512,7 +621,7 @@ async fn one_file_takes_the_place_of_another() {
         trial.rename("a", "empty").await.unwrap();
         assert_eq!(trial.files.facts(made.number), Err(Errno::ENOENT));
         assert_eq!(
-            trial.paths(),
+            trial.paths().await,
             ["b", "empty", "empty/sub", "empty/sub/y", "empty/x"]
         );
     }
@@ -522,7 +631,7 @@ async fn one_file_takes_the_place_of_another() {
 async fn what_is_removed_does_not_come_back() {
     for far_away in BOTH {
         let trial = Trial::new(far_away).await;
-        let (b, new) = (trial.open("b"), trial.create("new"));
+        let (b, new) = (trial.open("b").await, trial.create("new").await);
         trial.write(b, 0, "B").await;
         trial.write(new, 0, "new").await;
         trial.remove("b").await.unwrap();
@@ -533,7 +642,7 @@ async fn what_is_removed_does_not_come_back() {
         assert_eq!(trial.read("new").await, Err(Errno::ENOENT));
         trial.close(b).await.unwrap();
         trial.close(new).await.unwrap();
-        assert_eq!(trial.paths(), ["a", "a/sub", "a/sub/y", "a/x"]);
+        assert_eq!(trial.paths().await, ["a", "a/sub", "a/sub/y", "a/x"]);
         assert!(!trial.at("b").exists() && !trial.at("new").exists());
         assert_eq!(trial.rooms(), 0);
         assert_eq!(trial.files.facts(new), Err(Errno::ENOENT));
@@ -541,7 +650,7 @@ async fn what_is_removed_does_not_come_back() {
         assert_eq!(trial.remove("a").await, Err(Errno::ENOTEMPTY));
         let wrong = trial.files.remove(ROOT, "a", false).await;
         assert_eq!(wrong, Err(Errno::EISDIR));
-        let (folder, name) = trial.split("a/x");
+        let (folder, name) = trial.split("a/x").await;
         let wrong = trial.files.remove(folder, name, true).await;
         assert_eq!(wrong, Err(Errno::ENOTDIR));
         trial.remove("a/sub/y").await.unwrap();
@@ -556,7 +665,7 @@ async fn what_is_removed_does_not_come_back() {
         std::fs::remove_file(trial.at("a/x")).unwrap();
         trial.remove("a/x").await.unwrap();
         trial.remove("a").await.unwrap();
-        assert_eq!(trial.paths(), [""; 0]);
+        assert_eq!(trial.paths().await, [""; 0]);
     }
 }
 
@@ -565,11 +674,11 @@ async fn what_is_removed_does_not_come_back() {
 async fn a_folder_is_read_while_what_lies_in_it_is_removed() {
     let trial = Trial::new(false).await;
     for at in 0..20 {
-        let new = trial.create(&format!("a/sub/{at:02}"));
+        let new = trial.create(&format!("a/sub/{at:02}")).await;
         trial.close(new).await.unwrap();
     }
-    let folder = trial.number("a/sub");
-    let handle = trial.files.open_folder(folder).unwrap();
+    let folder = trial.number("a/sub").await;
+    let handle = trial.files.open_folder(folder).await.unwrap();
     let mut past = 0;
     loop {
         let mut some = Vec::new();
@@ -590,14 +699,14 @@ async fn a_folder_is_read_while_what_lies_in_it_is_removed() {
     let after = trial.files.read_folder(handle, 0, &mut |_, _, _, _| false);
     assert_eq!(after, Err(Errno::EBADF));
     trial.remove("a/sub").await.unwrap();
-    assert_eq!(trial.paths(), ["a", "a/x", "b"]);
+    assert_eq!(trial.paths().await, ["a", "a/x", "b"]);
 }
 
 #[tokio::test]
 async fn what_cannot_be_saved_is_not_lost() {
     for far_away in BOTH {
         let trial = Trial::new(far_away).await;
-        let (new, b) = (trial.create("new"), trial.open("b"));
+        let (new, b) = (trial.create("new").await, trial.open("b").await);
         trial.write(new, 0, "new").await;
         trial.write(b, 0, "B").await;
         // It fails once, whoever closes it is told, and it is tried again.
@@ -610,22 +719,25 @@ async fn what_cannot_be_saved_is_not_lost() {
         assert_eq!(trial.close(b).await, Err(Errno::EIO));
         assert_eq!(trial.place.done(), ["refuse b", "refuse b", "aside b"]);
         assert_eq!(trial.read("b").await.unwrap(), "b");
-        let other = trial.create("other");
+        let other = trial.create("other").await;
         trial.write(other, 0, "other").await;
         assert_eq!(trial.close(other).await, Err(Errno::EIO));
         assert_eq!(trial.rooms(), 2);
         // An empty one is no loss.
-        let empty = trial.create("empty");
+        let empty = trial.create("empty").await;
         trial.close(empty).await.unwrap();
         assert_eq!(trial.rooms(), 2);
-        assert_eq!(trial.paths(), ["a", "a/sub", "a/sub/y", "a/x", "b", "new"]);
+        assert_eq!(
+            trial.paths().await,
+            ["a", "a/sub", "a/sub/y", "a/x", "b", "new"]
+        );
     }
 }
 
 #[tokio::test]
 async fn what_others_changed_is_not_written_over_by_mistake() {
     let trial = Trial::new(true).await;
-    let b = trial.open("b");
+    let b = trial.open("b").await;
     std::fs::write(trial.at("b"), "much longer").unwrap();
     // The system says where to append by the size it was told.
     assert_eq!(trial.files.write(b, 1, b"+").await, Err(Errno::ESTALE));
@@ -646,7 +758,7 @@ async fn modes_and_times_are_kept() {
         };
         let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
         // `cp -p`: written, given a time and a mode, and closed.
-        let new = trial.create("new");
+        let new = trial.create("new").await;
         trial.write(new, 0, "new").await;
         trial
             .files
@@ -656,27 +768,27 @@ async fn modes_and_times_are_kept() {
         trial.close(new).await.unwrap();
         let there = std::fs::metadata(trial.at("new")).unwrap();
         assert_eq!((mode("new"), there.modified().unwrap()), (0o750, time));
-        let facts = find(&trial.files, "new").unwrap();
+        let facts = find(&trial.files, "new").await.unwrap();
         assert_eq!((facts.mode, facts.modified), (0o750, Some(time)));
         // Of a file that nobody has open, and of a folder.
-        let b = trial.number("b");
+        let b = trial.number("b").await;
         trial.files.record(b, Some(0o600), None).await.unwrap();
         trial.files.record(b, None, Some(time)).await.unwrap();
         let there = std::fs::metadata(trial.at("b")).unwrap();
         assert_eq!((mode("b"), there.modified().unwrap()), (0o600, time));
-        let a = trial.number("a");
+        let a = trial.number("a").await;
         trial
             .files
             .record(a, Some(0o700), Some(time))
             .await
             .unwrap();
         assert_eq!(
-            (mode("a"), find(&trial.files, "a").unwrap().mode),
+            (mode("a"), find(&trial.files, "a").await.unwrap().mode),
             (0o700, 0o700)
         );
         // A script that is written to can still be run.
         std::fs::set_permissions(trial.at("a/x"), PermissionsExt::from_mode(0o755)).unwrap();
-        let x = trial.open("a/x");
+        let x = trial.open("a/x").await;
         trial.files.record(x, Some(0o755), None).await.unwrap();
         trial.write(x, 0, "#").await;
         trial.close(x).await.unwrap();
@@ -715,7 +827,7 @@ async fn a_name_that_mux_would_leave_out_is_refused() {
 async fn no_half_of_a_file_is_saved() {
     for far_away in BOTH {
         let trial = Arc::new(Trial::new(far_away).await);
-        let file = trial.create("file");
+        let file = trial.create("file").await;
         trial.write(file, 0, &"0".repeat(1 << 16)).await;
         let writes = tokio::spawn({
             let trial = trial.clone();
@@ -751,7 +863,7 @@ async fn what_is_written_as_another_lets_go_is_saved() {
             let trial = trial.clone();
             async move {
                 for round in 0..count {
-                    let number = trial.open("b");
+                    let number = trial.open("b").await;
                     let byte = [b'a' + u8::try_from(round % 26).unwrap()];
                     let text = std::str::from_utf8(&byte).unwrap();
                     trial.write(number, mine as u64, text).await;
@@ -772,7 +884,11 @@ async fn what_is_written_as_another_lets_go_is_saved() {
 #[tokio::test]
 async fn what_is_open_when_the_mount_ends_is_put_aside() {
     let trial = Trial::new(true).await;
-    let (new, b, x) = (trial.create("new"), trial.open("b"), trial.open("a/x"));
+    let (new, b, x) = (
+        trial.create("new").await,
+        trial.open("b").await,
+        trial.open("a/x").await,
+    );
     trial.write(new, 0, "half").await;
     trial.write(b, 0, "half").await;
     trial.files.close(b, true);

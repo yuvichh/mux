@@ -7,6 +7,7 @@ use model::place::{Failure, Source};
 use opendal::raw::percent_encode_path;
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -74,6 +75,12 @@ fn the_endpoint_and_account_bind_sync_state_but_credentials_are_private() {
 }
 
 async fn share() -> (Store, Arc<Mutex<Files>>) {
+    let (store, files, _) = counted_share().await;
+    (store, files)
+}
+
+/// A share, and how many requests it has answered.
+async fn counted_share() -> (Store, Arc<Mutex<Files>>, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}/share/", listener.local_addr().unwrap());
     let dav = config(&[
@@ -82,13 +89,16 @@ async fn share() -> (Store, Arc<Mutex<Files>>) {
     ])
     .unwrap();
     let files = Arc::new(Mutex::new(Files::from([(String::new(), None)])));
-    let serving = files.clone();
+    let (serving, asked) = (files.clone(), Arc::new(AtomicUsize::new(0)));
+    let counter = asked.clone();
     tokio::spawn(async move {
         while let Ok((socket, _)) = listener.accept().await {
+            // Each connection is for one request.
+            counter.fetch_add(1, Ordering::SeqCst);
             tokio::spawn(answer(socket, serving.clone()));
         }
     });
-    (dav.store(&at("")).unwrap(), files)
+    (dav.store(&at("")).unwrap(), files, asked)
 }
 
 fn etag(body: &[u8]) -> String {
@@ -257,6 +267,35 @@ async fn a_failed_stat_is_not_an_absent_destination_and_filters_prune_before_lis
         ["/", "denied/"]
     );
     assert!(shallow(Some(2)).await.is_err());
+}
+
+#[tokio::test]
+async fn a_path_that_is_written_as_a_folder_is_listed_at_once() {
+    let (store, files, asked) = counted_share().await;
+    files.lock().unwrap().extend([
+        ("dir".to_owned(), None),
+        ("dir/file".to_owned(), Some(b"text".to_vec())),
+        ("private".to_owned(), None),
+    ]);
+    let look = |path: &str, folder| {
+        let place = Cloud { folder, ..at(path) };
+        let store = store.operator.clone();
+        async move { Objects::over(store, &place, Asked::default()).await }
+    };
+    for (folder, expected) in [(true, 1), (false, 2)] {
+        let before = asked.load(Ordering::SeqCst);
+        let found = look("dir", folder).await.unwrap();
+        assert_eq!(paths(&found).await, ["/", "file"]);
+        assert_eq!(asked.load(Ordering::SeqCst) - before, expected);
+    }
+    // What is no folder is told apart from one that is not there, and from
+    // one that cannot be listed.
+    let file = look("dir/file", true).await.unwrap_err();
+    assert!(matches!(&file, Failure::Fatal(why) if why.contains("Remove the trailing `/`")));
+    let nothing = look("nothing", true).await.unwrap_err();
+    assert!(matches!(nothing, Failure::Absent(_)), "{nothing}");
+    let refused = look("private", true).await.unwrap_err();
+    assert!(refused.to_string().contains("MUX_WEBDAV_TOKEN"));
 }
 
 #[tokio::test]

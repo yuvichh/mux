@@ -285,6 +285,48 @@ pub fn scan_filtered(path: &Path, chunk_size: u32, selection: &mut Selection) ->
     })
 }
 
+/// Looks at what lies in one folder, `inside` in `root`, and in none of the
+/// folders in it. They are found as if they were empty. The tree is that of
+/// `root`: with the folders on the way, each of which has to be one, and no
+/// link to one.
+///
+/// # Errors
+///
+/// As for [`scan`], and if `inside` is no folder.
+pub(crate) fn scan_inside(root: &Path, inside: &str, chunk_size: u32) -> Result<Scanned> {
+    let (root, name) = named(root)?;
+    let mut walked = Walked::default();
+    let mut directory = root.clone();
+    let mut path = String::new();
+    for name in std::iter::once("").chain(inside.split('/').filter(|name| !name.is_empty())) {
+        if !name.is_empty() {
+            directory.push(name);
+            path.push_str(if path.is_empty() { "" } else { "/" });
+            path.push_str(name);
+        }
+        let found = directory.symlink_metadata()?;
+        if !found.is_dir() {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotADirectory).into());
+        }
+        let kind = EntryKind::Directory;
+        let source = Source::new(directory.clone(), path.clone(), kind, &found);
+        walked.sources.push(source);
+    }
+    let selection = &mut Selection::default();
+    walked.list(&root, &directory, &[], selection, &mut Vec::new())?;
+    let (sources, skipped, unfinished) = walked.in_order();
+    let entries = sources
+        .into_iter()
+        .map(|source| (source.entry, source.metadata))
+        .collect();
+    Ok(Scanned {
+        tree: Tree::new(name, chunk_size, entries)?,
+        root,
+        skipped,
+        unfinished,
+    })
+}
+
 /// `tree` as a folder on this system keeps it.
 ///
 /// A sync compares what a source holds with what is found on disk. What
@@ -362,28 +404,57 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
     } else {
         return Err(unsupported(root, "is not a regular file or directory"));
     };
-    let mut sources = vec![Source::new(root.to_owned(), String::new(), kind, &found)];
-    let mut skipped = 0;
-    let mut unfinished = 0;
-    if !found.is_dir() {
-        return Ok((sources, skipped, unfinished));
+    let mut walked = Walked {
+        sources: vec![Source::new(root.to_owned(), String::new(), kind, &found)],
+        ..Walked::default()
+    };
+    if found.is_dir() {
+        // Decide in the parent, before asking the OS to open a directory.
+        let mut pending = vec![(root.to_owned(), vec![root.to_owned()])];
+        while let Some((directory, ancestors)) = pending.pop() {
+            walked.list(root, &directory, &ancestors, selection, &mut pending)?;
+        }
+    }
+    Ok(walked.in_order())
+}
+
+/// What was found on the way through a folder.
+#[derive(Default)]
+struct Walked {
+    sources: Vec<Source>,
+    skipped: usize,
+    unfinished: usize,
+}
+
+impl Walked {
+    /// The root, the rest in path order, and the number of things left out.
+    fn in_order(mut self) -> (Vec<Source>, usize, usize) {
+        self.sources[1..].sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
+        (self.sources, self.skipped, self.unfinished)
     }
 
-    // Decide in the parent, before asking the OS to open a directory.
-    let mut pending = vec![(root.to_owned(), vec![root.to_owned()])];
-    while let Some((directory, ancestors)) = pending.pop() {
+    /// Lists what is in one `directory`. The directories in it that are to
+    /// be looked into are put into `pending`, each with its ancestors.
+    fn list(
+        &mut self,
+        root: &Path,
+        directory: &Path,
+        ancestors: &[PathBuf],
+        selection: &mut Selection,
+        pending: &mut Vec<(PathBuf, Vec<PathBuf>)>,
+    ) -> Result<()> {
         let dir_meta = if selection.follow_links {
-            std::fs::metadata(&directory)?
+            std::fs::metadata(directory)?
         } else {
             directory.symlink_metadata()?
         };
         if !dir_meta.is_dir() {
             return Err(unsupported(
-                &directory,
+                directory,
                 "changed while being listed. Try again",
             ));
         }
-        for item in std::fs::read_dir(&directory)? {
+        for item in std::fs::read_dir(directory)? {
             let entry = item?;
             let file_type = entry.file_type()?;
             if directory == root && entry.file_name() == TRASH {
@@ -399,8 +470,8 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
                 continue;
             }
             if entry.file_name().to_str().is_some_and(is_part_name) {
-                skipped += 1;
-                unfinished += usize::from(file_type.is_file());
+                self.skipped += 1;
+                self.unfinished += usize::from(file_type.is_file());
                 continue;
             }
             // Asked of the file system directly, not taken from the walk. On
@@ -418,7 +489,7 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
             };
             let kind = if found.is_dir() {
                 if selection.looks_into(&path) {
-                    let next = next_ancestors(&on_disk, &ancestors, selection.follow_links)?;
+                    let next = next_ancestors(&on_disk, ancestors, selection.follow_links)?;
                     pending.push((on_disk.clone(), next));
                 }
                 EntryKind::Directory
@@ -430,14 +501,13 @@ fn walk(root: &Path, selection: &mut Selection) -> Result<(Vec<Source>, usize, u
             } else if !follow && let Some(target) = link_target(&on_disk, &path) {
                 EntryKind::Symlink { target }
             } else {
-                skipped += 1;
+                self.skipped += 1;
                 continue;
             };
-            sources.push(Source::new(on_disk, path, kind, &found));
+            self.sources.push(Source::new(on_disk, path, kind, &found));
         }
+        Ok(())
     }
-    sources[1..].sort_by(|a, b| a.entry.path.cmp(&b.entry.path));
-    Ok((sources, skipped, unfinished))
 }
 
 fn relative_path(root: &Path, on_disk: &Path) -> Result<String> {

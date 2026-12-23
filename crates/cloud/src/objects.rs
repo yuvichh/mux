@@ -222,25 +222,10 @@ impl Objects {
 
         // An object of exactly this name is what is meant. Only if there is
         // none is the name a folder's, unless it is written as one.
-        let object = if place.scheme == "webdav" {
-            let meta = crate::webdav::stat(&looked.inner.store, &place.path)
-                .await
-                .map_err(Stopped::by)?
-                .ok_or_else(|| {
-                    Stopped::by(Failure::Absent(format!(
-                        "Nothing is at {}. Check the path.",
-                        looked.written
-                    )))
-                })?;
-            if place.folder && meta.is_file() {
-                return Err(Stopped::by(Failure::Fatal(format!(
-                    "{} is a file. Remove the trailing `/`.",
-                    looked.written
-                ))));
-            }
-            meta.is_file().then_some(meta)
-        } else if place.folder {
+        let object = if place.folder {
             None
+        } else if place.scheme == "webdav" {
+            Some(looked.at(place).await?).filter(Metadata::is_file)
         } else {
             match looked.inner.store.stat(&place.path).await {
                 Ok(said) if said.is_file() => Some(said),
@@ -446,14 +431,34 @@ impl Looked {
         self.inner.found.push(Some(found));
     }
 
+    /// What a WebDAV server says is at the place.
+    async fn at(&self, place: &Cloud) -> Result<Metadata, Stopped> {
+        let at = crate::webdav::stat(&self.inner.store, &place.path).await;
+        let nothing =
+            || Failure::Absent(format!("Nothing is at {}. Check the path.", self.written));
+        at.and_then(|at| at.ok_or_else(nothing))
+            .map_err(Stopped::by)
+    }
+
     /// The place is everything below `path`.
     async fn below(&mut self, place: &Cloud, selection: &mut Selection) -> Result<(), Stopped> {
         let path = &place.path;
         let prefix = crate::prefix(path);
         let listed = if place.scheme == "webdav" {
-            crate::webdav::below(&self.inner.store, path, selection, false)
-                .await
-                .map_err(Stopped::by)?
+            match crate::webdav::below(&self.inner.store, path, selection, false).await {
+                Ok(listed) => listed,
+                // A path that is written as a folder was not looked at before.
+                // Perhaps there is none.
+                Err(why) if place.folder => {
+                    let is_file = self.at(place).await?.is_file();
+                    let a_file = || {
+                        let written = &self.written;
+                        Failure::Fatal(format!("{written} is a file. Remove the trailing `/`."))
+                    };
+                    return Err(Stopped::by(if is_file { a_file() } else { why }));
+                }
+                Err(why) => return Err(Stopped::by(why)),
+            }
         } else {
             self.list(place, selection).await?
         };

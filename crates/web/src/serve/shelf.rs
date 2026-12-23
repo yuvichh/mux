@@ -2,6 +2,7 @@
 
 use super::Lister;
 use model::artifact::{Entry, EntryKind, EntryMetadata, MIN_CHUNK_SIZE, Timestamp, Tree};
+use model::fresh::{self, Fresh};
 use model::keeper::Shown;
 use model::listing::blocks::Blocks;
 use model::listing::nested::{Leads, Nested};
@@ -10,16 +11,13 @@ use std::fmt;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// How long a listing is taken to be right at the least.
-const LASTS: Duration = Duration::from_secs(1);
+/// How long somebody waits at the most for a place to be listed again. After
+/// that they are shown what there was.
+const PATIENCE: Duration = Duration::from_secs(1);
 
-/// How many times as long as it took to make a listing lasts, so that a
-/// large place, or one that is far away, is not listed all the time.
-const WORTH: u32 = 10;
-
-/// A listing that takes less than this is waited for when it is made again.
-/// Where it takes longer, requests are answered from the one there is.
-const QUICK: Duration = Duration::from_millis(250);
+/// A listing that takes less than this many milliseconds is always waited
+/// for. There is one for all that is shown, so that is not often.
+const QUICK: u64 = 250;
 
 /// The page that stands for the folder it is in.
 const OWN_PAGE: &str = "index.html";
@@ -91,14 +89,16 @@ impl Shelf {
     /// is has grown old.
     pub(super) async fn current(self: &Arc<Self>) -> Arc<Listing> {
         let now = self.now();
-        if now.at.elapsed() < LASTS.max(now.took * WORTH) {
+        let whole = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
+        let fresh = fresh::look(whole(now.at.elapsed()), whole(now.took), QUICK);
+        if fresh == Fresh::Right {
             return now.listing;
         }
         let this = self.clone();
         let listed = tokio::spawn(async move { this.list_for(now.turn + 1).await });
-        if now.took < QUICK {
+        if fresh == Fresh::Again {
             // Should it take longer this time, it goes on by itself.
-            let _ = tokio::time::timeout(QUICK * 4, listed).await;
+            let _ = tokio::time::timeout(PATIENCE, listed).await;
         }
         self.now().listing
     }

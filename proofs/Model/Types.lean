@@ -197,6 +197,15 @@ inductive draft.Step where
 | Save : draft.Step
 | Drop : draft.Step
 
+/-- [model::fresh::Fresh]
+    Source: 'crates/model/src/fresh.rs', lines 11:0-18:1
+    Visibility: public -/
+@[discriminant isize]
+inductive fresh.Fresh where
+| Right : fresh.Fresh
+| Again : fresh.Fresh
+| Meanwhile : fresh.Fresh
+
 /-- [model::listing::fate::Fate]
     Source: 'crates/model/src/listing/fate.rs', lines 13:0-27:1
     Visibility: public -/

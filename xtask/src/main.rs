@@ -41,6 +41,7 @@ const PROVEN_MODULES: &[&str] = &[
     "crate::assembly",
     "crate::change",
     "crate::draft",
+    "crate::fresh",
     "crate::listing::fate",
     "crate::mirror::step",
     "crate::mirror::reconcile",

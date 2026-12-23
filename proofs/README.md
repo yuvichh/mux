@@ -56,6 +56,12 @@ writes to: whenever it is closed after something was written, never when the
 place has it already or it was removed, and what was written is never thrown
 away.
 
+`Model/Fresh.lean` proves when a place that is shown by `mux mount` or
+`mux serve` is listed again: whenever somebody uses a listing that is older
+than a second and than ten times as long as it took. So no more than a tenth
+of the time goes into it. What is shown without waiting is never older than a
+second or a thousand times as long as it took.
+
 `Model/Sealed.lean` proves where the bytes of a file are in its encrypted
 form. Two sizes never have encrypted forms of one size, so a file whose end
 is missing anywhere but between two blocks is found out by its size. The

@@ -707,6 +707,47 @@ What was tried, with 256 MiB at 100 ms unless it says something else:
 | Up to 32 MiB, asked for again when an eighth is used up | Kept. 4.7 s: more connections are busy all the time. |
 | Two or four times as much ahead as was read before | 3 to 10% faster for files of 2 to 128 MiB. Not kept: a program that reads only the beginning of a file would have three or five times as much fetched. |
 
+### Folder by folder
+
+2026-12-23, the same machine. A place with 5,000 files in 1,110 folders,
+three deep, on a server 20 ms away that is `rclone serve` behind `netem`.
+Before, a mount listed all of the place first. Now it looks into a folder when
+somebody does. Two or more times each, the middle or the mean value. What the
+system itself has kept for a second is included, as it is for whoever uses a
+mount:
+
+| WebDAV | listed first | folder by folder | `rclone mount` |
+| --- | --- | --- | --- |
+| Mount it and list the top | 1.56 s | 0.06 s | 0.09 s |
+| Read one file three folders down | 0.02 s | 0.13 s | 0.10 s |
+| `find` | 0.36 s | 0.84 s | 31 s |
+| `find` once more | 0.13 s | 0.18 s | 0.96 s |
+| `find` two seconds later | 0.35 s | 0.62 s | 0.99 s |
+| Memory in the end | 37 MB | 45 MB | 62 MB |
+
+| SSH | listed first | folder by folder | `rclone mount` |
+| --- | --- | --- | --- |
+| Mount it and list the top | 4.7 s | 0.39 s | 0.37 s |
+| Read one file three folders down | 0.07 s | 0.32 s | 0.59 s |
+| `find` | 0.35 s | 2.6 s | 122 s |
+| `find` once more | 0.13 s | 0.51 s | 1.0 s |
+| `find` two seconds later | 0.33 s | 0.47 s | 1.0 s |
+
+With the time it takes to mount, the first `find` ends sooner than before. A
+folder on this machine is as fast as it was: `ls -lR` of 1,000 files takes
+46 ms, and 1,000 small files are read in 0.23 s.
+
+What was tried, with the place on the WebDAV server:
+
+| Change | Result |
+| --- | --- |
+| Whoever goes through the place is looked ahead of, by 64 folders | First version. `find` takes 1.75 s. |
+| What was listed more than a second ago is listed again before it is shown, if that took less than a quarter of a second | First version. `find` once more takes 1.8 s: it waits for every folder again. |
+| It is waited for only if it took a thousandth of its age, and else shown as it is and listed again meanwhile, 16 at a time | Kept. 0.18 s. |
+| A folder is listed without asking first whether it is one | Kept. It is one question instead of two, and the first `find` takes 0.84 s. |
+| 16, 32 or 128 folders ahead | 3.3 s, 1.6 s and 0.51 s. 128 is not kept: a drive that is asked for more than some hundred things a second refuses. |
+| 8 or 64 at a time listed again meanwhile | No faster. |
+
 ## Links like real ones
 
 Loopback has no distance, no limit of speed and no loss. A real link has

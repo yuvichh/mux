@@ -48,9 +48,10 @@ struct Restore {
 struct Inner {
     tree: Arc<Tree>,
     root: PathBuf,
-    /// The directory opened for a long-lived, read-only mount.
+    /// The directory itself, opened for whoever reads what is in it long
+    /// after it was listed.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pinned: Option<File>,
+    pinned: Option<Arc<File>>,
     /// A file is read only if it is still what was found when the folder
     /// was looked at.
     exact: bool,
@@ -130,24 +131,6 @@ impl Folder {
         Self::over(tree, root, Start::Replace)
     }
 
-    /// Hold the original folder open for the lifetime of a mount. Every
-    /// component below it is reopened without following symbolic links.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the scanned directory can no longer be opened.
-    #[cfg(all(feature = "mount", any(target_os = "linux", target_os = "macos")))]
-    pub fn for_mount(tree: Arc<Tree>, root: PathBuf) -> Result<Self> {
-        if tree.is_file() {
-            return Err(Error::other(
-                "Mount a folder. Use mux cat to read a single file.",
-            ));
-        }
-        let mut inner = Self::inner(tree, root, Start::Whole);
-        inner.pinned = Some(pin(&inner.root)?);
-        Ok(Self(Arc::new(inner), Restore::default()))
-    }
-
     /// As [`Self::whole`], for files that are read long after they were
     /// found, for whoever asks. A file that has been changed since is not
     /// read, which is reported as [`Failure::Changed`]. Unless `follows`
@@ -158,15 +141,27 @@ impl Folder {
     ///
     /// Returns an error if the scanned directory can no longer be opened.
     pub fn for_serving(tree: Arc<Tree>, root: PathBuf, follows: bool) -> Result<Self> {
-        let mut inner = Self::inner(tree, root, Start::Whole);
-        inner.exact = true;
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if !follows && !inner.tree.is_file() {
-            inner.pinned = Some(pin(&inner.root)?);
+        if !follows && !tree.is_file() {
+            let pinned = Arc::new(pin(&root)?);
+            return Ok(Self::pinned(tree, root, pinned));
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = follows;
+        let mut inner = Self::inner(tree, root, Start::Whole);
+        inner.exact = true;
         Ok(Self(Arc::new(inner), Restore::default()))
+    }
+
+    /// As [`Self::for_serving`] where no link is followed, for a folder that
+    /// is open already: each of many listings of it would open it once more
+    /// otherwise, and a program may not have that many files open.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn pinned(tree: Arc<Tree>, root: PathBuf, pinned: Arc<File>) -> Self {
+        let mut inner = Self::inner(tree, root, Start::Whole);
+        inner.exact = true;
+        inner.pinned = Some(pinned);
+        Self(Arc::new(inner), Restore::default())
     }
 
     fn over(tree: Arc<Tree>, root: PathBuf, start: Start) -> Self {
@@ -979,7 +974,7 @@ impl Folder {
 /// Opens the folder that is served or mounted, to reach what is in it from
 /// there, whatever becomes of its path.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn pin(root: &Path) -> Result<File> {
+pub(crate) fn pin(root: &Path) -> Result<File> {
     use nix::fcntl::OFlag;
     use std::os::unix::fs::OpenOptionsExt;
     File::options()

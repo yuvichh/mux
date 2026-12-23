@@ -10,6 +10,8 @@ mod get;
 mod keeper;
 #[cfg(feature = "cloud")]
 mod login;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod looker;
 mod manage;
 mod mount;
 #[cfg(test)]

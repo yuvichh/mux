@@ -13,6 +13,20 @@ use alloc::vec::Vec;
 /// Linux follows. It is what ends a walk along links that lead in a circle.
 const MOST_LINKS: usize = 40;
 
+/// Whether a link with this target cannot lead out of the place, whatever
+/// else is in it and wherever the links there lead. The link lies `depth`
+/// names below the top.
+///
+/// Every `..` has to come first, and there may be no more of them than there
+/// are folders above the link. Those are folders and no links, for the link
+/// lies in them. After a name `..` could lead anywhere: the name may be that
+/// of a link.
+pub fn leads_down(target: &str, depth: usize) -> bool {
+    let up = target.split('/').take_while(|name| *name == "..").count();
+    let mut names = target.split('/').skip(up);
+    !target.starts_with('/') && up < depth && names.all(|name| name != "..")
+}
+
 /// A tree, and which of its entries lie in which.
 ///
 /// An entry is known by a number, which is its place in the tree. What is
@@ -427,5 +441,74 @@ pub(super) mod tests {
         let tree = nested(&paths);
         assert_eq!(tree.walk(0, "l40"), at(&tree, "l0"));
         assert_eq!(tree.walk(0, "l41"), Leads::Out);
+    }
+
+    #[test]
+    fn a_link_leads_down_if_it_goes_up_first_and_not_too_far() {
+        for (target, depth) in [("a", 1), ("a/b", 1), ("../a", 2), ("../..", 3), ("..", 2)] {
+            assert!(leads_down(target, depth), "{target}");
+        }
+        for (target, depth) in [
+            ("..", 1),
+            ("../a", 1),
+            ("../../a", 2),
+            ("a/../b", 3),
+            ("/a", 9),
+        ] {
+            assert!(!leads_down(target, depth), "{target}");
+        }
+    }
+
+    /// Follows `path` as a system does, for as long as `left` lasts. Gives
+    /// where it leads, or whether it left the tree.
+    fn follow(tree: &Nested, folder: usize, path: &str, left: &mut u32) -> Result<usize, bool> {
+        let mut here = folder;
+        for name in path.split('/') {
+            *left = left.checked_sub(1).ok_or(false)?;
+            if name == ".." {
+                if here == 0 {
+                    return Err(true);
+                }
+                here = tree.holder(here).ok_or(false)?;
+                continue;
+            }
+            let next = tree.child(here, name).ok_or(false)?;
+            here = match &tree.entry(next).ok_or(false)?.kind {
+                EntryKind::Symlink { target } => follow(tree, here, target, left)?,
+                _ => next,
+            };
+        }
+        Ok(here)
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        /// Links that each lead down lead nobody out of the place together.
+        #[cfg_attr(miri, ignore = "proptest looks for files, and there is no unsafe code here")]
+        #[test]
+        fn links_that_lead_down_never_lead_out(
+            links in prop::collection::btree_map(
+                prop::sample::select(vec!["l", "m", "a/l", "a/m", "a/b/l", "a/b/c/l", "a/b/c/m"]),
+                prop::collection::vec(prop::sample::select(vec!["..", "a", "b", "c", "l", "m"]), 1..5),
+                0..7,
+            )
+        ) {
+            let mut paths = vec!["a/".into(), "a/b/".into(), "a/b/c/".into(), "a/b/c/a".into()];
+            for (path, target) in links {
+                let target = target.join("/");
+                if leads_down(&target, path.split('/').count()) {
+                    paths.push(alloc::format!("{path} -> {target}"));
+                }
+            }
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let tree = nested(&paths);
+            for (number, entry) in tree.tree().entries().iter().enumerate() {
+                if let EntryKind::Symlink { target } = &entry.kind {
+                    let from = tree.holder(number).unwrap();
+                    prop_assert_ne!(follow(&tree, from, target, &mut 500), Err(true));
+                }
+            }
+        }
     }
 }
