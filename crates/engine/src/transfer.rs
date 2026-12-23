@@ -53,8 +53,9 @@ pub struct Options {
     /// The most requests made at the same time to each supplier whose
     /// requests are each a connection of their own. Each is for a run of
     /// chunks. A supplier that refuses some of them is used with those it
-    /// takes. A supplier that takes every request on one connection is
-    /// asked for as many chunks at once as its route has room for.
+    /// takes. For small files there may be more, if the place they go to
+    /// takes them so. A supplier that takes every request on one connection
+    /// is asked for as many chunks at once as its route has room for.
     pub requests_per_supplier: usize,
     /// Give up when next to nothing has arrived for this long.
     pub stall_timeout: Duration,
@@ -349,7 +350,11 @@ impl Run {
         found: mpsc::UnboundedSender<Arc<dyn Supplier>>,
     ) -> Arc<Self> {
         let wake = Arc::new(Notify::new());
-        let claims = Claims::new(&store.not_needed(), {
+        let seams = {
+            let store = Arc::clone(&store);
+            move |index| store.seam(index)
+        };
+        let claims = Claims::with_seams(&store.not_needed(), seams, {
             let wake = wake.clone();
             move || wake.notify_waiters()
         });
@@ -647,7 +652,7 @@ async fn supply(run: Arc<Run>, supplier: Arc<dyn Supplier>) -> Ended {
     // one, if it gives its files only from their start.
     let requests = match (&paced, capabilities.random_access) {
         (Some(_), _) => 0,
-        (None, true) => run.options.requests_per_supplier.max(1) as u64,
+        (None, true) => run.store.requests(run.options.requests_per_supplier),
         (None, false) => 1,
     };
     let streams: Vec<Pipeline> = (0..requests).map(|_| pipeline(None)).collect();

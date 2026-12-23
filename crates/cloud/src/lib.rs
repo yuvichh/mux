@@ -25,6 +25,7 @@ mod drive;
 mod dropbox;
 mod inventory;
 mod login;
+mod multipart;
 mod native;
 mod oauth;
 mod objects;

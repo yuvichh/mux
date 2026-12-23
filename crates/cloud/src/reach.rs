@@ -4,6 +4,7 @@
 //! Each store is told what its own tools are told, under the names they
 //! use, so that a machine where `aws` or `az` works needs nothing more.
 
+use crate::multipart::{GOOGLE_SCOPE, Keys, Multipart};
 use crate::native::Native;
 use crate::patient::Patient;
 use crate::sent::Counting;
@@ -15,6 +16,9 @@ use model::location::Cloud;
 use model::place::{Arrived, Failure};
 use opendal::services::{Azblob, Gcs, S3};
 use opendal::{HttpTransporter, Metadata, OperationContext, Operator};
+use reqsign_aws_v4 as aws;
+use reqsign_core::{Context, ProvideCredentialChain, Signer};
+use reqsign_google as google;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,6 +39,9 @@ pub struct Store {
     pub(crate) unsigned: bool,
     /// Counts the bytes that have left for the store.
     pub(crate) sent: Arc<Arrived>,
+    /// The bucket as one that takes the parts of an object in any order, if
+    /// it does.
+    pub(crate) parts: Option<Arc<Multipart>>,
 }
 
 /// What a store says of an object that may be the MD5 of its bytes.
@@ -108,6 +115,7 @@ impl Store {
             refused: "",
             unsigned: false,
             sent: Arc::default(),
+            parts: None,
         }
     }
 
@@ -523,15 +531,21 @@ pub(crate) async fn store(
         store.native = Some(native);
         return Ok(store);
     }
+    // Every request goes through the client the rest of mux uses: the
+    // certificates this system trusts, and a proxy named in the
+    // environment. One that goes wrong is made again.
     let client = web::client(&web::Options::default())?;
+    let sent = Arc::default();
+    let way = Patient::new(Counting::new(client.clone(), Arc::clone(&sent))?);
+    let way = HttpTransporter::new(way);
     let always = signing == Signing::Always;
-    let ((store, unsigned), refused) = match place.scheme.as_str() {
+    let (bucket, refused) = match place.scheme.as_str() {
         "s3" => (
-            s3(place, said, always || has_aws_keys(said), &client).await?,
+            s3(place, said, always || has_aws_keys(said), &client, &way).await?,
             S3_REFUSED,
         ),
         "gs" => (
-            gcs(place, said, always || has_google_keys(said))?,
+            gcs(place, said, always || has_google_keys(said), &way)?,
             GCS_REFUSED,
         ),
         "az" => (azure(place, said)?, AZURE_REFUSED),
@@ -541,21 +555,25 @@ pub(crate) async fn store(
             )));
         }
     };
-    // Every request goes through the client the rest of mux uses: the
-    // certificates this system trusts, and a proxy named in the
-    // environment. One that goes wrong is made again.
-    let sent = Arc::default();
-    let transport = HttpTransporter::new(Patient::new(Counting::new(client, Arc::clone(&sent))?));
-    let context = OperationContext::new().with_http_transport(transport);
+    let context = OperationContext::new().with_http_transport(way);
     Ok(Store {
-        operator: store.with_context(context),
+        operator: bucket.operator.with_context(context),
         dav: None,
         native: None,
         before: before(place),
         refused,
-        unsigned,
+        unsigned: bucket.unsigned,
         sent,
+        parts: bucket.parts.map(Arc::new),
     })
+}
+
+/// A bucket as it is spoken to.
+struct Bucket {
+    operator: Operator,
+    unsigned: bool,
+    /// See [`Store::parts`].
+    parts: Option<Multipart>,
 }
 
 /// Where a cloud answers the machines it runs, when they ask who they are
@@ -586,13 +604,41 @@ fn not_set_up(scheme: &str, error: &opendal::Error) -> Failure {
 /// for any bucket, and which Amazon's oldest buckets are in.
 const FIRST_REGION: &str = "us-east-1";
 
+/// What the name of a bucket ends in that is kept in one zone. Such a
+/// bucket has an address and a way to sign of its own.
+const IN_ONE_ZONE: &str = "--x-s3";
+
+/// Where the buckets of `region` are, if the environment names the place
+/// `endpoint` for them: Amazon's own if it names none, or that one.
+fn of_s3(endpoint: Option<&str>, region: &str, bucket: &str) -> String {
+    let endpoint = endpoint.unwrap_or("https://s3.amazonaws.com");
+    let endpoint = if endpoint.starts_with("http") {
+        endpoint.to_owned()
+    } else {
+        format!("https://{endpoint}")
+    };
+    // The bucket may be named in it already, as Amazon writes addresses.
+    let endpoint = endpoint.replace(&format!("//{bucket}."), "//");
+    match endpoint.trim_end_matches('/') {
+        "https://s3.amazonaws.com" => format!("https://s3.{region}.amazonaws.com"),
+        endpoint => endpoint.to_owned(),
+    }
+}
+
 async fn s3(
     place: &Cloud,
     said: &Said<'_>,
     signed: bool,
     client: &reqwest::Client,
-) -> Result<(Operator, bool), Failure> {
-    let endpoint = said("AWS_ENDPOINT_URL_S3").or_else(|| said("AWS_ENDPOINT_URL"));
+    way: &HttpTransporter,
+) -> Result<Bucket, Failure> {
+    let named = [
+        "AWS_ENDPOINT_URL_S3",
+        "AWS_ENDPOINT_URL",
+        "AWS_ENDPOINT",
+        "AWS_S3_ENDPOINT",
+    ];
+    let endpoint = named.into_iter().find_map(said);
     let region = said("AWS_REGION").or_else(|| said("AWS_DEFAULT_REGION"));
     let region = match (region, &endpoint) {
         (Some(region), _) => region,
@@ -603,7 +649,10 @@ async fn s3(
         .root("/")
         .bucket(&place.bucket)
         .region(&region);
-    if let Some(endpoint) = &endpoint {
+    let in_one_zone = place.bucket.ends_with(IN_ONE_ZONE);
+    if !in_one_zone {
+        store = store.endpoint(&of_s3(endpoint.as_deref(), &region, &place.bucket));
+    } else if let Some(endpoint) = &endpoint {
         store = store.endpoint(endpoint);
     }
     if !signed {
@@ -611,14 +660,31 @@ async fn s3(
     }
     // Keys that are named are used as they are named. Any others are found
     // where `aws` leaves them.
+    let mut keys = ProvideCredentialChain::new().push(aws::DefaultCredentialProvider::new());
     if let (Some(id), Some(secret)) = (said("AWS_ACCESS_KEY_ID"), said("AWS_SECRET_ACCESS_KEY")) {
         store = store.access_key_id(&id).secret_access_key(&secret);
+        let mut named = aws::StaticCredentialProvider::new(&id, &secret);
         if let Some(token) = said("AWS_SESSION_TOKEN") {
             store = store.session_token(&token);
+            named = named.with_session_token(&token);
         }
+        keys = keys.push_front(named);
     }
-    let store = Operator::new(store).map_err(|e| not_set_up("s3", &e))?;
-    Ok((store, !signed))
+    let parts = (!in_one_zone).then(|| {
+        let address = of_s3(endpoint.as_deref(), &region, &place.bucket);
+        let keys = if signed {
+            let signing = aws::RequestSigner::new("s3", &region);
+            Keys::Amazon(Signer::new(Context::new(), keys, signing))
+        } else {
+            Keys::None
+        };
+        Multipart::amazon(way.clone(), format!("{address}/{}", place.bucket), keys)
+    });
+    Ok(Bucket {
+        operator: Operator::new(store).map_err(|e| not_set_up("s3", &e))?,
+        unsigned: !signed,
+        parts,
+    })
 }
 
 /// Whether the environment or this machine gives keys for Amazon's
@@ -673,19 +739,36 @@ async fn region_of(bucket: &str, client: &reqwest::Client) -> String {
     said.unwrap_or_else(|| FIRST_REGION.to_owned())
 }
 
-fn gcs(place: &Cloud, said: &Said<'_>, signed: bool) -> Result<(Operator, bool), Failure> {
+/// Where Google's buckets are.
+const OF_GOOGLE: &str = "https://storage.googleapis.com";
+
+fn gcs(
+    place: &Cloud,
+    said: &Said<'_>,
+    signed: bool,
+    way: &HttpTransporter,
+) -> Result<Bucket, Failure> {
+    let endpoint = said("STORAGE_EMULATOR_HOST").unwrap_or_else(|| OF_GOOGLE.to_owned());
+    let endpoint = endpoint.trim_end_matches('/');
     let mut store = Gcs::default().root("/").bucket(&place.bucket);
-    if let Some(endpoint) = said("STORAGE_EMULATOR_HOST") {
-        store = store.endpoint(&endpoint);
-    }
-    if !signed {
+    store = store.endpoint(endpoint).scope(GOOGLE_SCOPE);
+    let mut keys = Keys::None;
+    if signed {
+        let found = google::DefaultCredentialProvider::new();
+        let signing = google::RequestSigner::new("storage").with_scope(GOOGLE_SCOPE);
+        keys = Keys::Google(Signer::new(Context::new(), found, signing));
+    } else {
         store = store.skip_signature();
     }
-    let store = Operator::new(store).map_err(|e| not_set_up("gs", &e))?;
-    Ok((store, !signed))
+    let address = format!("{endpoint}/{}", place.bucket);
+    Ok(Bucket {
+        operator: Operator::new(store).map_err(|e| not_set_up("gs", &e))?,
+        unsigned: !signed,
+        parts: Some(Multipart::google(way.clone(), address, keys)),
+    })
 }
 
-fn azure(place: &Cloud, said: &Said<'_>) -> Result<(Operator, bool), Failure> {
+fn azure(place: &Cloud, said: &Said<'_>) -> Result<Bucket, Failure> {
     let mut unsigned = false;
     let store = if let Some(all) = said("AZURE_STORAGE_CONNECTION_STRING") {
         Azblob::from_connection_string(&all).map_err(|e| not_set_up("az", &e))?
@@ -712,8 +795,11 @@ fn azure(place: &Cloud, said: &Said<'_>) -> Result<(Operator, bool), Failure> {
         store
     };
     let store = store.root("/").container(&place.bucket);
-    let store = Operator::new(store).map_err(|e| not_set_up("az", &e))?;
-    Ok((store, unsigned))
+    Ok(Bucket {
+        operator: Operator::new(store).map_err(|e| not_set_up("az", &e))?,
+        unsigned,
+        parts: None,
+    })
 }
 
 #[cfg(test)]

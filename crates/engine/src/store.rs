@@ -3,6 +3,7 @@ use crate::sync;
 use model::artifact::{Artifact, Bitfield, EntryKind, Hash, Tree};
 use model::assembly::Assembly;
 use model::notes::Notes;
+use model::parts;
 use model::place::{Begun, Failure, Foreknown, Naming, Sink, Source, Verification};
 use model::search::ChunkHints;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -265,6 +266,25 @@ impl Store {
     /// Progress that takes place between a final chunk and its commit.
     pub(crate) fn commit_progress(&self) -> u64 {
         self.sink.as_deref().map_or(0, Sink::commit_progress)
+    }
+
+    /// How many requests to make at one time to a supplier that is to be
+    /// made `asked` in any case.
+    pub(crate) fn requests(&self, asked: usize) -> u64 {
+        let small = self.sink.as_deref().map_or(1, Sink::small_files_at_once);
+        let files = self.tree.entries().iter().filter(|entry| entry.is_file());
+        let (bytes, files) = (self.tree.total_size(), files.count() as u64);
+        parts::at_once(bytes, files, asked.max(1) as u64, small as u64)
+    }
+
+    /// How far into its file chunk `index` is, in chunks, and how many of
+    /// that file the place passes on together.
+    pub(crate) fn seam(&self, index: u64) -> (u64, u64) {
+        let (Some(sink), Some(at)) = (&self.sink, self.tree.locate(index)) else {
+            return (0, 1);
+        };
+        let first = self.tree.file_chunks(at.file).start;
+        (index - first, sink.together(at.file))
     }
 
     /// The tree this store holds.
@@ -589,6 +609,9 @@ impl Learned {
                 kept_unread |= size > 0 && !alias(file);
                 described.push((known, None));
                 continue;
+            }
+            if known.digest.is_some() {
+                sink.will_read_back(file);
             }
             let chunks = tree.file_chunks(file);
             // A file of one chunk is whole the moment that chunk is

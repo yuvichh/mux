@@ -14,6 +14,7 @@
 //! when its owner's has come.
 
 use model::artifact::Bitfield;
+use model::parts;
 use model::run;
 use model::schedule::{ChunkState, Outcome, Owner, Schedule};
 use std::sync::PoisonError;
@@ -36,6 +37,9 @@ pub(crate) struct Claims {
     /// Called when a chunk is put back or the last one completes, so that
     /// fetchers with nothing to do look again.
     wake: Box<dyn Fn() + Send + Sync>,
+    /// How far into its file a chunk is, and how many chunks of that file
+    /// are passed on together.
+    seams: Box<dyn Fn(u64) -> (u64, u64) + Send + Sync>,
 }
 
 struct State {
@@ -122,8 +126,20 @@ pub(crate) enum Size {
 }
 
 impl Claims {
+    #[cfg(test)]
     pub(crate) fn new(have: &Bitfield, wake: impl Fn() + Send + Sync + 'static) -> Shared {
+        Self::with_seams(have, |_| (0, 1), wake)
+    }
+
+    /// `seams` says of a chunk how far it is into its file, and how many
+    /// chunks of that file are passed on together.
+    pub(crate) fn with_seams(
+        have: &Bitfield,
+        seams: impl Fn(u64) -> (u64, u64) + Send + Sync + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Shared {
         Arc::new(Self {
+            seams: Box::new(seams),
             state: Mutex::new(State {
                 schedule: Schedule::new(have),
                 runs: Vec::new(),
@@ -223,6 +239,13 @@ impl Claims {
             Size::Run { micros_each, .. } => micros_each,
         };
         let first = state.schedule.claim(owner, available, cursor)?;
+        let most = match size {
+            Size::One => most,
+            Size::Run { .. } => {
+                let (at, each) = (claims.seams)(first);
+                parts::to_a_seam(at, most, each)
+            }
+        };
         let mut end = first + 1;
         while end - first < most && is_free(&state.schedule, available, end) {
             // The cursor is at `end`, which is free: that is the chunk
@@ -799,6 +822,31 @@ mod tests {
         let before = told.load(Ordering::Relaxed);
         slow.learn(280 * MS, 600 * MS);
         assert_eq!(told.load(Ordering::Relaxed), before);
+    }
+
+    /// Two runs do not share what the place passes on together, wherever in
+    /// the transfer the file is that they are of.
+    #[test]
+    fn a_run_ends_where_a_part_of_its_file_ends() {
+        // The second of two files begins at chunk 5, and has parts of 8.
+        let seams = |index: u64| match index.checked_sub(5) {
+            Some(at) => (at, 8),
+            None => (index, 1),
+        };
+        let claims = Claims::with_seams(&Bitfield::new(37), seams, || {});
+        let (held, mut cursor) = (Bitfield::full(37), 5);
+        let mut runs = Vec::new();
+        for owner in 0..4 {
+            // A half of an even share: 4 of 37 free, 3 of 29, and so on.
+            let run = Claims::reserve(&claims, owner, &held, &mut cursor, run(4), 0);
+            runs.push(run.unwrap());
+        }
+        for (owner, states) in (0..4).zip(states(&claims)[5..].chunks(8)) {
+            assert_eq!(states, [InFlight(owner); 8]);
+        }
+        let single = Claims::reserve(&claims, 4, &held, &mut 0, Size::One, 0).unwrap();
+        assert_eq!(states(&claims)[..2], [InFlight(4), Missing]);
+        drop((single, runs));
     }
 
     /// A chunk that is being read is taken over by a fetcher that would

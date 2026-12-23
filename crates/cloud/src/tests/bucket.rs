@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -41,7 +41,8 @@ struct Held {
 struct Arriving {
     key: String,
     kept: Option<String>,
-    parts: BTreeMap<u32, Vec<u8>>,
+    /// The bytes of each part that has come, and its tag.
+    parts: BTreeMap<u32, (Vec<u8>, String)>,
 }
 
 /// Makes the tag of an object from its bytes.
@@ -52,6 +53,12 @@ struct State {
     objects: Mutex<BTreeMap<String, Held>>,
     /// The objects that are arriving in parts, by the id each was given.
     arriving: Mutex<BTreeMap<String, Arriving>>,
+    /// How many uploads were begun.
+    begun: AtomicUsize,
+    /// How many requests that bring a part were begun.
+    parts_begun: AtomicUsize,
+    /// How many more parts are taken before nothing is, if that is limited.
+    parts_left: Mutex<Option<usize>>,
     /// Whether a request that is not signed is refused.
     locked: AtomicBool,
     /// What is said to whoever sends something, if nothing is taken.
@@ -100,6 +107,9 @@ impl Bucket {
             name: name.to_owned(),
             objects: Mutex::default(),
             arriving: Mutex::default(),
+            begun: AtomicUsize::new(0),
+            parts_begun: AtomicUsize::new(0),
+            parts_left: Mutex::default(),
             locked: AtomicBool::new(false),
             refusing: Mutex::default(),
             tagged: Mutex::default(),
@@ -125,6 +135,11 @@ impl Bucket {
     /// Puts an object, in place of the one of that key if there is one.
     pub(crate) fn put(&self, key: &str, bytes: &[u8]) {
         self.state.put(key, bytes.to_vec(), None);
+    }
+
+    /// Removes an object.
+    pub(crate) fn remove(&self, key: &str) {
+        self.state.objects.lock().unwrap().remove(key);
     }
 
     /// The bytes of the object at `key`, if there is one.
@@ -162,8 +177,41 @@ impl Bucket {
         *self.state.refusing.lock().unwrap() = status;
     }
 
+    /// Takes this many parts from now on, and then nothing more: the answer
+    /// is 507, that there is no room.
+    pub(crate) fn take_parts(&self, most: usize) {
+        *self.state.parts_left.lock().unwrap() = Some(most);
+    }
+
+    /// Takes everything again.
+    pub(crate) fn take_all(&self) {
+        *self.state.parts_left.lock().unwrap() = None;
+        self.refuse(None);
+    }
+
+    /// How many requests that bring a part were begun, whether or not all of
+    /// it came.
+    pub(crate) fn parts_begun(&self) -> usize {
+        self.state.parts_begun.load(Ordering::Relaxed)
+    }
+
+    /// The number of each part that has come, of every object that is
+    /// arriving in parts.
+    pub(crate) fn arriving(&self) -> Vec<Vec<u32>> {
+        let arriving = self.state.arriving.lock().unwrap();
+        let parts = arriving.values().map(|upload| &upload.parts);
+        parts.map(|parts| parts.keys().copied().collect()).collect()
+    }
+
+    /// Throws away what has come of objects that are arriving in parts, as
+    /// a store does with what is not finished in time.
+    pub(crate) fn forget_parts(&self) {
+        self.state.arriving.lock().unwrap().clear();
+    }
+
     /// Tags what is put from now on with what `tagging` makes of its bytes:
-    /// S3 itself gives most objects their MD5.
+    /// S3 itself gives most objects their MD5. An object that came in parts
+    /// gets what it makes of the tags of its parts, and how many they are.
     pub(crate) fn tag_with(&self, tagging: Tagging) {
         *self.state.tagged.lock().unwrap() = Some(tagging);
     }
@@ -185,18 +233,31 @@ impl State {
             range,
             ..
         } = asked;
+        // The same thing done with another upload is not done the first time.
+        let (target, _) = target.split_once("uploadId=").unwrap_or((target, ""));
         made.insert(format!("{method} {target} {range:?}"))
             .then_some(*how)
     }
 
     /// Holds an object, and gives its tag.
     fn put(&self, key: &str, bytes: Vec<u8>, kept: Option<String>) -> String {
+        let tagging = *self.tagged.lock().unwrap();
+        let tag = tagging.map(|tagging| tagging(&bytes));
+        self.put_as(key, bytes, kept, tag)
+    }
+
+    /// Holds an object under this tag, or under one that says how often it
+    /// was put.
+    fn put_as(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        kept: Option<String>,
+        tag: Option<String>,
+    ) -> String {
         let mut objects = self.objects.lock().unwrap();
         let times = objects.get(key).map_or(0, |held| held.times) + 1;
-        let tag = match *self.tagged.lock().unwrap() {
-            Some(tagging) => format!("\"{}\"", tagging(&bytes)),
-            None => format!("\"v{times}\""),
-        };
+        let tag = format!("\"{}\"", tag.unwrap_or_else(|| format!("v{times}")));
         let held = Held {
             bytes,
             times,
@@ -223,6 +284,9 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
     let mut words = request.split_whitespace();
     let method = words.next().unwrap_or_default().to_owned();
     let target = words.next().unwrap_or("/").to_owned();
+    if target.contains("partNumber=") {
+        state.parts_begun.fetch_add(1, Ordering::Relaxed);
+    }
     // What comes with the request is read whole before it is answered.
     let length = header("content-length").and_then(|length| length.parse::<usize>().ok());
     let mut sent = vec![0; length.unwrap_or(0)];
@@ -259,6 +323,7 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
         (_, Some(Stumble::Status(status)), _) => refusal(status, "InternalError", "Try again."),
         (None, ..) => refusal(404, "NoSuchBucket", "The specified bucket does not exist"),
         (Some(""), ..) if query.contains("list-type=2") => listing(state, query),
+        (Some(_), ..) if method == "GET" && query.contains("uploadId=") => parts(state, query),
         (Some(key), ..) if method == "GET" || method == "HEAD" => object(state, key, &asked),
         (Some(_), _, Some(status)) => refusal(status, "Refused", "Nothing is taken."),
         (Some(key), ..) if method == "PUT" && header("x-amz-copy-source").is_some() => {
@@ -276,13 +341,23 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
                 body: vec![],
             }
         }
-        (Some(key), ..) => taken(state, key, query, &method, sent, header("x-amz-meta-mtime")),
+        (Some(_), ..) if state.is_full(query) => {
+            // What was taken is answered first.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            refusal(507, "Full", "Nothing more is taken.")
+        }
+        (Some(key), ..) => {
+            let kept = header("x-amz-meta-mtime").or_else(|| header("x-goog-meta-mtime"));
+            taken(state, key, query, &method, sent, kept)
+        }
     };
-    let body: &[u8] = if method == "HEAD" {
-        &[]
-    } else {
-        &answered.body
-    };
+    let half = matches!(stumble, Some(Stumble::HalfAnswer));
+    say(stream, &answered, method != "HEAD", half).await
+}
+
+/// Sends an answer, or half of it. Returns whether all of it was sent.
+async fn say(stream: &mut TcpStream, answered: &Answer, with_body: bool, half: bool) -> bool {
+    let body: &[u8] = if with_body { &answered.body } else { &[] };
     let mut head = format!(
         "HTTP/1.1 {}\r\nContent-Length: {}\r\n",
         answered.status,
@@ -292,7 +367,7 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
         let _ = write!(head, "{name}: {value}\r\n");
     }
     head.push_str("\r\n");
-    if matches!(stumble, Some(Stumble::HalfAnswer)) {
+    if half {
         let half = if body.is_empty() {
             head.as_bytes()
         } else {
@@ -304,6 +379,60 @@ async fn answer(stream: &mut TcpStream, state: &State) -> bool {
         return false;
     }
     stream.write_all(head.as_bytes()).await.is_ok() && stream.write_all(body).await.is_ok()
+}
+
+impl State {
+    /// Whether nothing is taken any more. A part that is asked about here is
+    /// one of those that are.
+    fn is_full(&self, query: &str) -> bool {
+        let mut left = self.parts_left.lock().unwrap();
+        match &mut *left {
+            None => false,
+            Some(0) => !query.is_empty() && query != "uploads",
+            Some(left) => {
+                *left -= usize::from(query.contains("partNumber="));
+                false
+            }
+        }
+    }
+}
+
+/// What `name` is given as in the part of an address after the `?`.
+fn said_in(query: &str, name: &str) -> Option<String> {
+    query.split('&').find_map(|pair| {
+        let (found, value) = pair.split_once('=').unwrap_or((pair, ""));
+        (found == name).then(|| decoded(value))
+    })
+}
+
+/// What has come of an object that is arriving in parts. Whoever asks wants
+/// to know whether it is.
+fn parts(state: &State, query: &str) -> Answer {
+    let id = said_in(query, "uploadId").unwrap_or_default();
+    if !state.arriving.lock().unwrap().contains_key(&id) {
+        return refusal(404, "NoSuchUpload", "The specified upload does not exist.");
+    }
+    Answer {
+        status: "200 OK",
+        headers: vec![("Content-Type", "application/xml".into())],
+        body: b"<ListPartsResult></ListPartsResult>".to_vec(),
+    }
+}
+
+/// The number and the tag of each part in a list of them.
+fn listed_parts(list: &str) -> Vec<(u32, String)> {
+    let between = |text: &str, name: &str| {
+        let (_, rest) = text.split_once(&format!("<{name}>")).unwrap();
+        let (value, _) = rest.split_once(&format!("</{name}>")).unwrap();
+        value.replace("&quot;", "\"")
+    };
+    let parts = list.split("<Part>").skip(1);
+    parts
+        .map(|part| {
+            let number = between(part, "PartNumber").parse().unwrap();
+            (number, between(part, "ETag"))
+        })
+        .collect()
 }
 
 struct Answer {
@@ -459,12 +588,8 @@ fn taken(
     sent: Vec<u8>,
     kept: Option<String>,
 ) -> Answer {
-    let said = |name: &str| {
-        query.split('&').find_map(|pair| {
-            let (found, value) = pair.split_once('=').unwrap_or((pair, ""));
-            (found == name).then(|| decoded(value))
-        })
-    };
+    let said = |name: &str| said_in(query, name);
+    let tagging = *state.tagged.lock().unwrap();
     let fine = |headers, body: String| Answer {
         status: "200 OK",
         headers,
@@ -478,7 +603,8 @@ fn taken(
             fine(vec![("ETag", tag)], String::new())
         }
         ("POST", None, None) if said("uploads").is_some() => {
-            let id = format!("upload-{}", arriving.len() + 1);
+            let id = state.begun.fetch_add(1, Ordering::Relaxed) + 1;
+            let id = format!("upload/{id}+a=");
             let begun = Arriving {
                 key: key.to_owned(),
                 kept,
@@ -497,15 +623,25 @@ fn taken(
             let (Some(upload), Ok(number)) = (arriving.get_mut(&id), number.parse::<u32>()) else {
                 return no_such();
             };
-            upload.parts.insert(number, sent);
-            fine(vec![("ETag", format!("\"part-{number}\""))], String::new())
+            let tag = match tagging {
+                Some(tagging) => format!("\"{}\"", tagging(&sent)),
+                None => format!("\"part-{number}-{}\"", sent.len()),
+            };
+            upload.parts.insert(number, (sent, tag.clone()));
+            fine(vec![("ETag", tag)], String::new())
         }
         ("POST", Some(id), None) => {
-            let Some(upload) = arriving.remove(&id) else {
+            let Some(upload) = arriving.get(&id) else {
                 return no_such();
             };
+            // What is put together is what the list says, and all of it.
+            let tags = upload.parts.iter().map(|(&n, (_, tag))| (n, tag.clone()));
+            let tags: Vec<(u32, String)> = tags.collect();
+            if listed_parts(&String::from_utf8(sent).unwrap()) != tags {
+                return refusal(400, "InvalidPart", "One or more parts could not be found.");
+            }
             // Every part but the last is as large as a store asks.
-            let sizes: Vec<usize> = upload.parts.values().map(Vec::len).collect();
+            let sizes: Vec<usize> = upload.parts.values().map(|(b, _)| b.len()).collect();
             let small = sizes
                 .iter()
                 .rev()
@@ -514,8 +650,13 @@ fn taken(
             if small {
                 return refusal(400, "EntityTooSmall", "Your proposed upload is too small");
             }
-            let whole = upload.parts.into_values().flatten().collect();
-            let tag = state.put(&upload.key, whole, upload.kept);
+            let upload = arriving.remove(&id).unwrap();
+            let whole = upload.parts.into_values().flat_map(|(b, _)| b).collect();
+            let tag = tagging.map(|tagging| {
+                let digits = tags.iter().map(|(_, tag)| tag.trim_matches('"')).collect();
+                format!("{}-{}", tagging(&from_hex(digits)), tags.len())
+            });
+            let tag = state.put_as(&upload.key, whole, upload.kept, tag);
             let body = format!(
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<CompleteMultipartUploadResult>\
                  <Bucket>{}</Bucket><Key>{key}</Key><ETag>{}</ETag>\
@@ -535,6 +676,17 @@ fn taken(
         }
         _ => refusal(400, "InvalidRequest", "The server does not take this"),
     }
+}
+
+/// The bytes that pairs of digits stand for.
+fn from_hex(digits: String) -> Vec<u8> {
+    let digits = digits.into_bytes();
+    let pairs = digits
+        .chunks(2)
+        .map(|pair| std::str::from_utf8(pair).unwrap());
+    pairs
+        .map(|pair| u8::from_str_radix(pair, 16).unwrap())
+        .collect()
 }
 
 /// Reads a request as far as the empty line that ends its headers.

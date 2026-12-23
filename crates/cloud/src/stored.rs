@@ -1,10 +1,16 @@
+mod direct;
+mod filling;
+mod record;
+mod room;
+
 use crate::native::{Item, Native, split};
 use crate::objects::{Body, failure};
 use crate::reach::{self, Store};
 use crate::upload::Upload;
+use direct::Direct;
 use fs::Folder;
 use futures_util::StreamExt;
-use model::artifact::{EntryKind, Hash, Timestamp, Tree};
+use model::artifact::{Bitfield, EntryKind, Hash, Timestamp, Tree};
 use model::object::{self, Ask, Here, Known, Start};
 use model::place::{
     Arrived, Begun, Capabilities, Description, Existing, Expected, Failure, Naming, Pending,
@@ -30,6 +36,9 @@ const PARTS_AT_ONCE: usize = 4;
 /// How many folders of a drive are listed at a time.
 const FOLDERS_AT_ONCE: usize = 8;
 
+/// How many small files are on their way at a time.
+const FILES_AT_ONCE: usize = 32;
+
 /// How many objects are asked at a time what time they were sent with.
 const ASKED_AT_ONCE: usize = 32;
 
@@ -46,6 +55,9 @@ pub(crate) const TIME: &str = "mtime";
 /// file is made whole in a folder of this machine first, and is sent when
 /// the engine says it is whole. What is in the store is then always a whole
 /// file that has been checked as far as the transfer checks.
+///
+/// A copy that nobody reads from while it goes on can do without that, and
+/// have files sent to a bucket as they arrive: see [`Stored::directly`].
 ///
 /// A drive keeps empty folders. Buckets infer folders from object names.
 /// Both keep file modification times and leave out links and permissions.
@@ -66,6 +78,8 @@ struct Inner {
     made: Folder,
     /// The folder that one is in, which is removed when the tree is done.
     staging: PathBuf,
+    /// The files that are not made whole there, if that is wanted.
+    direct: Option<Direct>,
     /// Whether each file is in the store: sent there, or found there.
     there: Vec<AtomicBool>,
     /// Whether the store keeps what it is given to keep with an object.
@@ -109,6 +123,7 @@ impl Stored {
             store: store.clone(),
             made: Folder::inside(tree.clone(), staging),
             staging: staging.to_owned(),
+            direct: None,
             there: (0..tree.entries().len())
                 .map(|_| AtomicBool::new(false))
                 .collect(),
@@ -222,6 +237,9 @@ impl Stored {
     /// Sends the file `file`, which is whole on this machine, to the store.
     /// Nothing is seen of it there until all of it has arrived.
     async fn send(self, file: usize) -> Result<(), Failure> {
+        if !self.is_staged(file) {
+            return self.send_directly(file).await;
+        }
         let (key, place, size) = (self.key(file), self.named(file), self.size(file));
         if let Some(dav) = &self.0.store.dav {
             let old = crate::webdav::stat(&self.0.store.operator, &key).await?;
@@ -313,16 +331,21 @@ impl Stored {
             self.0.progress.add(count);
         }
         let meta = writer.close().await.map_err(&wrong)?;
-        if let Some(etag) = meta.etag()
-            && let Some(entry) = self.0.tree.entries().get(file)
-        {
+        if let Some(etag) = meta.etag() {
+            self.set_validator(file, etag);
+        }
+        Ok(())
+    }
+
+    /// Keeps the tag the store gave the object of `file`.
+    fn set_validator(&self, file: usize, tag: &str) {
+        if let Some(entry) = self.0.tree.entries().get(file) {
             self.0
                 .written_validators
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(entry.path.clone(), etag.as_bytes().to_vec());
+                .insert(entry.path.clone(), tag.as_bytes().to_vec());
         }
-        Ok(())
     }
 
     /// What a drive has for each file of the tree. A folder that several of
@@ -631,6 +654,31 @@ impl Stored {
             .collect();
         vouched.filter(|chunks| !chunks.is_empty())
     }
+
+    /// Makes the folder of this machine ready for the files that are made
+    /// whole in it, if there are any.
+    fn begin_here(
+        &self,
+        expected: &Expected<'_>,
+        examined: &(dyn Fn(u64) + Sync),
+    ) -> Result<Begun, Failure> {
+        let files = self.0.tree.entries().iter().enumerate();
+        let files = files.filter(|(_, entry)| entry.is_file());
+        let (staged, others): (Vec<usize>, Vec<usize>) = files
+            .map(|(file, _)| file)
+            .partition(|&file| self.is_staged(file));
+        if staged.is_empty() && self.0.direct.is_some() {
+            return Ok(Begun {
+                held: Bitfield::new(self.0.tree.chunk_count()),
+                named: Vec::new(),
+                older: false,
+            });
+        }
+        for file in others {
+            self.0.made.keep(file)?;
+        }
+        self.0.made.begin(expected, examined)
+    }
 }
 
 impl Sink for Stored {
@@ -673,7 +721,7 @@ impl Sink for Stored {
                 Ok(())
             })?;
         }
-        let mut begun = self.0.made.begin(expected, examined)?;
+        let mut begun = self.begin_here(expected, examined)?;
         let tree = &self.0.tree;
         let files = tree.entries().iter().enumerate();
         for (file, _) in files.filter(|(_, entry)| entry.is_file()) {
@@ -682,7 +730,9 @@ impl Sink for Stored {
             }
             let chunks = tree.file_chunks(file);
             let vouched = self.vouched_for(file, expected);
-            let here = if begun.named.contains(&file) {
+            let here = if !self.is_staged(file) {
+                self.carry_on(file, expected, &mut begun.held)?
+            } else if begun.named.contains(&file) {
                 Here::Whole
             } else if chunks.clone().any(|index| begun.held.get(index)) {
                 Here::Part
@@ -716,6 +766,7 @@ impl Sink for Stored {
                 }
                 Start::Found => {
                     begun.named.retain(|&named| named != file);
+                    self.throw_away(file)?;
                     chunks.for_each(|index| begun.held.set(index));
                     self.set_there(file);
                 }
@@ -725,14 +776,34 @@ impl Sink for Stored {
         Ok(begun)
     }
 
+    fn will_read_back(&self, file: usize) {
+        self.is_wanted_again(file);
+    }
+
     fn write(&self, file: usize, offset: u64, data: &[u8]) -> Result<(), Failure> {
-        self.0.made.write(file, offset, data)
+        if self.is_staged(file) {
+            self.0.made.write(file, offset, data)
+        } else {
+            self.take(file, offset, data)
+        }
     }
 
     fn read_back(&self, file: usize, offset: u64, len: u32) -> Result<Vec<u8>, Failure> {
-        let data = self.0.made.read_back(file, offset, len)?;
+        let data = if self.is_staged(file) {
+            self.0.made.read_back(file, offset, len)?
+        } else {
+            self.read_here(file, offset, len)?
+        };
         self.0.progress.add(data.len());
         Ok(data)
+    }
+
+    fn small_files_at_once(&self) -> usize {
+        FILES_AT_ONCE
+    }
+
+    fn together(&self, file: usize) -> u64 {
+        self.chunks_in_a_part(file)
     }
 
     fn commit_progress(&self) -> u64 {
@@ -740,20 +811,30 @@ impl Sink for Stored {
     }
 
     fn notes(&self, file: usize, limit: usize) -> Result<Vec<u8>, Failure> {
-        self.0.made.notes(file, limit)
+        if self.is_staged(file) {
+            self.0.made.notes(file, limit)
+        } else {
+            self.noted(file, limit)
+        }
     }
 
     fn note(&self, file: usize, offset: u64, data: &[u8]) -> Result<(), Failure> {
-        self.0.made.note(file, offset, data)
+        if self.is_staged(file) {
+            self.0.made.note(file, offset, data)
+        } else {
+            self.write_down(file, offset, data)
+        }
     }
 
-    /// The file is sent as it is committed, and is in the store when this
-    /// returns. What was made of it on this machine is then thrown away. If
-    /// it cannot be sent it stays here whole, with its notes, and the next
-    /// run finds it and sends it.
+    /// The file is sent as it is committed, or what is left of it, and is
+    /// in the store when this returns. What was made of it on this machine
+    /// is then thrown away. If it cannot be sent it stays here whole, with
+    /// its notes, and the next run finds it and sends it.
     fn commit(&self, file: usize) -> Result<Naming, Failure> {
         self.wait(self.clone().send(file))?;
-        self.0.made.abort(file)?;
+        if self.is_staged(file) {
+            self.0.made.abort(file)?;
+        }
         Ok(Naming::Named)
     }
 
@@ -762,7 +843,11 @@ impl Sink for Stored {
     }
 
     fn abort(&self, file: usize) -> Result<(), Failure> {
-        self.0.made.abort(file)
+        if self.is_staged(file) {
+            self.0.made.abort(file)
+        } else {
+            self.throw_away(file)
+        }
     }
 
     /// Whether the store has an object for `file` of the size the tree
@@ -813,7 +898,12 @@ impl Sink for Stored {
     }
 
     fn keep(&self, file: usize) -> Result<(), Failure> {
-        self.0.made.keep(file)?;
+        if self.is_staged(file) {
+            self.0.made.keep(file)?;
+        } else {
+            self.look_for_parts(file)?;
+            self.throw_away(file)?;
+        }
         self.set_there(file);
         Ok(())
     }
@@ -857,10 +947,14 @@ impl Source for Stored {
     }
 
     /// A file that is in the store is read from the store, and one that is
-    /// still being made from this machine.
+    /// still being made from this machine, if it is made there.
     fn open(&self, file: usize, offset: u64, len: u64) -> Pending<'_, Box<dyn Reader>> {
         if !self.is_there(file) {
-            return self.0.made.open(file, offset, len);
+            if self.is_staged(file) {
+                return self.0.made.open(file, offset, len);
+            }
+            let absent = Failure::Absent(format!("{} is still on its way", self.named(file)));
+            return Box::pin(std::future::ready(Err(absent)));
         }
         Box::pin(async move {
             let place = self.named(file);
