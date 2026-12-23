@@ -457,7 +457,8 @@ impl Walked {
         for item in std::fs::read_dir(directory)? {
             let entry = item?;
             let file_type = entry.file_type()?;
-            if directory == root && entry.file_name() == TRASH {
+            let is_trash = directory == root && entry.file_name() == TRASH;
+            if is_trash && selection.leftovers.is_none() {
                 continue;
             }
             let on_disk = entry.path();
@@ -472,6 +473,7 @@ impl Walked {
             if entry.file_name().to_str().is_some_and(is_part_name) {
                 self.skipped += 1;
                 self.unfinished += usize::from(file_type.is_file());
+                selection.leave_over(&path);
                 continue;
             }
             // Asked of the file system directly, not taken from the walk. On
@@ -502,6 +504,7 @@ impl Walked {
                 EntryKind::Symlink { target }
             } else {
                 self.skipped += 1;
+                selection.leave_over(&path);
                 continue;
             };
             self.sources.push(Source::new(on_disk, path, kind, &found));

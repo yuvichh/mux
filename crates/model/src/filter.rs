@@ -387,6 +387,11 @@ pub struct Selection {
     /// way: with 1 at what lies in the folder itself. A place that says at
     /// once what is in all of it may give more.
     pub depth: Option<usize>,
+    /// If all that is there is asked for, to be removed: the paths of what no
+    /// copy can hold, such as a pipe, a link that leads out of the folder or
+    /// the rest of a copy that was cut off. What earlier syncs took away is
+    /// listed then like anything else.
+    pub leftovers: Option<BTreeSet<String>>,
 }
 
 impl Selection {
@@ -420,6 +425,22 @@ impl Selection {
             owner: Ownership::Omit,
             acls: None,
             depth: None,
+            leftovers: None,
+        }
+    }
+
+    /// Begin a listing of all that is there, to remove it.
+    pub fn of_all(rules: &Rules) -> Self {
+        Self {
+            leftovers: Some(BTreeSet::new()),
+            ..Self::new(rules)
+        }
+    }
+
+    /// Note what no copy can hold, if that is asked for.
+    pub fn leave_over(&mut self, path: &str) {
+        if let Some(leftovers) = &mut self.leftovers {
+            leftovers.insert(path.to_owned());
         }
     }
 

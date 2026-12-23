@@ -4,6 +4,7 @@ use super::*;
 use crate::stored::PART;
 use fs::Folder;
 use model::artifact::DEFAULT_CHUNK_SIZE;
+use model::filter::{Rules, Selection};
 use ring::digest::{SHA256, digest};
 use std::sync::Arc;
 use std::time::Duration;
@@ -473,6 +474,32 @@ async fn a_drive_sync_cannot_remove_a_file_that_changed_after_the_listing() {
     assert_eq!(listed.tree().unwrap().total_size(), 12);
     let refused = listed.remove("data", false, true).await;
     assert!(matches!(refused, Err(Failure::Changed(_))), "{refused:?}");
+    replies.await.unwrap();
+}
+
+/// A document that lives only in Drive cannot be copied. It can be removed,
+/// and is in the bin then.
+#[tokio::test]
+async fn a_document_that_is_no_file_can_be_removed() {
+    let (drive, listener) = server().await;
+    let document = "application/vnd.google-apps.document";
+    let notes = json!({"id":"doc", "name":"Notes", "mimeType":document, "version":"1"});
+    let listing = json!({ "files": [notes] }).to_string();
+    let replies = tokio::spawn(async move {
+        root(&listener).await;
+        for _ in 0..2 {
+            answer(&listener, "GET /drive/v3/files?", 200, "", &listing).await;
+        }
+        let (_, body) = answer(&listener, "PATCH /drive/v3/files/doc ", 200, "", "{}").await;
+        let asked: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(asked, json!({"trashed":true}));
+    });
+    let store = drive_store(drive);
+    let mut all = Selection::of_all(&Rules::default());
+    let listed = store.inventory_filtered("", "root", &mut all).await;
+    let listed = listed.unwrap();
+    assert!(all.leftovers.unwrap().iter().eq(["Notes"]));
+    listed.remove("Notes", false, true).await.unwrap();
     replies.await.unwrap();
 }
 

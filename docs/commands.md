@@ -1092,8 +1092,11 @@ mux mount crypt:server:backup// ./mnt --write
 - `mux touch PLACE...` creates an empty file if absent or updates the
   modification time of an existing file without truncating its bytes.
 - `mux rm PLACE...` removes files or folders on local, SSH and cloud places.
-  Removing a folder requires `--recursive` (`-r`). Accepts `--dry-run` and
-  filter flags; directories holding excluded entries are never removed.
+  Removing a folder requires `--recursive` (`-r`). All that lies in it goes:
+  also links, but not what they lead to, pipes and sockets, the trash of
+  earlier syncs, and documents that exist only in Google Drive. In a drive it
+  goes to the drive's bin. Accepts `--dry-run` and filter flags; directories
+  holding excluded entries are never removed.
 - `mux mv SOURCE... DESTINATION` moves or renames files and folders across
   local, SSH and cloud places. Moves within the same local filesystem, SSH
   server, drive or bucket happen server-side without downloading

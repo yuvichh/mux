@@ -704,10 +704,15 @@ async fn a_sync_keeps_what_it_replaces_and_removes_only_what_it_saw() {
         );
         assert_eq!(drive.bytes("to/changing").unwrap(), b"since");
 
-        // The trash of an earlier sync is not a part of the whole drive.
+        // The trash of an earlier sync is not a part of the whole drive,
+        // unless that is to be removed.
         let whole = store.inventory("", "root").await.unwrap();
         let entries = whole.tree().unwrap().entries().iter();
         assert!(entries.map(|e| &e.path).all(|path| !path.contains("trash")));
+        let all = &mut Selection::of_all(&Rules::default());
+        let whole = store.inventory_filtered("", "root", all).await.unwrap();
+        let mut entries = whole.tree().unwrap().entries().iter();
+        assert!(entries.any(|entry| entry.path == ".mux-trash/2/sub/old"));
         assert!(
             store
                 .inventory("none", "none")

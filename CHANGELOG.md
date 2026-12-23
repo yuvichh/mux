@@ -5,6 +5,11 @@ first. Each line names the pull request that made the change.
 
 ## Unreleased
 
+- Remove all of a folder with `mux rm -r`. It stopped halfway if there was a
+  pipe, a link that leads out of the folder, an unfinished copy or the trash of
+  an earlier sync in it, and over SSH at any link. In Google Drive, what `mux
+  rm` removes and what `mux mv` replaces goes to the bin. It was deleted for
+  good (#263).
 - Sync over SSH to a folder below a link, such as `/tmp` on a Mac. The first
   sync worked, and the next one that replaced or removed something failed with
   "SSH trash path is not a directory" (#261).
