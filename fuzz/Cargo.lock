@@ -3458,6 +3458,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "futures-util",
+ "http-body",
  "httpdate",
  "hyper",
  "hyper-util",

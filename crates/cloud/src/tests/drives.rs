@@ -538,7 +538,7 @@ async fn only_what_was_seen_is_replaced_and_what_is_said_is_checked() {
                     size,
                     modified: None,
                     staging: &tmp.path().join("staging"),
-                    progress: &model::place::Arrived::default(),
+                    progress: &Arc::default(),
                 };
                 let sent = native.put(upload, old).await;
                 assert_eq!(kind(&sent), "changed", "{sent:?} {drive:?}");

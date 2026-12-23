@@ -5239,6 +5239,7 @@ dependencies = [
  "engine",
  "fs",
  "futures-util",
+ "http-body",
  "httpdate",
  "hyper",
  "hyper-util",

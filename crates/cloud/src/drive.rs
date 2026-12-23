@@ -7,12 +7,13 @@ use crate::oauth::{Credentials, Service};
 use crate::reach::Said;
 use crate::upload::Upload;
 use model::artifact::{FileDigest, Timestamp};
-use model::place::{Failure, Pending, Precision};
+use model::place::{Arrived, Failure, Pending, Precision};
 use reqwest::{Client, RequestBuilder, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
+use std::sync::Arc;
 use tokio::sync::Mutex;
 
 const FOLDER: &str = "application/vnd.google-apps.folder";
@@ -161,8 +162,18 @@ impl Drive {
     }
 
     async fn request(&self, request: RequestBuilder) -> Result<Response, Failure> {
-        let sent = self.credentials.send(&self.client, request, SERVICE.name);
-        sent.await
+        self.request_with(request, None).await
+    }
+
+    async fn request_with(
+        &self,
+        request: RequestBuilder,
+        sent: Option<&Arc<Arrived>>,
+    ) -> Result<Response, Failure> {
+        let answer = self
+            .credentials
+            .send(&self.client, request, sent, SERVICE.name);
+        answer.await
     }
 
     fn files(&self) -> String {

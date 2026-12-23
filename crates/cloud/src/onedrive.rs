@@ -152,6 +152,12 @@ fn next_of(session: &Session) -> Option<u64> {
     first.split('-').next()?.parse().ok()
 }
 
+fn lost(why: &dyn std::error::Error) -> Failure {
+    Failure::Unreachable(format!(
+        "OneDrive request failed. Run the command again to resume. {why}"
+    ))
+}
+
 impl OneDrive {
     pub(crate) fn new(said: &Said<'_>) -> Result<Self, Failure> {
         Ok(Self {
@@ -185,7 +191,9 @@ impl OneDrive {
     }
 
     async fn send(&self, request: RequestBuilder) -> Result<Response, Failure> {
-        let sent = self.credentials.send(&self.client, request, SERVICE.name);
+        let sent = self
+            .credentials
+            .send(&self.client, request, None, SERVICE.name);
         sent.await
     }
 
@@ -209,12 +217,7 @@ impl OneDrive {
     /// Sends to an address OneDrive gave, which is a key by itself: with no
     /// token, and with the address in no message.
     async fn send_to_key(&self, request: RequestBuilder) -> Result<Response, Failure> {
-        request.send().await.map_err(|e| {
-            Failure::Unreachable(format!(
-                "OneDrive request failed. Run the command again to resume. {}",
-                e.without_url()
-            ))
-        })
+        request.send().await.map_err(|e| lost(&e.without_url()))
     }
 
     fn info(modified: Option<Timestamp>) -> Option<Value> {
@@ -278,7 +281,8 @@ impl OneDrive {
                     format!("bytes {at}-{}/{}", end - 1, upload.size),
                 )
                 .body(piece);
-            let answer = self.send_to_key(request).await?;
+            let sending = self.credentials.sender.send(request, Some(upload.progress));
+            let answer = sending.await.map_err(|e| lost(&e))?;
             if answer.status() != StatusCode::ACCEPTED {
                 let answer = Self::done(answer, upload.place)?;
                 return answer.json().await.map_err(|_| invalid());

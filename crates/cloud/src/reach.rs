@@ -6,15 +6,15 @@
 
 use crate::native::Native;
 use crate::patient::Patient;
+use crate::sent::Counting;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::{StreamExt, TryStreamExt};
 use model::artifact::{DigestKind, FileDigest};
 use model::location::Cloud;
-use model::place::Failure;
+use model::place::{Arrived, Failure};
 use opendal::services::{Azblob, Gcs, S3};
 use opendal::{HttpTransporter, Metadata, OperationContext, Operator};
-use opendal_http_transport_reqwest::ReqwestTransport;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,6 +33,8 @@ pub struct Store {
     pub(crate) refused: &'static str,
     /// Whether the store is asked as anyone may ask it, with no key.
     pub(crate) unsigned: bool,
+    /// Counts the bytes that have left for the store.
+    pub(crate) sent: Arc<Arrived>,
 }
 
 /// What a store says of an object that may be the MD5 of its bytes.
@@ -105,6 +107,7 @@ impl Store {
             before: before(place),
             refused: "",
             unsigned: false,
+            sent: Arc::default(),
         }
     }
 
@@ -541,7 +544,8 @@ pub(crate) async fn store(
     // Every request goes through the client the rest of mux uses: the
     // certificates this system trusts, and a proxy named in the
     // environment. One that goes wrong is made again.
-    let transport = HttpTransporter::new(Patient::new(ReqwestTransport::new(client)));
+    let sent = Arc::default();
+    let transport = HttpTransporter::new(Patient::new(Counting::new(client, Arc::clone(&sent))?));
     let context = OperationContext::new().with_http_transport(transport);
     Ok(Store {
         operator: store.with_context(context),
@@ -550,6 +554,7 @@ pub(crate) async fn store(
         before: before(place),
         refused,
         unsigned,
+        sent,
     })
 }
 

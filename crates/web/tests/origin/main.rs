@@ -53,7 +53,7 @@ fn serving(file: Vec<u8>) -> Behaviour {
 fn impatient() -> Options {
     Options {
         connect_timeout: Duration::from_secs(2),
-        read_timeout: Duration::from_millis(300),
+        read_timeout: Some(Duration::from_millis(300)),
         digest: None,
     }
 }

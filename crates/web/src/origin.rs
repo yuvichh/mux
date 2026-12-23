@@ -22,8 +22,10 @@ pub struct Options {
     /// How long to wait for a connection.
     pub connect_timeout: Duration,
     /// How long to wait for the next bytes of an answer before taking the
-    /// connection for dead.
-    pub read_timeout: Duration,
+    /// connection for dead, if that is not for the caller to see to. The
+    /// time runs from the moment a request is made, so there is none for
+    /// one that carries something: see [`crate::Sender`].
+    pub read_timeout: Option<Duration>,
     /// The digest of the whole file, if the user gave one. It is believed
     /// before one the server gives.
     pub digest: Option<FileDigest>,
@@ -33,7 +35,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             connect_timeout: Duration::from_secs(10),
-            read_timeout: Duration::from_secs(30),
+            read_timeout: Some(Duration::from_secs(30)),
             digest: None,
         }
     }
@@ -439,11 +441,14 @@ pub fn client_with_redirects(
         .with_platform_verifier()
         .map_err(|e| cannot(&e))?
         .with_no_client_auth();
-    Client::builder()
+    let mut client = Client::builder();
+    if let Some(patience) = options.read_timeout {
+        client = client.read_timeout(patience);
+    }
+    client
         .redirect(redirects)
         .tls_backend_preconfigured(tls)
         .connect_timeout(options.connect_timeout)
-        .read_timeout(options.read_timeout)
         .user_agent(concat!("mux/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| Failure::Fatal(format!("cannot set up a web client: {e}")))

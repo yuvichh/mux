@@ -89,7 +89,7 @@ async fn send(drive: &Drive, temp: &Path) -> Result<(), Failure> {
         size,
         modified: None,
         staging: &temp.join("stage"),
-        progress: &model::place::Arrived::default(),
+        progress: &Arc::default(),
     };
     let drive: &dyn Native = drive;
     let old = drive.file("data").await?;
@@ -346,7 +346,7 @@ fn drive_times_round_trip_to_milliseconds_on_either_side_of_the_epoch() {
                 nanos: 987_654_321,
             }),
             staging: tmp.path(),
-            progress: &model::place::Arrived::default(),
+            progress: &Arc::default(),
         };
         let mut item = file("checksum", 0);
         item["modifiedTime"] = upload.metadata("data", "folder", true)["modifiedTime"].clone();

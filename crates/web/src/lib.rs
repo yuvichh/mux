@@ -19,12 +19,14 @@ pub mod headers;
 mod hub;
 mod oci;
 mod origin;
+mod sending;
 pub mod serve;
 mod upload;
 
 pub use hub::Snapshot;
 pub use oci::Pulled;
 pub use origin::{Options, Origin, client, client_with_redirects};
+pub use sending::{Sender, Unsent};
 pub use upload::Upload;
 
 use model::location::Protocol;

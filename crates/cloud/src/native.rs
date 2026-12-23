@@ -162,7 +162,7 @@ impl dyn Native {
             size: 0,
             modified: Some(at),
             staging: Path::new(""),
-            progress: &Arrived::default(),
+            progress: &Arc::default(),
         };
         self.put(empty, None).await
     }
